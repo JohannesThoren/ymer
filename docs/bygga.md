@@ -145,8 +145,11 @@ python3 -m http.server -d games/web-sprite 8080   # öppna http://localhost:8080
 Vad som gäller på webben just nu:
 
 - **Skript körs inte.** `ymer-script` (wasmtime) går inte att bygga för wasm32,
-  så `ymer-runtime` har en feature `scripting` som är av som standard. Native
-  spel som använder skript begär `features = ["scripting"]`.
+  så `ymer-runtime` har en feature `scripting` (på som standard). Webbspel
+  stänger av den: `ymer-runtime = { path = "...", default-features = false }`
+  (path-beroende, eftersom en workspace-dependency inte kan stänga av
+  standardfeatures). Bygg alltid webbspel med `-p <spel>`; ett bygge av hela
+  workspacet för wasm32 drar in wasmtime igen.
 - **Ingen egui-overlay.** `egui-winit` 0.36 stöder inte wasm32, så spel-UI
   (`App::with_ui`, `UiFocus`) och debugkonsolen finns bara native.
 - **Grafik:** WebGPU i första hand, WebGL2 som reserv. Misslyckas båda visas

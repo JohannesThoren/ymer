@@ -10,5 +10,5 @@ license-file.workspace = true
 # Den måste begäras här: i ett workspace-bygge kan flaggan råka vara på
 # för att någon *annan* crate bett om den, och då bygger sandboxen ändå
 # — tills någon bygger den för sig.
-ymer-runtime = { workspace = true, features = ["demo", "scripting"] }
+ymer-runtime = { workspace = true, features = ["demo"] }
 anyhow = { workspace = true }

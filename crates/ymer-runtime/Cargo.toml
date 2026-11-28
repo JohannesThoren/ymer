@@ -6,6 +6,7 @@ authors.workspace = true
 license-file.workspace = true
 
 [features]
+default = ["scripting"]
 # Demoscenen används av exempel och tester, inte av motorn.
 demo = []
 # Skriptvärden (wasmtime) går inte att bygga för wasm32, så den är en feature.

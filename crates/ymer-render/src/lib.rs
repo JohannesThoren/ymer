@@ -243,7 +243,7 @@ impl Renderer {
         let width = size.width.max(1);
         let height = size.height.max(1);
 
-        let instance = create_instance();
+        let instance = create_instance().await;
         let surface = instance.create_surface(window)?;
         let (adapter, device, queue) = request_device(&instance, Some(&surface)).await?;
 
@@ -280,7 +280,7 @@ impl Renderer {
 
     /// Renderar till en textur i minnet – för CI, tester och skärmdumpar.
     pub async fn new_offscreen(width: u32, height: u32) -> anyhow::Result<Self> {
-        let instance = create_instance();
+        let instance = create_instance().await;
         let (_adapter, device, queue) = request_device(&instance, None).await?;
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -992,17 +992,29 @@ pub enum RenderError {
 
 // ------------------------------------------------------------- interna
 
-fn create_instance() -> wgpu::Instance {
+async fn create_instance() -> wgpu::Instance {
     // WGPU_BACKEND=vulkan i miljön styr backend; annars plattformens primära.
     // I webbläsaren: WebGPU i första hand, WebGL2 som reserv.
     #[cfg(target_arch = "wasm32")]
     let default_backends = wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL;
     #[cfg(not(target_arch = "wasm32"))]
     let default_backends = wgpu::Backends::PRIMARY;
-    wgpu::Instance::new(wgpu::InstanceDescriptor {
+    let descriptor = wgpu::InstanceDescriptor {
         backends: wgpu::Backends::from_env().unwrap_or(default_backends),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
-    })
+    };
+
+    // `Instance::new` väljer WebGPU så fort `navigator.gpu` finns, även om
+    // webbläsaren sedan inte ger någon adapter (blocklistad GPU). Kontrollera
+    // adapter först så att WebGL2-reserven faktiskt används.
+    #[cfg(target_arch = "wasm32")]
+    {
+        wgpu::util::new_instance_with_webgpu_detection(descriptor).await
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        wgpu::Instance::new(descriptor)
+    }
 }
 
 async fn request_device(

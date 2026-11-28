@@ -13,8 +13,9 @@ name = "web-sprite"
 path = "src/main.rs"
 
 [dependencies]
-# Utan features: ingen skriptning, så att crate:n bygger för wasm32.
-ymer-runtime = { workspace = true }
+# Utan skript (default-features = false): wasmtime går inte att bygga för wasm32.
+# Path-beroende, eftersom en workspace-dependency inte kan stänga av standardfeatures.
+ymer-runtime = { path = "../../crates/ymer-runtime", default-features = false }
 ymer-core = { workspace = true }
 ymer-render = { workspace = true }
 bevy_ecs = { workspace = true }

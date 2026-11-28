@@ -13,7 +13,7 @@ path = "src/main.rs"
 ymer-core = { workspace = true }
 ymer-render = { workspace = true }
 ymer-scene = { workspace = true }
-ymer-runtime = { workspace = true, features = ["scripting"] }
+ymer-runtime = { workspace = true }
 bevy_ecs = { workspace = true }
 serde = { workspace = true }
 egui = { workspace = true }
