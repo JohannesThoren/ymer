@@ -128,6 +128,40 @@ mjukvaru-rasterizer är förväntat – ingen frustum culling finns än, så var
 objekt skickas till GPU:n oavsett om det syns. På riktig GPU-hårdvara blir
 den siffran mycket lägre; det gör inte de CPU-bundna stegen ovanför det.
 
+## Bygga för webben
+
+Motorn bygger för `wasm32-unknown-unknown` och kör i webbläsare. Testbädd:
+`games/web-sprite` (en animerad sprite).
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version <samma som wasm-bindgen i Cargo.lock>
+./games/web-sprite/build-web.sh
+python3 -m http.server -d games/web-sprite 8080   # öppna http://localhost:8080
+```
+
+`build-web.sh` skriver ut vilken version av `wasm-bindgen-cli` som behövs.
+
+Vad som gäller på webben just nu:
+
+- **Skript körs inte.** `ymer-script` (wasmtime) går inte att bygga för wasm32,
+  så `ymer-runtime` har en feature `scripting` som är av som standard. Native
+  spel som använder skript begär `features = ["scripting"]`.
+- **Ingen egui-overlay.** `egui-winit` 0.36 stöder inte wasm32, så spel-UI
+  (`App::with_ui`, `UiFocus`) och debugkonsolen finns bara native.
+- **Grafik:** WebGPU i första hand, WebGL2 som reserv. Misslyckas båda visas
+  ett felmeddelande i sidan.
+- **Canvasstorlek:** winit sätter `width`/`height` inline från `AppConfig`.
+  Vill du att canvasen följer fönstret, använd `!important` i CSS (se
+  `games/web-sprite/index.html`).
+- **Inga filer från disk.** Assets måste bäddas in eller hämtas; `load_textures`
+  läser från filsystemet och gör inget på webben.
+- **Tid** går via `web_time::Instant`, och `Time::tick` klampar `delta` till
+  250 ms så att en flik som legat i bakgrunden inte ger ett hopp.
+
+CI kontrollerar bara att det kompilerar (jobbet `web`). Rendering i
+webbläsare testas för hand.
+
 ## Diskutrymme
 
 wasmtime, oxc och wgpu tillsammans bygger stort. `cargo clean` innan du

@@ -771,6 +771,10 @@ mod tests {
 
         time.tick();
 
-        assert!(time.delta_seconds() <= 0.25, "delta {}", time.delta_seconds());
+        assert!(
+            time.delta_seconds() <= 0.25,
+            "delta {}",
+            time.delta_seconds()
+        );
     }
 }

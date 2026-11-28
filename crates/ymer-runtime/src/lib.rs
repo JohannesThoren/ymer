@@ -8,9 +8,9 @@ use bevy_ecs::system::ScheduleSystem;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 #[cfg(target_arch = "wasm32")]
 use winit::event_loop::EventLoopProxy;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 use ymer_core::{
@@ -266,6 +266,11 @@ impl App {
                 ));
             }
         }
+
+        // Webben skapar renderaren asynkront, så ett Resized-event kan ha kommit
+        // före den fanns och gått förlorat. Synka storleken här.
+        let size = window.inner_size();
+        renderer.resize(size.width, size.height);
 
         self.renderer = Some(renderer);
         self.window = Some(window);

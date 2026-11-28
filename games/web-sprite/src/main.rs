@@ -1,6 +1,6 @@
-use ymer_runtime::prelude::*;
-use ymer_runtime::init_logging;
 use web_sprite::{hero_texture_rgba, spawn_scene};
+use ymer_runtime::init_logging;
+use ymer_runtime::prelude::*;
 
 fn main() -> anyhow::Result<()> {
     init_logging();

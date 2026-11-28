@@ -63,3 +63,19 @@ jobs:
           cargo run --features ymer-runtime/demo -p ymer-runtime --example headless
           cargo run --features ymer-runtime/demo -p ymer-runtime --example scene_roundtrip
           cargo run -p ymer-runtime --example sprites2d
+
+  # Webbygget: bara kompilering. Rendering i webbläsare testas för hand
+  # (se docs/bygga.md), eftersom CI saknar WebGPU.
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: wasm32-check
+        run: >
+          cargo check --target wasm32-unknown-unknown
+          -p ymer-core -p ymer-render -p ymer-scene -p ymer-pak
+          -p ymer-runtime -p web-sprite

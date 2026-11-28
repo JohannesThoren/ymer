@@ -45,7 +45,23 @@ required-features = ["demo"]
 
 [[example]]
 name = "typescript"
-required-features = ["demo"]
+required-features = ["demo", "scripting"]
+
+[[example]]
+name = "typescript_queries"
+required-features = ["scripting"]
+
+[[example]]
+name = "console_log"
+required-features = ["scripting"]
+
+[[example]]
+name = "bench"
+required-features = ["scripting"]
+
+[[test]]
+name = "ui_skript"
+required-features = ["scripting"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 egui-winit = { workspace = true, features = ["clipboard", "links", "wayland", "x11"] }

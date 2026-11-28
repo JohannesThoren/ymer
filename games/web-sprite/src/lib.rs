@@ -2,9 +2,7 @@
 //! Allt genereras i kod, så inga filer behöver läsas (webben har ingen disk).
 
 use bevy_ecs::prelude::*;
-use ymer_core::{
-    Camera, EntityName, GlobalTransform, Sprite, SpriteAnimation, Transform,
-};
+use ymer_core::{Camera, EntityName, GlobalTransform, Sprite, SpriteAnimation, Transform};
 
 /// Antal rutor i spritesheetet (en rad).
 pub const HERO_COLUMNS: u32 = 4;
@@ -15,7 +13,12 @@ const CELL: u32 = 16;
 pub fn hero_texture_rgba() -> (Vec<u8>, u32, u32) {
     let width = CELL * HERO_COLUMNS;
     let height = CELL;
-    let colors: [[u8; 3]; 4] = [[230, 80, 80], [230, 190, 60], [80, 200, 120], [80, 140, 235]];
+    let colors: [[u8; 3]; 4] = [
+        [230, 80, 80],
+        [230, 190, 60],
+        [80, 200, 120],
+        [80, 140, 235],
+    ];
     let mut rgba = vec![0u8; (width * height * 4) as usize];
 
     for y in 0..height {
