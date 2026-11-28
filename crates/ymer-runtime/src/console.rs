@@ -250,12 +250,30 @@ impl DebugConsole {
             return;
         };
 
-        let result =
-            ymer_script::run_console_command(world, &scripting.wasm, &scripting.registry, command);
-        if let Err(err) = result
-            && let Some(mut log) = world.get_resource_mut::<ConsoleLog>()
+        #[cfg(feature = "scripting")]
         {
-            log.push(LogLevel::Error, format!("{err:#}"), "console");
+            let result = ymer_script::run_console_command(
+                world,
+                &scripting.wasm,
+                &scripting.registry,
+                command,
+            );
+            if let Err(err) = result
+                && let Some(mut log) = world.get_resource_mut::<ConsoleLog>()
+            {
+                log.push(LogLevel::Error, format!("{err:#}"), "console");
+            }
+        }
+        #[cfg(not(feature = "scripting"))]
+        {
+            let _ = scripting;
+            if let Some(mut log) = world.get_resource_mut::<ConsoleLog>() {
+                log.push(
+                    LogLevel::Error,
+                    "skript är avstängda i den här bygget (feature scripting)",
+                    "console",
+                );
+            }
         }
     }
 

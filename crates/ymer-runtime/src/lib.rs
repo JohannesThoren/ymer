@@ -16,15 +16,20 @@ use ymer_core::{
 };
 use ymer_render::{Assets, DrawItem, RenderList, Renderer};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod console;
 /// Demoscen för exempel och tester. Inte en del av motorn – bakom en
 /// feature-flagga så att den inte följer med i bibliotek eller spel.
 #[cfg(feature = "demo")]
 pub mod demo;
+#[cfg(feature = "scripting")]
 pub mod scripts;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ui;
 pub mod ui_backend;
+#[cfg(feature = "scripting")]
 pub use scripts::ScriptHost;
+#[cfg(not(target_arch = "wasm32"))]
 pub use ui::UiFocus;
 
 pub mod prelude {
@@ -68,12 +73,19 @@ pub struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     assets: Assets,
+    #[cfg(not(target_arch = "wasm32"))]
     console_enabled: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     console_scripting: Option<console::ConsoleScripting>,
+    #[cfg(not(target_arch = "wasm32"))]
     console: Option<console::DebugConsole>,
+    #[cfg(feature = "scripting")]
     scripts: Option<scripts::ScriptHost>,
+    #[cfg(feature = "scripting")]
     script_registry: Option<ymer_scene::TypeRegistry>,
+    #[cfg(not(target_arch = "wasm32"))]
     ui: Option<ui::UiFn>,
+    #[cfg(not(target_arch = "wasm32"))]
     game_ui: Option<ui::GameUi>,
 }
 
@@ -108,12 +120,19 @@ impl App {
             window: None,
             renderer: None,
             assets: Assets::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             console_enabled: false,
+            #[cfg(not(target_arch = "wasm32"))]
             console_scripting: None,
+            #[cfg(not(target_arch = "wasm32"))]
             console: None,
+            #[cfg(feature = "scripting")]
             scripts: None,
+            #[cfg(feature = "scripting")]
             script_registry: None,
+            #[cfg(not(target_arch = "wasm32"))]
             ui: None,
+            #[cfg(not(target_arch = "wasm32"))]
             game_ui: None,
         }
     }
@@ -134,6 +153,7 @@ impl App {
 
     /// Kör TypeScript-skript varje frame. Skripten hämtas från värden,
     /// som i sin tur läser från disk eller ur ett arkiv.
+    #[cfg(feature = "scripting")]
     pub fn with_scripts(
         mut self,
         host: scripts::ScriptHost,
@@ -151,6 +171,7 @@ impl App {
     /// Medan UI:t är uppe sätts [`UiFocus`] i världen. Ett spel som tolkar
     /// musklick ska läsa den först, annars går ett klick på en knapp
     /// *också* vidare till spelvärlden.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_ui(mut self, ui: impl FnMut(&mut egui::Ui, &mut World) + 'static) -> Self {
         self.ui = Some(Box::new(ui));
         self
@@ -159,6 +180,7 @@ impl App {
     /// Aktiverar debug-konsolen: `` ` `` togglar en overlay som visar
     /// `console.log` från skript. Utan `with_console_scripting` visar den
     /// bara loggen – kommandoraden svarar med ett felmeddelande.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_debug_console(mut self) -> Self {
         self.console_enabled = true;
         self
@@ -167,6 +189,7 @@ impl App {
     /// Som `with_debug_console`, men kommandoraden kan också köra kod:
     /// varje rad blir en engångs-QuickJS-körning med samma `engine.*`-API
     /// som vanliga skript. `wasm` är innehållet i `script_host.wasm`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_console_scripting(
         mut self,
         wasm: Vec<u8>,
@@ -223,22 +246,26 @@ impl ApplicationHandler for App {
             setup(&mut self.world, &mut renderer, &mut self.assets);
         }
 
-        if self.ui.is_some() {
-            self.world.insert_resource(ui::UiFocus::default());
-            self.game_ui = Some(ui::GameUi::new(
-                renderer.device(),
-                renderer.output_format(),
-                &window,
-            ));
-        }
+        // egui-winit stöder inte wasm32, så spel-UI och debugkonsol finns bara native.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.ui.is_some() {
+                self.world.insert_resource(ui::UiFocus::default());
+                self.game_ui = Some(ui::GameUi::new(
+                    renderer.device(),
+                    renderer.output_format(),
+                    &window,
+                ));
+            }
 
-        if self.console_enabled {
-            self.console = Some(console::DebugConsole::new(
-                renderer.device(),
-                renderer.output_format(),
-                &window,
-                self.console_scripting.take(),
-            ));
+            if self.console_enabled {
+                self.console = Some(console::DebugConsole::new(
+                    renderer.device(),
+                    renderer.output_format(),
+                    &window,
+                    self.console_scripting.take(),
+                ));
+            }
         }
 
         self.renderer = Some(renderer);
@@ -249,12 +276,15 @@ impl ApplicationHandler for App {
         // Konsolen ser eventet först. Öppen eller ej, den kan konsumera
         // (backtick togglar alltid; när öppen tar den all input så att
         // spelet inte rör sig medan man skriver ett kommando).
-        if let Some(window) = self.window.clone()
-            && let Some(console) = &mut self.console
-            && console.handle_window_event(&window, &event)
+        #[cfg(not(target_arch = "wasm32"))]
         {
-            window.request_redraw();
-            return;
+            if let Some(window) = self.window.clone()
+                && let Some(console) = &mut self.console
+                && console.handle_window_event(&window, &event)
+            {
+                window.request_redraw();
+                return;
+            }
         }
 
         // Spelets UI ser eventet efter konsolen men före spelvärlden. Tar
@@ -263,10 +293,13 @@ impl ApplicationHandler for App {
         //
         // Resize och stängning går alltid vidare: de är fönstrets, inte
         // UI:ts, och egui rapporterar ändå att den "konsumerat" dem.
+        #[cfg(not(target_arch = "wasm32"))]
         let ui_consumed = match (self.window.clone(), &mut self.game_ui) {
             (Some(window), Some(game_ui)) => game_ui.handle_window_event(&window, &event),
             _ => false,
         };
+        #[cfg(target_arch = "wasm32")]
+        let ui_consumed = false;
         if ui_consumed
             && !matches!(
                 event,
@@ -332,10 +365,14 @@ impl ApplicationHandler for App {
                 }
                 // Skripten körs före hierarkipropageringen i schemat, så
                 // att det de flyttar syns samma frame.
-                if let (Some(host), Some(registry)) = (&mut self.scripts, &self.script_registry) {
-                    let dt = self.world.resource::<Time>().delta_seconds();
-                    if let Err(err) = host.tick(&mut self.world, registry, dt) {
-                        log::error!("skriptfel: {err:#}");
+                #[cfg(feature = "scripting")]
+                {
+                    if let (Some(host), Some(registry)) = (&mut self.scripts, &self.script_registry)
+                    {
+                        let dt = self.world.resource::<Time>().delta_seconds();
+                        if let Err(err) = host.tick(&mut self.world, registry, dt) {
+                            log::error!("skriptfel: {err:#}");
+                        }
                     }
                 }
 
@@ -356,6 +393,9 @@ impl ApplicationHandler for App {
                     // Konsolen och spelets UI ritas aldrig samtidigt:
                     // konsolen tar all input när den är öppen, så att visa
                     // en HUD under den vore missvisande.
+                    #[cfg(target_arch = "wasm32")]
+                    let render_result = renderer.render(&list);
+                    #[cfg(not(target_arch = "wasm32"))]
                     let render_result = match (&mut self.console, &self.window) {
                         (Some(console), Some(window)) if console.is_open() => {
                             console.update(window, &mut self.world, renderer.size());

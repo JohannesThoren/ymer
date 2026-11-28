@@ -28,7 +28,9 @@ winit = "0.30.13"
 bevy_ecs = "0.19"
 egui = "0.36"
 egui-wgpu = "0.36"
-egui-winit = "0.36"
+# Standardfeatures drar in arboard/smithay (urklipp, wayland, x11) som inte bygger
+# för wasm32. Native-features läggs på per target i ymer-runtime.
+egui-winit = { version = "0.36", default-features = false }
 glam = { version = "0.33", features = ["bytemuck", "serde"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

@@ -9,7 +9,7 @@ license-file.workspace = true
 ymer-core = { workspace = true }
 ymer-render = { workspace = true }
 ymer-scene = { workspace = true }
-ymer-runtime = { workspace = true }
+ymer-runtime = { workspace = true, features = ["scripting"] }
 bevy_ecs = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
