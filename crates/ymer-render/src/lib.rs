@@ -666,7 +666,7 @@ impl Renderer {
         // Sortera per mesh så att allt med samma mesh kan ritas i ett anrop.
         // Overlay-objekten ligger sist i samma buffert.
         let mut stats = FrameStats::default();
-        let phase = std::time::Instant::now();
+        let phase = web_time::Instant::now();
 
         // Tre faser i en enda instansbuffert: ogenomskinligt, sprites,
         // overlay. De två yttre sorteras på (textur, mesh) för att minimera
@@ -694,7 +694,7 @@ impl Renderer {
         stats.drawn = items.len();
 
         stats.prepare = phase.elapsed();
-        let phase = std::time::Instant::now();
+        let phase = web_time::Instant::now();
 
         let instances: Vec<InstanceRaw> = items
             .iter()
@@ -742,7 +742,7 @@ impl Renderer {
         );
 
         stats.upload = phase.elapsed();
-        let phase = std::time::Instant::now();
+        let phase = web_time::Instant::now();
 
         let mut encoder = self
             .device
@@ -871,7 +871,7 @@ impl Renderer {
         }
 
         stats.record = phase.elapsed();
-        let phase = std::time::Instant::now();
+        let phase = web_time::Instant::now();
 
         self.queue.submit(std::iter::once(encoder.finish()));
         stats.submit = phase.elapsed();

@@ -11,3 +11,4 @@ ymer-ui = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }
 log = { workspace = true }
+web-time = { workspace = true }

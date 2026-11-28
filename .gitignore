@@ -18,3 +18,4 @@ target/
 # Vanligt skräp
 .DS_Store
 *.swp
+.superpowers/

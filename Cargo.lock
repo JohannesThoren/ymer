@@ -6136,6 +6136,7 @@ dependencies = [
  "glam 0.33.7",
  "log",
  "serde",
+ "web-time",
  "ymer-ui",
 ]
 
@@ -6221,6 +6222,7 @@ dependencies = [
  "log",
  "pollster",
  "thiserror 2.0.20",
+ "web-time",
  "wgpu",
  "winit",
  "ymer-core",

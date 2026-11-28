@@ -12,9 +12,13 @@ pub use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use bevy_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 // ---------------------------------------------------------------- tid
+
+/// Längsta `delta` en enskild frame kan ge.
+const MAX_DELTA: Duration = Duration::from_millis(250);
 
 /// Bildruteklocka. `tick()` anropas en gång per frame av runtime.
 #[derive(Resource, Debug)]
@@ -41,7 +45,9 @@ impl Time {
     /// Uppdaterar mot väggklockan.
     pub fn tick(&mut self) {
         let now = Instant::now();
-        self.delta = now - self.last;
+        // Klampa: en dold webbflik pausar requestAnimationFrame, och ett
+        // enormt första delta skulle få fysik och animation att hoppa.
+        self.delta = (now - self.last).min(MAX_DELTA);
         self.last = now;
         self.elapsed = now - self.start;
         self.frame += 1;
@@ -749,5 +755,22 @@ impl std::ops::Deref for UiEvents {
     type Target = ymer_ui::Events;
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// En dold webbflik pausar `requestAnimationFrame`; första framen efter
+    /// återkomst får inte ge ett enormt `delta` (fysik och animation skulle hoppa).
+    #[test]
+    fn time_tick_clamps_large_delta() {
+        let mut time = Time::new();
+        time.last = Instant::now() - Duration::from_secs(60);
+
+        time.tick();
+
+        assert!(time.delta_seconds() <= 0.25, "delta {}", time.delta_seconds());
     }
 }
