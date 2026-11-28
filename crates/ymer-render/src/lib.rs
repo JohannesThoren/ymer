@@ -994,8 +994,13 @@ pub enum RenderError {
 
 fn create_instance() -> wgpu::Instance {
     // WGPU_BACKEND=vulkan i miljön styr backend; annars plattformens primära.
+    // I webbläsaren: WebGPU i första hand, WebGL2 som reserv.
+    #[cfg(target_arch = "wasm32")]
+    let default_backends = wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL;
+    #[cfg(not(target_arch = "wasm32"))]
+    let default_backends = wgpu::Backends::PRIMARY;
     wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
+        backends: wgpu::Backends::from_env().unwrap_or(default_backends),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     })
 }
@@ -1020,11 +1025,18 @@ async fn request_device(
         info.backend
     );
 
+    // WebGL2 klarar inte standardgränserna; ta de nedskalade och behåll adapterns upplösning.
+    let required_limits = if info.backend == wgpu::Backend::Gl {
+        wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
+    } else {
+        wgpu::Limits::default()
+    };
+
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("engine device"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
+            required_limits,
             ..Default::default()
         })
         .await?;

@@ -9,6 +9,8 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+#[cfg(target_arch = "wasm32")]
+use winit::event_loop::EventLoopProxy;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 use ymer_core::{
@@ -64,6 +66,15 @@ impl Default for AppConfig {
 
 type SetupFn = Box<dyn FnOnce(&mut World, &mut Renderer, &mut Assets)>;
 
+/// Händelser som skickas till appen utifrån event-loopen.
+pub enum AppEvent {
+    /// Renderaren är klar. I webbläsaren skapas den asynkront, eftersom
+    /// `resumed` inte kan blockera där.
+    RendererReady(Box<Renderer>),
+    /// Renderaren kunde inte skapas (ingen adapter, ingen WebGPU/WebGL2).
+    RendererFailed(String),
+}
+
 /// Byggs upp innan event-loopen startar; fönster och GPU skapas först i `resumed`.
 pub struct App {
     config: AppConfig,
@@ -73,6 +84,8 @@ pub struct App {
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     assets: Assets,
+    #[cfg(target_arch = "wasm32")]
+    proxy: Option<EventLoopProxy<AppEvent>>,
     #[cfg(not(target_arch = "wasm32"))]
     console_enabled: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -120,6 +133,8 @@ impl App {
             window: None,
             renderer: None,
             assets: Assets::default(),
+            #[cfg(target_arch = "wasm32")]
+            proxy: None,
             #[cfg(not(target_arch = "wasm32"))]
             console_enabled: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -204,42 +219,26 @@ impl App {
         &mut self.world
     }
 
+    /// Native: blockerar tills fönstret stängs. Webben: startar loopen och
+    /// returnerar direkt; webbläsaren driver den vidare.
     pub fn run(mut self) -> anyhow::Result<()> {
-        let event_loop = EventLoop::new()?;
+        let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
         event_loop.set_control_flow(ControlFlow::Poll);
-        event_loop.run_app(&mut self)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            event_loop.run_app(&mut self)?;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use winit::platform::web::EventLoopExtWebSys;
+            self.proxy = Some(event_loop.create_proxy());
+            event_loop.spawn_app(self);
+        }
         Ok(())
     }
-}
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-
-        let attributes = Window::default_attributes()
-            .with_title(self.config.title.clone())
-            .with_inner_size(LogicalSize::new(self.config.width, self.config.height));
-
-        let window = match event_loop.create_window(attributes) {
-            Ok(window) => Arc::new(window),
-            Err(err) => {
-                log::error!("kunde inte skapa fönster: {err}");
-                event_loop.exit();
-                return;
-            }
-        };
-
-        let mut renderer = match pollster::block_on(Renderer::new_windowed(window.clone())) {
-            Ok(renderer) => renderer,
-            Err(err) => {
-                log::error!("kunde inte initiera renderaren: {err:#}");
-                event_loop.exit();
-                return;
-            }
-        };
-
+    /// Det som sker när renderaren finns: assets, setup och (native) UI.
+    fn finish_init(&mut self, window: Arc<Window>, mut renderer: Renderer) {
         self.assets = Assets::new(&mut renderer);
 
         if let Some(setup) = self.setup.take() {
@@ -270,6 +269,78 @@ impl ApplicationHandler for App {
 
         self.renderer = Some(renderer);
         self.window = Some(window);
+    }
+}
+
+impl ApplicationHandler<AppEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+
+        let attributes = Window::default_attributes()
+            .with_title(self.config.title.clone())
+            .with_inner_size(LogicalSize::new(self.config.width, self.config.height));
+        #[cfg(target_arch = "wasm32")]
+        let attributes = {
+            use winit::platform::web::WindowAttributesExtWebSys;
+            attributes.with_append(true)
+        };
+
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
+            Err(err) => {
+                log::error!("kunde inte skapa fönster: {err}");
+                event_loop.exit();
+                return;
+            }
+        };
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match pollster::block_on(Renderer::new_windowed(window.clone())) {
+                Ok(renderer) => self.finish_init(window, renderer),
+                Err(err) => {
+                    log::error!("kunde inte initiera renderaren: {err:#}");
+                    event_loop.exit();
+                }
+            }
+        }
+
+        // Webben kan inte blockera: renderaren skapas asynkront och
+        // levereras tillbaka som en AppEvent.
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.window = Some(window.clone());
+            let Some(proxy) = self.proxy.clone() else {
+                log::error!("ingen EventLoopProxy – App::run sätter den på webben");
+                return;
+            };
+            wasm_bindgen_futures::spawn_local(async move {
+                let event = match Renderer::new_windowed(window).await {
+                    Ok(renderer) => AppEvent::RendererReady(Box::new(renderer)),
+                    Err(err) => AppEvent::RendererFailed(format!("{err:#}")),
+                };
+                let _ = proxy.send_event(event);
+            });
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            AppEvent::RendererReady(renderer) => {
+                if let Some(window) = self.window.clone() {
+                    self.finish_init(window, *renderer);
+                }
+            }
+            AppEvent::RendererFailed(message) => {
+                log::error!("kunde inte initiera renderaren: {message}");
+                show_fatal(&format!(
+                    "Kunde inte starta grafiken: {message}\n\nDen här webbläsaren behöver WebGPU eller WebGL2."
+                ));
+                event_loop.exit();
+            }
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -360,6 +431,10 @@ impl ApplicationHandler for App {
             }
 
             WindowEvent::RedrawRequested => {
+                // Webben skapar renderaren asynkront; spelet startar först när den finns.
+                if self.renderer.is_none() {
+                    return;
+                }
                 if let Some(mut time) = self.world.get_resource_mut::<Time>() {
                     time.tick();
                 }
@@ -513,5 +588,26 @@ pub fn build_render_list_with_view(
 
 /// Initierar loggning; `RUST_LOG=info` som standard.
 pub fn init_logging() {
+    #[cfg(not(target_arch = "wasm32"))]
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // Panik och loggar till webbläsarens konsol, annars är fel tysta.
+    #[cfg(target_arch = "wasm32")]
+    {
+        console_error_panic_hook::set_once();
+        let _ = console_log::init_with_level(log::Level::Info);
+    }
+}
+
+/// Visar ett startfel för användaren. Native: bara loggen. Webben: text i
+/// sidan, så att ett fel inte ser ut som en tom canvas.
+fn show_fatal(message: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(body) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.body())
+    {
+        body.set_inner_text(message);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = message;
 }
