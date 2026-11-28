@@ -1,0 +1,21 @@
+[package]
+name = "web-sprite"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "web-sprite"
+path = "src/main.rs"
+
+[dependencies]
+# Utan features: ingen skriptning, så att crate:n bygger för wasm32.
+ymer-runtime = { workspace = true }
+ymer-core = { workspace = true }
+ymer-render = { workspace = true }
+bevy_ecs = { workspace = true }
+anyhow = { workspace = true }

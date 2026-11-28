@@ -5423,6 +5423,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-sprite"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bevy_ecs",
+ "ymer-core",
+ "ymer-render",
+ "ymer-runtime",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
