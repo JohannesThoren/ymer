@@ -77,7 +77,7 @@ jobs:
       - name: wasm32-check
         run: >
           cargo check --target wasm32-unknown-unknown
-          -p ymer-core -p ymer-render -p ymer-scene -p ymer-pak
+          -p ymer-core -p ymer-render -p ymer-scene -p ymer-pak -p ymer-net
           -p web-sprite
       # ymer-runtime måste byggas utan standardfeatures (skript) för wasm32.
       - name: wasm32-check runtime

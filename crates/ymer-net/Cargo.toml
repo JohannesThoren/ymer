@@ -1,0 +1,16 @@
+[package]
+name = "ymer-net"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+
+# Generell WebSocket-klient: tråd på native, webbläsarens WebSocket på wasm.
+# Medvetet utan spelkunskap; meddelanden är råa bytes.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tungstenite = "0.30"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["WebSocket", "MessageEvent", "CloseEvent", "ErrorEvent", "BinaryType"] }
+js-sys = "0.3"

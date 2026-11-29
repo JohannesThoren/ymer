@@ -1,0 +1,23 @@
+//! Generell WebSocket-klient för Ymer-spel. Binära meddelanden, icke-blockerande.
+//!
+//! Spelet anropar `poll()` en gång per frame. Native körs anslutningen i en
+//! bakgrundstråd, på webben sköter webbläsarens egen `WebSocket` det.
+//! Textramar från servern ignoreras. Inget spelspecifikt finns här.
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WsEvent {
+    Opened,
+    Binary(Vec<u8>),
+    Closed,
+    Error(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::WsClient;
+
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(target_arch = "wasm32")]
+pub use web::WsClient;
