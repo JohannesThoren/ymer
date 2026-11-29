@@ -161,6 +161,14 @@ impl App {
         self
     }
 
+    /// Tömmer de systemen `App::new` lägger in (sprite-animation, fysik,
+    /// transformer), för spel som själva äger ordningen – till exempel för
+    /// att pausa fysiken. Spelet måste då lägga till det det behöver.
+    pub fn without_default_systems(mut self) -> Self {
+        self.schedule = Schedule::new(Update);
+        self
+    }
+
     pub fn add_systems<M>(mut self, systems: impl IntoScheduleConfigs<ScheduleSystem, M>) -> Self {
         self.schedule.add_systems(systems);
         self
@@ -615,4 +623,43 @@ fn show_fatal(message: &str) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = message;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use ymer_core::{Collider, GlobalTransform, RigidBody, Transform, Vec3};
+
+    /// Kör en frame med en rörlig kropp och returnerar dess x-position.
+    fn x_after_one_frame(mut app: App) -> f32 {
+        let body = app
+            .world
+            .spawn((
+                Transform::default(),
+                GlobalTransform::default(),
+                Collider::default(),
+                RigidBody {
+                    velocity: Vec3::new(10.0, 0.0, 0.0),
+                    ..RigidBody::floating()
+                },
+            ))
+            .id();
+        app.world
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(100));
+        app.schedule.run(&mut app.world);
+        app.world.get::<Transform>(body).unwrap().translation.x
+    }
+
+    #[test]
+    fn default_app_runs_physics() {
+        assert!(x_after_one_frame(App::new(AppConfig::default())) > 0.5);
+    }
+
+    #[test]
+    fn without_default_systems_leaves_scheduling_to_the_game() {
+        let app = App::new(AppConfig::default()).without_default_systems();
+        assert_eq!(x_after_one_frame(app), 0.0);
+    }
 }
