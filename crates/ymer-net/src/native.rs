@@ -1,6 +1,6 @@
 use std::io::ErrorKind;
 use std::net::TcpStream;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread;
@@ -18,7 +18,8 @@ enum Cmd {
 
 pub struct WsClient {
     cmds: Sender<Cmd>,
-    events: Receiver<WsEvent>,
+    // Mutex gör klienten `Sync` så att den kan ligga i en ECS-resurs.
+    events: Mutex<Receiver<WsEvent>>,
     open: Arc<AtomicBool>,
 }
 
@@ -37,7 +38,7 @@ impl WsClient {
         thread::spawn(move || run(&url, cmd_rx, ev_tx, flag));
         WsClient {
             cmds: cmd_tx,
-            events: ev_rx,
+            events: Mutex::new(ev_rx),
             open,
         }
     }
@@ -48,7 +49,10 @@ impl WsClient {
 
     /// Tömmer köade händelser.
     pub fn poll(&self) -> Vec<WsEvent> {
-        self.events.try_iter().collect()
+        match self.events.lock() {
+            Ok(rx) => rx.try_iter().collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     pub fn close(&self) {
