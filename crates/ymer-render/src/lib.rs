@@ -214,6 +214,48 @@ enum Target {
     },
 }
 
+/// Hur texturer samplas när de skalas. `Nearest` ger skarpa pixlar (pixelart).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextureFilter {
+    /// Mjuk interpolation. Standard.
+    #[default]
+    Linear,
+    /// Närmaste granne: ingen blandning mellan texlar.
+    Nearest,
+}
+
+impl TextureFilter {
+    /// (förstoring, förminskning, mipmap) som wgpu vill ha dem.
+    fn filter_modes(self) -> (wgpu::FilterMode, wgpu::FilterMode, wgpu::MipmapFilterMode) {
+        match self {
+            Self::Linear => (
+                wgpu::FilterMode::Linear,
+                wgpu::FilterMode::Linear,
+                wgpu::MipmapFilterMode::Linear,
+            ),
+            Self::Nearest => (
+                wgpu::FilterMode::Nearest,
+                wgpu::FilterMode::Nearest,
+                wgpu::MipmapFilterMode::Nearest,
+            ),
+        }
+    }
+
+    fn sampler(self, device: &wgpu::Device) -> wgpu::Sampler {
+        let (mag, min, mipmap) = self.filter_modes();
+        device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("material sampler"),
+            // Repeat så att plan kan kakla sin textur.
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: mag,
+            min_filter: min,
+            mipmap_filter: mipmap,
+            ..Default::default()
+        })
+    }
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -231,6 +273,7 @@ pub struct Renderer {
     instance_capacity: usize,
     material_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    texture_filter: TextureFilter,
     pub meshes: MeshRegistry,
     pub textures: TextureRegistry,
     stats: FrameStats,
@@ -381,16 +424,7 @@ impl Renderer {
             ],
         });
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("material sampler"),
-            // Repeat så att plan kan kakla sin textur.
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
+        let sampler = TextureFilter::default().sampler(&device);
 
         let pipeline = build_mesh_pipeline(
             &device,
@@ -450,6 +484,7 @@ impl Renderer {
             instance_capacity,
             material_layout,
             sampler,
+            texture_filter: TextureFilter::default(),
             meshes: MeshRegistry::default(),
             textures: TextureRegistry::default(),
             stats: FrameStats::default(),
@@ -494,8 +529,16 @@ impl Renderer {
             size,
         );
 
+        let bind_group = self.material_bind_group(&texture, label);
+
+        self.textures.bind_groups.push(bind_group);
+        self.textures.textures.push(texture);
+        TextureId(self.textures.bind_groups.len() as u32 - 1)
+    }
+
+    fn material_bind_group(&self, texture: &wgpu::Texture, label: &str) -> wgpu::BindGroup {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &self.material_layout,
             entries: &[
@@ -508,11 +551,29 @@ impl Renderer {
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
             ],
-        });
+        })
+    }
 
-        self.textures.bind_groups.push(bind_group);
-        self.textures.textures.push(texture);
-        TextureId(self.textures.bind_groups.len() as u32 - 1)
+    /// Väljer hur alla texturer samplas, även de som redan finns. `Nearest`
+    /// ger skarp pixelart; `Linear` (standard) mjuk interpolation.
+    pub fn set_texture_filter(&mut self, filter: TextureFilter) {
+        if filter == self.texture_filter {
+            return;
+        }
+        self.texture_filter = filter;
+        self.sampler = filter.sampler(&self.device);
+
+        let rebuilt: Vec<wgpu::BindGroup> = self
+            .textures
+            .textures
+            .iter()
+            .map(|texture| self.material_bind_group(texture, "material"))
+            .collect();
+        self.textures.bind_groups = rebuilt;
+    }
+
+    pub fn texture_filter(&self) -> TextureFilter {
+        self.texture_filter
     }
 
     /// Skriver om en textur på plats, med samma id.
@@ -1214,4 +1275,34 @@ fn build_mesh_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod texture_filter_tests {
+    use super::*;
+
+    #[test]
+    fn nearest_samples_without_blending() {
+        assert_eq!(
+            TextureFilter::Nearest.filter_modes(),
+            (
+                wgpu::FilterMode::Nearest,
+                wgpu::FilterMode::Nearest,
+                wgpu::MipmapFilterMode::Nearest
+            )
+        );
+    }
+
+    #[test]
+    fn linear_is_default_and_blends() {
+        assert_eq!(TextureFilter::default(), TextureFilter::Linear);
+        assert_eq!(
+            TextureFilter::Linear.filter_modes(),
+            (
+                wgpu::FilterMode::Linear,
+                wgpu::FilterMode::Linear,
+                wgpu::MipmapFilterMode::Linear
+            )
+        );
+    }
 }
