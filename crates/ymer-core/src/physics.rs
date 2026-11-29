@@ -131,10 +131,29 @@ fn overlaps(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> bool {
 pub fn step_physics(
     time: Res<Time>,
     gravity: Option<Res<Gravity>>,
+    bodies: Query<(Entity, &mut Transform, &Collider, &mut RigidBody)>,
+    statics: Query<(Entity, &GlobalTransform, &Collider), Without<RigidBody>>,
+) {
+    step_bodies(time.delta_seconds(), gravity.as_deref(), bodies, statics);
+}
+
+/// Som `step_physics` men med given tidsstegslängd, för att spela om ett steg
+/// (klientprediktion). Körs med `World::run_system_cached_with`.
+pub fn step_physics_dt(
+    In(dt): In<f32>,
+    gravity: Option<Res<Gravity>>,
+    bodies: Query<(Entity, &mut Transform, &Collider, &mut RigidBody)>,
+    statics: Query<(Entity, &GlobalTransform, &Collider), Without<RigidBody>>,
+) {
+    step_bodies(dt, gravity.as_deref(), bodies, statics);
+}
+
+fn step_bodies(
+    dt: f32,
+    gravity: Option<&Gravity>,
     mut bodies: Query<(Entity, &mut Transform, &Collider, &mut RigidBody)>,
     statics: Query<(Entity, &GlobalTransform, &Collider), Without<RigidBody>>,
 ) {
-    let dt = time.delta_seconds();
     if dt <= 0.0 {
         return;
     }

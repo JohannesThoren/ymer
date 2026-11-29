@@ -3,7 +3,7 @@
 //! ingenting om GPU eller fönster.
 
 pub mod physics;
-pub use physics::{Collider, Gravity, RigidBody, step_physics};
+pub use physics::{Collider, Gravity, RigidBody, step_physics, step_physics_dt};
 
 pub use bevy_ecs;
 pub use glam;
