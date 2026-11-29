@@ -7,11 +7,11 @@ use bevy_ecs::schedule::{IntoScheduleConfigs, ScheduleLabel};
 use bevy_ecs::system::ScheduleSystem;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{ElementState, WindowEvent};
 #[cfg(target_arch = "wasm32")]
 use winit::event_loop::EventLoopProxy;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::PhysicalKey;
 use winit::window::{Window, WindowId};
 use ymer_core::{
     Camera, GlobalTransform, Input, Mat4, MeshInstance, Time, Vec2, Vec3, propagate_transforms,
@@ -414,8 +414,8 @@ impl ApplicationHandler<AppEvent> for App {
                 // Esc avslutar bara native: på webben stoppar exit() hela
                 // runnern och canvasen fryser tills sidan laddas om.
                 #[cfg(not(target_arch = "wasm32"))]
-                if let KeyEvent {
-                    physical_key: PhysicalKey::Code(KeyCode::Escape),
+                if let winit::event::KeyEvent {
+                    physical_key: PhysicalKey::Code(winit::keyboard::KeyCode::Escape),
                     state: ElementState::Pressed,
                     ..
                 } = event
