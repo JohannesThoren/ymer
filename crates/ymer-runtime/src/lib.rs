@@ -411,6 +411,9 @@ impl ApplicationHandler<AppEvent> for App {
                         ElementState::Released => input.release(name),
                     }
                 }
+                // Esc avslutar bara native: på webben stoppar exit() hela
+                // runnern och canvasen fryser tills sidan laddas om.
+                #[cfg(not(target_arch = "wasm32"))]
                 if let KeyEvent {
                     physical_key: PhysicalKey::Code(KeyCode::Escape),
                     state: ElementState::Pressed,
