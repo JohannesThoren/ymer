@@ -269,6 +269,7 @@ impl App {
         }
 
         if let Some(host) = &mut self.doc_host {
+            host.prepare_world(&mut self.world);
             host.init(&mut renderer, &self.assets);
         }
 
@@ -488,6 +489,15 @@ impl ApplicationHandler<AppEvent> for App {
 
                 // Schemat kör efteråt och propagerar hierarkin, så att
                 // det skripten flyttade syns samma frame.
+                // Gränssnittets steg först: det läser klickkanterna som `end_frame` rensar, och
+                // spelsystemen ska se aktuell `DocumentFocus`.
+                if let (Some(host), Some(renderer)) = (&mut self.doc_host, &self.renderer) {
+                    let scale = self
+                        .window
+                        .as_ref()
+                        .map_or(1.0, |w| w.scale_factor() as f32);
+                    host.update(&mut self.world, renderer.size(), scale);
+                }
                 self.schedule.run(&mut self.world);
                 self.world.resource_mut::<Input>().end_frame();
 
@@ -504,7 +514,7 @@ impl ApplicationHandler<AppEvent> for App {
                             .window
                             .as_ref()
                             .map_or(1.0, |w| w.scale_factor() as f32);
-                        let items = host.frame(&mut self.world, renderer, &self.assets, scale);
+                        let items = host.render(renderer, &self.assets, scale);
                         list.ui_items.extend(items);
                     }
 

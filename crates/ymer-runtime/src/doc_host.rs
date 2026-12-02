@@ -71,11 +71,16 @@ fn set_focus(world: &mut World, over: bool) {
 }
 
 /// Hör ihop med `App`: typsnittet, vyn och GPU-delen som skapas när renderaren finns.
+///
+/// Per frame i `App`: [`DocHost::update`] FÖRE spelets schema och `Input::end_frame` (annars har
+/// klickkanterna redan rensats, och spelsystemen ser aktuell [`DocumentFocus`]), sedan
+/// [`DocHost::render`] efter att renderlistan byggts.
 pub struct DocHost {
     font: Vec<u8>,
     view: Box<dyn DocumentView>,
     state: State,
     backend: Option<UiBackend>,
+    pending: Option<DrawList>,
 }
 
 impl DocHost {
@@ -85,49 +90,91 @@ impl DocHost {
             view,
             state: State::default(),
             backend: None,
+            pending: None,
         }
+    }
+
+    /// Lägger [`DocumentFocus`] i världen från start, så spelsystem kan läsa den redan frame 1.
+    pub fn prepare_world(&self, world: &mut World) {
+        world.insert_resource(DocumentFocus::default());
     }
 
     /// Skapar glyfatlas och GPU-resurser. Anropas när renderaren finns.
     pub fn init(&mut self, renderer: &mut Renderer, assets: &Assets) {
-        match FontAtlas::from_font_bytes(self.font.clone(), 1024, 1024) {
+        let font = std::mem::take(&mut self.font);
+        match FontAtlas::from_font_bytes(font, 1024, 1024) {
             Ok(atlas) => self.backend = Some(UiBackend::new(atlas, renderer, assets)),
             Err(e) => log::error!("kunde inte läsa gränssnittets typsnitt: {e}"),
         }
     }
 
-    /// Ritar gränssnittet för den här framen som renderarens skärmitems.
-    pub fn frame(
+    /// UI-steget: bygg, lägg ut, mata in pekaren, ge vyn händelserna och spara ritlistan till
+    /// [`DocHost::render`]. Utan typsnitt (se `init`) görs inget.
+    pub fn update(&mut self, world: &mut World, size: (u32, u32), scale: f32) {
+        let Some(backend) = self.backend.as_ref() else {
+            return;
+        };
+        // Atlasen mäter texten; lånet måste släppas innan `self` används igen.
+        let list = {
+            let metrics: &dyn TextMeasure = backend.atlas();
+            run_step(
+                self.view.as_mut(),
+                &mut self.state,
+                world,
+                size,
+                scale,
+                metrics,
+            )
+        };
+        self.pending = list;
+    }
+
+    /// Som [`DocHost::update`] men med egen textmätning (utan GPU, för tester).
+    pub fn update_with(
         &mut self,
         world: &mut World,
+        size: (u32, u32),
+        scale: f32,
+        metrics: &dyn TextMeasure,
+    ) {
+        self.pending = run_step(
+            self.view.as_mut(),
+            &mut self.state,
+            world,
+            size,
+            scale,
+            metrics,
+        );
+    }
+
+    /// Ritar framens lista som renderarens skärmitems. `build` först, sedan `upload`: det är
+    /// `build` som rastrerar nya glyfer, och de måste vara i atlasen innan den laddas upp.
+    pub fn render(
+        &mut self,
         renderer: &mut Renderer,
         assets: &Assets,
         scale: f32,
     ) -> Vec<DrawItem> {
-        let Some(backend) = self.backend.as_mut() else {
+        let (Some(backend), Some(list)) = (self.backend.as_mut(), self.pending.take()) else {
             return Vec::new();
         };
-        let (w, h) = renderer.size();
         let s = if scale > 0.0 { scale } else { 1.0 };
-        let viewport = Rect::new(0.0, 0.0, w as f32 / s, h as f32 / s);
-        let pointer = {
-            let input = world.resource::<Input>();
-            pointer_from_input(input, s)
-        };
-        let list = run_ui_frame(
-            self.view.as_mut(),
-            &mut self.state,
-            world,
-            viewport,
-            pointer,
-            backend.atlas(),
-        );
-        match list {
-            Some(list) => {
-                backend.upload(renderer);
-                backend.build(&list, assets, s)
-            }
-            None => Vec::new(),
-        }
+        let items = backend.build(&list, assets, s);
+        backend.upload(renderer);
+        items
     }
+}
+
+fn run_step(
+    view: &mut dyn DocumentView,
+    state: &mut State,
+    world: &mut World,
+    size: (u32, u32),
+    scale: f32,
+    metrics: &dyn TextMeasure,
+) -> Option<DrawList> {
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    let viewport = Rect::new(0.0, 0.0, size.0 as f32 / s, size.1 as f32 / s);
+    let pointer = pointer_from_input(world.resource::<Input>(), s);
+    run_ui_frame(view, state, world, viewport, pointer, metrics)
 }

@@ -121,3 +121,32 @@ fn pointer_is_converted_from_pixels_to_logical_points() {
     frame(&mut view, &mut st, &mut w, 2.0);
     assert_eq!(*clicks.borrow(), 1);
 }
+
+/// Appens ordning per frame: UI-steget (med klick) körs FÖRE schemat och `end_frame`, annars har
+/// nedtryckt/släppt-kanterna redan rensats. `DocHost::update_with` är det steget.
+#[test]
+fn host_update_sees_click_edges_and_end_frame_comes_after() {
+    let clicks = Rc::new(RefCell::new(0));
+    let mut host = DocHost::new(
+        vec![],
+        Box::new(Counter {
+            clicks: clicks.clone(),
+            visible: true,
+        }),
+    );
+    let mut w = World::new();
+    w.insert_resource(Input::default());
+    host.prepare_world(&mut w);
+    assert!(
+        !w.resource::<DocumentFocus>().pointer_over,
+        "finns från start"
+    );
+    let m = MonospaceMetrics::default();
+    // Tryck och släpp i samma frame (snabbt klick på webben).
+    click(&mut w.resource_mut::<Input>(), 50.0, 20.0);
+    w.resource_mut::<Input>().release_mouse("Left");
+    host.update_with(&mut w, (800, 600), 1.0, &m);
+    w.resource_mut::<Input>().end_frame(); // schemat + end_frame, efter UI-steget
+    assert_eq!(*clicks.borrow(), 1);
+    assert!(w.resource::<DocumentFocus>().pointer_over);
+}
