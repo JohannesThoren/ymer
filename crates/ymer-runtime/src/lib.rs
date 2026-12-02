@@ -24,6 +24,7 @@ pub mod console;
 /// feature-flagga så att den inte följer med i bibliotek eller spel.
 #[cfg(feature = "demo")]
 pub mod demo;
+pub mod doc_host;
 #[cfg(feature = "scripting")]
 pub mod scripts;
 #[cfg(not(target_arch = "wasm32"))]
@@ -96,6 +97,7 @@ pub struct App {
     scripts: Option<scripts::ScriptHost>,
     #[cfg(feature = "scripting")]
     script_registry: Option<ymer_scene::TypeRegistry>,
+    doc_host: Option<doc_host::DocHost>,
     #[cfg(not(target_arch = "wasm32"))]
     ui: Option<ui::UiFn>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -145,6 +147,7 @@ impl App {
             scripts: None,
             #[cfg(feature = "scripting")]
             script_registry: None,
+            doc_host: None,
             #[cfg(not(target_arch = "wasm32"))]
             ui: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -184,6 +187,18 @@ impl App {
     ) -> Self {
         self.scripts = Some(host);
         self.script_registry = Some(registry);
+        self
+    }
+
+    /// Visar ett `ymer-ui`-dokument ovanpå spelet, på native och webben. Spelet ger typsnittet
+    /// (TTF-bytes) och en [`doc_host::DocumentView`]. Läs [`doc_host::DocumentFocus`] innan musklick
+    /// tolkas, så att ett klick på en knapp inte också når spelvärlden.
+    pub fn with_document(
+        mut self,
+        font: Vec<u8>,
+        view: impl doc_host::DocumentView + 'static,
+    ) -> Self {
+        self.doc_host = Some(doc_host::DocHost::new(font, Box::new(view)));
         self
     }
 
@@ -251,6 +266,10 @@ impl App {
 
         if let Some(setup) = self.setup.take() {
             setup(&mut self.world, &mut renderer, &mut self.assets);
+        }
+
+        if let Some(host) = &mut self.doc_host {
+            host.init(&mut renderer, &self.assets);
         }
 
         // egui-winit stöder inte wasm32, så spel-UI och debugkonsol finns bara native.
@@ -478,8 +497,16 @@ impl ApplicationHandler<AppEvent> for App {
                         size: Vec2::new(width as f32, height as f32),
                     });
 
-                    let list =
+                    let mut list =
                         build_render_list(&mut self.world, renderer.aspect_ratio(), &self.assets);
+                    if let Some(host) = &mut self.doc_host {
+                        let scale = self
+                            .window
+                            .as_ref()
+                            .map_or(1.0, |w| w.scale_factor() as f32);
+                        let items = host.frame(&mut self.world, renderer, &self.assets, scale);
+                        list.ui_items.extend(items);
+                    }
 
                     // Konsolen och spelets UI ritas aldrig samtidigt:
                     // konsolen tar all input när den är öppen, så att visa
