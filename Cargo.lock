@@ -6298,6 +6298,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ymer-mod"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "ymer-net"
 version = "0.1.0"
 dependencies = [
