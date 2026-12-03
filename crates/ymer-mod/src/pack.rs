@@ -44,7 +44,7 @@ impl fmt::Display for ModError {
 
 impl std::error::Error for ModError {}
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ModPack {
     pub manifest: ModManifest,
     /// Sorterade på sökväg (UTF-8, `/` som skiljetecken, relativa).
