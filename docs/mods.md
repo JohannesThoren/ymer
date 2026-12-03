@@ -22,12 +22,15 @@ pub trait ScriptHost {
 ## Backends
 
 - **Native:** `ymer_script::ModHost` (QuickJS i wasmtime, bränsle och minnesgräns).
-- **Webb:** en backend som kör webbläsarens egen JS-motor. Den ska implementera samma
-  trait. Krav: (1) köra skriptet isolerat, helst i en Worker; (2) avbryta ett anrop som
-  tar för lång tid (t.ex. genom att döda och återskapa Workern) och ge `Timeout`;
-  (3) efter ett avbrott läsa in alla skript igen i ordning; (4) ge samma `ScriptError`
-  som den native backenden för samma fel. Samma test-skript som för `ModHost` bör köras
-  mot båda.
+- **Webb:** `ymer_mod_web::WebModHost` (webbläsarens JS-motor; bara wasm32). Samma trait,
+  samma `ScriptError` för samma fel, TypeScript strippas med `ymer-ts`. **Skillnader mot
+  native:** ingen bränsle-, minnes- eller tidsgräns (`Limits` används inte), eftersom
+  `ScriptHost::call` är synkron och huvudtråden inte kan vänta på en Worker; ett skript som
+  hänger fryser fliken. Isoleringen är bästa möjliga (`fetch`, `document`, `window`,
+  `globalThis`, `eval`, `Function` m.fl. skuggas) och ingen säkerhetsgräns. Kräver att sidan
+  tillåter `new Function`. En Worker med avbrott kräver ett asynkront `ScriptHost` och är
+  framtida arbete. Testas i Node: `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner
+  cargo test -p ymer-mod-web --target wasm32-unknown-unknown --test web` (kör **utan** `-q`).
 
 ## `ModPack`
 
