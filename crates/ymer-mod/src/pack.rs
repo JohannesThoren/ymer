@@ -51,6 +51,17 @@ pub struct ModPack {
     pub files: Vec<(String, Vec<u8>)>,
 }
 
+/// Filer och mappar som operativsystem och versionshantering lägger till av sig själva
+/// (`.DS_Store`, `.git`, `Thumbs.db`, `desktop.ini`). De hör inte till modet, och skulle
+/// annars ge samma mod olika hash på olika datorer.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_os_junk(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.starts_with('.')
+        || name.eq_ignore_ascii_case("thumbs.db")
+        || name.eq_ignore_ascii_case("desktop.ini")
+}
+
 /// En sökväg är säker om den är relativ, har `/` som skiljetecken och inga tomma, `.`- eller `..`-delar.
 fn is_safe_path(p: &str) -> bool {
     if p.is_empty() || p.contains('\\') || p.contains(':') || p.contains('\0') {
@@ -68,9 +79,9 @@ fn validate_manifest(m: &ModManifest) -> Result<(), ModError> {
     if !m
         .id
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
     {
-        return bad("id får bara ha a–z, 0–9, _ och -");
+        return bad("id får bara ha a–z (små), 0–9, _ och -");
     }
     if m.api == 0 {
         return bad("api måste vara minst 1");
@@ -152,6 +163,9 @@ impl ModPack {
                     .collect::<Option<Vec<_>>>()
                     .ok_or_else(|| ModError::UnsafePath(rel.display().to_string()))?
                     .join("/");
+                if is_os_junk(&entry.file_name()) {
+                    continue;
+                }
                 let kind = entry.file_type().map_err(io)?;
                 if kind.is_symlink() {
                     return Err(ModError::Symlink(name));
@@ -168,23 +182,26 @@ impl ModPack {
         ModPack::from_files(files)
     }
 
-    /// FNV-1a 64 över sorterade (sökväg, längd, innehåll). Längderna hindrar att
-    /// gränsen mellan två filer flyttas utan att hashen ändras.
-    pub fn hash(&self) -> u64 {
-        let mut h: u64 = 0xcbf29ce484222325;
-        let mut eat = |bytes: &[u8]| {
-            for b in bytes {
-                h ^= *b as u64;
-                h = h.wrapping_mul(0x100000001b3);
-            }
-        };
+    /// SHA-256 över sorterade (sökväg, längd, innehåll). Längderna hindrar att gränsen mellan
+    /// två filer flyttas utan att hashen ändras. Det här är det som ska jämföras när
+    /// någon ska lita på att två spelare har samma mod.
+    pub fn digest(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
         for (path, content) in &self.files {
-            eat(&(path.len() as u64).to_le_bytes());
-            eat(path.as_bytes());
-            eat(&(content.len() as u64).to_le_bytes());
-            eat(content);
+            h.update((path.len() as u64).to_le_bytes());
+            h.update(path.as_bytes());
+            h.update((content.len() as u64).to_le_bytes());
+            h.update(content);
         }
-        h
+        h.finalize().into()
+    }
+
+    /// Första åtta byten av `digest()`, som tal. Kort att skicka och visa; samma innehåll ger
+    /// alltid samma värde.
+    pub fn hash(&self) -> u64 {
+        let d = self.digest();
+        u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
     }
 
     /// Filer vars namn slutar på `.ext`, i sökvägsordning.

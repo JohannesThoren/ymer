@@ -37,7 +37,7 @@ En mapp med filer och en `mod.json`:
 { "id": "demo", "version": "1.0.0", "api": 1, "name": "Demo" }
 ```
 
-- `id`: a–z, 0–9, `_` och `-`. `api`: minst 1.
+- `id`: a–z (små bokstäver), 0–9, `_` och `-`. `api`: minst 1.
 - `ModPack::from_files` (alla plattformar) och `ModPack::from_dir` (inte wasm32).
 - **`.pak` är formatet mods levereras i.** `from_pak_bytes` (alla plattformar, t.ex. en
   uppladdad fil i webbläsaren), `from_pak_file` (inte wasm32), `to_pak_bytes` och
@@ -47,8 +47,11 @@ En mapp med filer och en `mod.json`:
   (på som standard); utan den har `ymer-mod` inga beroenden utöver serde.
 - Sökvägar måste vara relativa, med `/`, utan `..`, `.`, tomma delar, `\` eller `:`.
   Dubbletter och symboliska länkar avvisas.
-- `hash()` är FNV-1a 64 över sorterade (sökväg, längd, innehåll). Spelet kan skicka
-  hashen så att alla spelare kan kontrollera att de har samma mod.
+- `digest()` är SHA-256 över sorterade (sökväg, längd, innehåll); `hash()` är dess första
+  åtta byte som tal. Använd `digest()` när någon ska lita på att två spelare har samma mod;
+  `hash()` är bara kort att skicka och visa. Mapp och `.pak` med samma filer ger samma värden.
+- `from_dir` hoppar över filer och mappar som börjar med `.` samt `Thumbs.db` och
+  `desktop.ini`, så att samma mod får samma hash på alla datorer.
 - `files_with_ext("ts")` ger filerna med en viss ändelse.
 
 Vad filerna betyder (monster, rum, skript) bestäms av spelet, inte av Ymer.

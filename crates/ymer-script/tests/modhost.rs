@@ -160,3 +160,159 @@ fn state_in_globals_persists_between_calls() {
     assert_eq!(h.call("plus", "null").unwrap(), "1");
     assert_eq!(h.call("plus", "null").unwrap(), "2");
 }
+
+// ---- granskningens fynd ------------------------------------------------
+
+#[test]
+fn many_calls_do_not_exhaust_memory() {
+    // Före fixen läckte varje anrop sin argumentbuffert: 4 KB × 20 000 = 80 MB > 32 MiB.
+    let mut h = host();
+    h.load("e.ts", "export function echo(a: unknown) { return a; }")
+        .unwrap();
+    let arg = format!("\"{}\"", "x".repeat(4000));
+    for i in 0..20_000 {
+        assert_eq!(h.call("echo", &arg).unwrap().len(), 4002, "anrop {i}");
+    }
+}
+
+#[test]
+fn top_level_names_do_not_clash_between_scripts() {
+    let mut h = host();
+    h.load("a.ts", "const k = 1; export function ga() { return k; }")
+        .unwrap();
+    h.load("b.ts", "const k = 2; export function gb() { return k; }")
+        .unwrap();
+    assert_eq!(h.call("ga", "null").unwrap(), "1");
+    assert_eq!(h.call("gb", "null").unwrap(), "2");
+}
+
+#[test]
+fn reloading_the_same_name_replaces_it() {
+    let mut h = host();
+    for v in 0..200 {
+        h.load(
+            "a.ts",
+            &format!("let v = {v}; export function ver() {{ return v; }}"),
+        )
+        .unwrap();
+    }
+    assert_eq!(h.call("ver", "null").unwrap(), "199");
+}
+
+#[test]
+fn only_exported_script_functions_are_callable() {
+    let mut h = host();
+    h.load(
+        "a.ts",
+        "function hidden() { return 1; }\nexport function shown() { return hidden(); }",
+    )
+    .unwrap();
+    assert_eq!(h.call("shown", "null").unwrap(), "1");
+    for name in [
+        "hidden",
+        "parseInt",
+        "eval",
+        "constructor",
+        "__engine_update_json",
+    ] {
+        assert_eq!(
+            h.call(name, "null"),
+            Err(ScriptError::NoSuchFunction(name.into())),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn calling_before_any_load_is_no_such_function() {
+    let mut h = host();
+    assert_eq!(
+        h.call("x", "null"),
+        Err(ScriptError::NoSuchFunction("x".into()))
+    );
+}
+
+#[test]
+fn a_script_throwing_the_words_out_of_memory_is_just_a_runtime_error() {
+    let mut h = host();
+    h.load(
+        "a.ts",
+        "let n = 0;\nexport function inc() { return ++n; }\nexport function bad() { throw new Error('out of memory'); }",
+    )
+    .unwrap();
+    assert_eq!(h.call("inc", "null").unwrap(), "1");
+    assert!(matches!(
+        h.call("bad", "null"),
+        Err(ScriptError::Runtime(_))
+    ));
+    assert_eq!(h.call("inc", "null").unwrap(), "2", "inget återställdes");
+}
+
+#[test]
+fn real_out_of_memory_while_parsing_arguments_is_out_of_memory() {
+    let mut h = ModHost::new(
+        WASM,
+        Limits {
+            memory_bytes: 24 * 1024 * 1024,
+            fuel: 20_000_000_000,
+        },
+    )
+    .unwrap();
+    h.load(
+        "a.ts",
+        "export function len(a: string) { return a.length; }\nexport function ok() { return 5; }",
+    )
+    .unwrap();
+    let huge = format!("\"{}\"", "y".repeat(20 * 1024 * 1024));
+    assert_eq!(h.call("len", &huge), Err(ScriptError::OutOfMemory));
+    assert_eq!(h.call("ok", "null").unwrap(), "5", "värden återhämtar sig");
+}
+
+#[test]
+fn a_failing_top_level_keeps_the_earlier_scripts_callable() {
+    let mut h = host();
+    h.load("a.ts", "export function one() { return 1; }")
+        .unwrap();
+    assert!(
+        h.load(
+            "b.ts",
+            "throw new Error('hej'); export function two() { return 2; }"
+        )
+        .is_err()
+    );
+    assert_eq!(h.call("one", "null").unwrap(), "1");
+    assert_eq!(
+        h.call("two", "null"),
+        Err(ScriptError::NoSuchFunction("two".into()))
+    );
+}
+
+#[test]
+fn repeated_timeouts_switch_the_script_off_and_a_success_resets_the_count() {
+    let mut h = ModHost::new(
+        WASM,
+        Limits {
+            fuel: 5_000_000,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    h.load(
+        "l.ts",
+        "export function loopa() { while (true) {} }\nexport function ok() { return 7; }",
+    )
+    .unwrap();
+    // Ett lyckat anrop emellan nollställer räknaren.
+    for _ in 0..4 {
+        assert_eq!(h.call("loopa", "null"), Err(ScriptError::Timeout));
+    }
+    assert_eq!(h.call("ok", "null").unwrap(), "7");
+    for _ in 0..5 {
+        assert_eq!(h.call("loopa", "null"), Err(ScriptError::Timeout));
+    }
+    // Femte felet i rad: avstängd, och inget bränsle går åt längre.
+    match h.call("ok", "null") {
+        Err(ScriptError::Runtime(m)) => assert!(m.contains("avstängt"), "{m}"),
+        other => panic!("väntade avstängt, fick {other:?}"),
+    }
+}

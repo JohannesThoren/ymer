@@ -118,3 +118,38 @@ fn from_dir_rejects_symlinks() {
     let r = ModPack::from_dir(dir.path());
     assert!(matches!(r, Err(ModError::Symlink(_))), "{r:?}");
 }
+
+#[test]
+fn the_id_must_be_lowercase() {
+    for bad in ["Demo", "DEMO", "a b", "é"] {
+        let m = format!(r#"{{"id":"{bad}","version":"1","api":1,"name":"x"}}"#);
+        let r = ModPack::from_files(vec![("mod.json".into(), m.into_bytes())]);
+        assert!(matches!(r, Err(ModError::BadManifest(_))), "{bad}: {r:?}");
+    }
+}
+
+#[test]
+fn the_digest_is_a_sha256_and_the_hash_is_its_first_eight_bytes() {
+    let p = ModPack::from_files(files(&[("a.txt", "1")])).unwrap();
+    let d = p.digest();
+    assert_eq!(d.len(), 32);
+    assert_eq!(p.hash(), u64::from_le_bytes(d[..8].try_into().unwrap()));
+    let q = ModPack::from_files(files(&[("a.txt", "2")])).unwrap();
+    assert_ne!(p.digest(), q.digest());
+}
+
+#[test]
+fn os_junk_files_are_not_part_of_a_directory_pack() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("mod.json"), MANIFEST).unwrap();
+    std::fs::write(dir.path().join("a.txt"), b"1").unwrap();
+    let clean = ModPack::from_dir(dir.path()).unwrap().hash();
+    std::fs::write(dir.path().join(".DS_Store"), b"junk").unwrap();
+    std::fs::write(dir.path().join("Thumbs.db"), b"junk").unwrap();
+    std::fs::write(dir.path().join("desktop.ini"), b"junk").unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    std::fs::write(dir.path().join(".git/config"), b"junk").unwrap();
+    let dirty = ModPack::from_dir(dir.path()).unwrap();
+    assert_eq!(dirty.hash(), clean);
+    assert_eq!(dirty.files.len(), 2);
+}

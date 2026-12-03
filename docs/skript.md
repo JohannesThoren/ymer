@@ -184,6 +184,12 @@ let svar = host.call("think", r#"{"hp":3}"#)?; // JSON-sträng
   anropsgräns inte stoppar själva starten.
 - **Minne:** `Limits::memory_bytes` gäller hela instansen; överskridet ger `OutOfMemory`.
 - **Efter ett avbrott** byggs instansen om och alla skript läses in igen i ordning, så
-  värden fungerar vidare. Globalt tillstånd i skripten nollställs då.
-- Skript delar global scope. Ett senare `load` ersätter funktioner med samma namn;
-  misslyckas det behålls de tidigare skripten.
+  värden fungerar vidare. Globalt tillstånd i skripten nollställs då. Efter fem avbrott i
+  rad (utan ett lyckat anrop emellan) stängs värden av och svarar `Runtime("… avstängt …")`.
+- **Varje lyckad `load` nollställer allt globalt tillstånd** i alla skript och kör om deras
+  toppnivåkod. Ladda alla skript före det första `call`.
+- Varje skript har egen scope, så toppnivånamn krockar inte mellan skript. Bara det som
+  `export`erats går att anropa; en senare export med samma namn vinner. Att ladda samma
+  skriptnamn igen ersätter det gamla.
+- Minnesslut känns igen på att värden nekat en minnestillväxt (inte på felets text), och ger
+  `OutOfMemory`.

@@ -64,11 +64,13 @@ impl std::error::Error for ScriptError {}
 
 /// Det spelkoden pratar med. JSON in, JSON ut; inget delat tillstånd utöver skriptens egna globaler.
 pub trait ScriptHost {
-    /// Läser in ett skript (TypeScript eller JavaScript). Kan anropas flera gånger; senare
-    /// laddningar ersätter funktioner med samma namn.
+    /// Läser in ett skript (TypeScript eller JavaScript). Kan anropas flera gånger. Samma `name`
+    /// ersätter det gamla skriptet; en senare export med samma funktionsnamn vinner. En
+    /// backend får nollställa skriptens tillstånd vid `load`, så ladda allt före första `call`.
+    /// Misslyckas `load` ska tidigare skript fortfarande gå att anropa.
     fn load(&mut self, name: &str, source: &str) -> Result<(), ScriptError>;
 
-    /// Anropar den globala funktionen `function` med `args_json` tolkad som JSON och ger
+    /// Anropar den exporterade funktionen `function` med `args_json` tolkad som JSON och ger
     /// resultatet som JSON-text.
     fn call(&mut self, function: &str, args_json: &str) -> Result<String, ScriptError>;
 }
