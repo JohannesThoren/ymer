@@ -11,6 +11,7 @@ ymer-ui = { workspace = true }
 bevy_ecs = { workspace = true }
 serde_json = { workspace = true }
 ymer-scene = { workspace = true }
+ymer-mod = { path = "../ymer-mod" }
 wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }
 oxc = { workspace = true }

@@ -691,3 +691,6 @@ mod tests {
         assert!(js.contains("function update"));
     }
 }
+
+mod modhost;
+pub use modhost::ModHost;
