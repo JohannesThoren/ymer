@@ -22,10 +22,7 @@ pub fn typescript_to_javascript(source: &str, name: &str) -> Result<String> {
 /// Som `typescript_to_javascript`, men ger också namnen på det skriptet exporterar
 /// (`(lokalt namn, exporterat namn)`). Används av `ModHost`, som lägger varje skript i
 /// en egen scope och bara släpper ut det som exporterats.
-pub fn typescript_module(
-    source: &str,
-    name: &str,
-) -> Result<(String, Vec<(String, String)>)> {
+pub fn typescript_module(source: &str, name: &str) -> Result<(String, Vec<(String, String)>)> {
     let code = compile_typescript(source, name)?;
     let exports = exported_names(&code);
     Ok((strip_exports(&code), exports))

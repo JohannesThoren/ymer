@@ -6,7 +6,6 @@
 //! Skript körs som system: ett `update(dt, entities)`-anrop per frame över
 //! alla matchande entiteter, inte ett anrop per objekt.
 
-
 use anyhow::{Result, anyhow};
 use wasmtime::{Engine, Instance, Linker, Memory, Module, Store, TypedFunc};
 use wasmtime_wasi::WasiCtxBuilder;
