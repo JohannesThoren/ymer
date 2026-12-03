@@ -1,0 +1,48 @@
+# Mods
+
+Ymer har tre delar för mods. Själva spelet bestämmer vad en mod får göra; Ymer bestämmer
+hur den laddas, körs och jämförs.
+
+## `ScriptHost` (crate `ymer-mod`)
+
+Ett litet gränssnitt som inte beror på någon skriptmotor och bygger för `wasm32`:
+
+```rust
+pub trait ScriptHost {
+    fn load(&mut self, name: &str, source: &str) -> Result<(), ScriptError>;
+    fn call(&mut self, function: &str, args_json: &str) -> Result<String, ScriptError>;
+}
+```
+
+- `load` tar TypeScript eller JavaScript. Misslyckas det ska tidigare skript ligga kvar.
+- `call` tar och ger JSON som text. En funktion som returnerar `undefined` ger `"null"`.
+- `Limits { fuel, memory_bytes }` anger tid och minne per anrop respektive instans.
+- `ScriptError`: `Load`, `NoSuchFunction`, `Runtime`, `Timeout`, `OutOfMemory`, `InvalidJson`.
+
+## Backends
+
+- **Native:** `ymer_script::ModHost` (QuickJS i wasmtime, bränsle och minnesgräns).
+- **Webb:** en backend som kör webbläsarens egen JS-motor. Den ska implementera samma
+  trait. Krav: (1) köra skriptet isolerat, helst i en Worker; (2) avbryta ett anrop som
+  tar för lång tid (t.ex. genom att döda och återskapa Workern) och ge `Timeout`;
+  (3) efter ett avbrott läsa in alla skript igen i ordning; (4) ge samma `ScriptError`
+  som den native backenden för samma fel. Samma test-skript som för `ModHost` bör köras
+  mot båda.
+
+## `ModPack`
+
+En mapp med filer och en `mod.json`:
+
+```json
+{ "id": "demo", "version": "1.0.0", "api": 1, "name": "Demo" }
+```
+
+- `id`: a–z, 0–9, `_` och `-`. `api`: minst 1.
+- `ModPack::from_files` (alla plattformar) och `ModPack::from_dir` (inte wasm32).
+- Sökvägar måste vara relativa, med `/`, utan `..`, `.`, tomma delar, `\` eller `:`.
+  Dubbletter och symboliska länkar avvisas.
+- `hash()` är FNV-1a 64 över sorterade (sökväg, längd, innehåll). Spelet kan skicka
+  hashen så att alla spelare kan kontrollera att de har samma mod.
+- `files_with_ext("ts")` ger filerna med en viss ändelse.
+
+Vad filerna betyder (monster, rum, skript) bestäms av spelet, inte av Ymer.

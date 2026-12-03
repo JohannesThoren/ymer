@@ -166,3 +166,24 @@ kraschar aldrig editorn.
 - Inga host-anrop mitt i `update`; allt går via data in och kommandon ut
 - Ingen bytecode-cache: varje laddning parsar om källkoden
 - Skript kan inte spela ljud eller ladda assets
+
+## ModHost: anrop med gränser (`ymer-script`)
+
+`ModHost` är en `ScriptHost` (se `docs/mods.md`) ovanpå samma QuickJS-i-wasmtime som
+`ScriptRuntime`. Skillnaden är att den kan anropa vilken funktion som helst med JSON
+och att varje anrop har gränser:
+
+```rust
+let mut host = ModHost::new(WASM, Limits::default())?;
+host.load("monster.ts", "export function think(a) { return { dx: 1, dy: 0 }; }")?;
+let svar = host.call("think", r#"{"hp":3}"#)?; // JSON-sträng
+```
+
+- **Tid:** bränsle (`Limits::fuel`) sätts före varje anrop; när det tar slut ger anropet
+  `ScriptError::Timeout`. Inläsning får minst 200 miljoner enheter, så att en snäv
+  anropsgräns inte stoppar själva starten.
+- **Minne:** `Limits::memory_bytes` gäller hela instansen; överskridet ger `OutOfMemory`.
+- **Efter ett avbrott** byggs instansen om och alla skript läses in igen i ordning, så
+  värden fungerar vidare. Globalt tillstånd i skripten nollställs då.
+- Skript delar global scope. Ett senare `load` ersätter funktioner med samma namn;
+  misslyckas det behålls de tidigare skripten.
