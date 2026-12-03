@@ -14,7 +14,7 @@ ymer-scene = { workspace = true }
 ymer-mod = { path = "../ymer-mod" }
 wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }
-oxc = { workspace = true }
+ymer-ts = { path = "../ymer-ts" }
 serde = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }

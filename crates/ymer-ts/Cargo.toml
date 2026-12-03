@@ -1,0 +1,11 @@
+[package]
+name = "ymer-ts"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+description = "TypeScript till JavaScript (oxc) för skript och mods. Bygger för native och wasm32."
+
+[dependencies]
+oxc = { workspace = true }
+anyhow = { workspace = true }

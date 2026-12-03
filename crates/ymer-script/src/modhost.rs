@@ -364,7 +364,7 @@ impl ScriptHost for ModHost {
     fn load(&mut self, name: &str, source: &str) -> Result<(), ScriptError> {
         self.ready()?;
         let (js, exports) =
-            crate::typescript_module(source, name).map_err(|e| ScriptError::Load(e.to_string()))?;
+            ymer_ts::typescript_module(source, name).map_err(|e| ScriptError::Load(e.to_string()))?;
         let wrapped = wrap(&js, &exports);
         let mut next = self.sources.clone();
         match next.iter_mut().find(|(n, _)| n == name) {

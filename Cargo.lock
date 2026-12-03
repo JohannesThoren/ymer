@@ -6434,7 +6434,6 @@ dependencies = [
  "anyhow",
  "bevy_ecs",
  "log",
- "oxc",
  "serde",
  "serde_json",
  "wasmtime",
@@ -6442,7 +6441,16 @@ dependencies = [
  "ymer-core",
  "ymer-mod",
  "ymer-scene",
+ "ymer-ts",
  "ymer-ui",
+]
+
+[[package]]
+name = "ymer-ts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "oxc",
 ]
 
 [[package]]
