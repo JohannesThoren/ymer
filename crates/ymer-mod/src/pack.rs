@@ -1,6 +1,169 @@
-//! Modpaket (kommer i uppgift 3).
+//! Modpaket: en mapp med filer plus `mod.json`, med säkra sökvägar och en innehållshash.
+//!
+//! Själva innehållet (skript, rum, bilder) tolkas av spelet; här kontrolleras bara
+//! manifestet, att sökvägarna är säkra och att alla sidor kan jämföra paketet via hashen.
+
+use serde::Deserialize;
+use std::collections::HashSet;
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ModManifest {
+    pub id: String,
+    pub version: String,
+    /// Vilken version av spelets mod-API paketet är skrivet för. Minst 1.
+    pub api: u32,
+    pub name: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ModError {
+    MissingManifest,
+    BadManifest(String),
+    UnsafePath(String),
+    DuplicatePath(String),
+    Symlink(String),
+    Io(String),
+}
+
+impl fmt::Display for ModError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ModError::MissingManifest => write!(f, "paketet saknar mod.json"),
+            ModError::BadManifest(m) => write!(f, "ogiltig mod.json: {m}"),
+            ModError::UnsafePath(p) => write!(f, "osäker sökväg i paketet: {p:?}"),
+            ModError::DuplicatePath(p) => write!(f, "sökvägen finns två gånger: {p:?}"),
+            ModError::Symlink(p) => write!(f, "symboliska länkar tillåts inte: {p:?}"),
+            ModError::Io(m) => write!(f, "kunde inte läsa paketet: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for ModError {}
 
 #[derive(Debug)]
-pub struct ModError;
-pub struct ModManifest;
-pub struct ModPack;
+pub struct ModPack {
+    pub manifest: ModManifest,
+    /// Sorterade på sökväg (UTF-8, `/` som skiljetecken, relativa).
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// En sökväg är säker om den är relativ, har `/` som skiljetecken och inga tomma, `.`- eller `..`-delar.
+fn is_safe_path(p: &str) -> bool {
+    if p.is_empty() || p.contains('\\') || p.contains(':') || p.contains('\0') {
+        return false;
+    }
+    p.split('/')
+        .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn validate_manifest(m: &ModManifest) -> Result<(), ModError> {
+    let bad = |s: &str| Err(ModError::BadManifest(s.to_string()));
+    if m.id.is_empty() {
+        return bad("id är tomt");
+    }
+    if !m
+        .id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return bad("id får bara ha a–z, 0–9, _ och -");
+    }
+    if m.api == 0 {
+        return bad("api måste vara minst 1");
+    }
+    Ok(())
+}
+
+impl ModPack {
+    pub fn from_files(mut files: Vec<(String, Vec<u8>)>) -> Result<ModPack, ModError> {
+        let mut seen = HashSet::new();
+        for (path, _) in &files {
+            if !is_safe_path(path) {
+                return Err(ModError::UnsafePath(path.clone()));
+            }
+            if !seen.insert(path.clone()) {
+                return Err(ModError::DuplicatePath(path.clone()));
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let raw = files
+            .iter()
+            .find(|(p, _)| p == "mod.json")
+            .ok_or(ModError::MissingManifest)?;
+        let manifest: ModManifest =
+            serde_json::from_slice(&raw.1).map_err(|e| ModError::BadManifest(e.to_string()))?;
+        validate_manifest(&manifest)?;
+        Ok(ModPack { manifest, files })
+    }
+
+    /// Läser en mapp rekursivt. Symboliska länkar avvisas.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_dir(path: &std::path::Path) -> Result<ModPack, ModError> {
+        fn walk(
+            root: &std::path::Path,
+            dir: &std::path::Path,
+            out: &mut Vec<(String, Vec<u8>)>,
+        ) -> Result<(), ModError> {
+            let io = |e: std::io::Error| ModError::Io(e.to_string());
+            for entry in std::fs::read_dir(dir).map_err(io)? {
+                let entry = entry.map_err(io)?;
+                let p = entry.path();
+                let rel = p
+                    .strip_prefix(root)
+                    .map_err(|e| ModError::Io(e.to_string()))?;
+                let name = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| ModError::UnsafePath(rel.display().to_string()))?
+                    .join("/");
+                let kind = entry.file_type().map_err(io)?;
+                if kind.is_symlink() {
+                    return Err(ModError::Symlink(name));
+                } else if kind.is_dir() {
+                    walk(root, &p, out)?;
+                } else if kind.is_file() {
+                    out.push((name, std::fs::read(&p).map_err(io)?));
+                }
+            }
+            Ok(())
+        }
+        let mut files = Vec::new();
+        walk(path, path, &mut files)?;
+        ModPack::from_files(files)
+    }
+
+    /// FNV-1a 64 över sorterade (sökväg, längd, innehåll). Längderna hindrar att
+    /// gränsen mellan två filer flyttas utan att hashen ändras.
+    pub fn hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mut eat = |bytes: &[u8]| {
+            for b in bytes {
+                h ^= *b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        };
+        for (path, content) in &self.files {
+            eat(&(path.len() as u64).to_le_bytes());
+            eat(path.as_bytes());
+            eat(&(content.len() as u64).to_le_bytes());
+            eat(content);
+        }
+        h
+    }
+
+    /// Filer vars namn slutar på `.ext`, i sökvägsordning.
+    pub fn files_with_ext<'a>(
+        &'a self,
+        ext: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a [u8])> + 'a {
+        self.files
+            .iter()
+            .filter(move |(p, _)| {
+                p.rsplit_once('.')
+                    .is_some_and(|(stem, e)| !stem.is_empty() && e == ext)
+            })
+            .map(|(p, c)| (p.as_str(), c.as_slice()))
+    }
+}
