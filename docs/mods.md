@@ -39,6 +39,12 @@ En mapp med filer och en `mod.json`:
 
 - `id`: a–z, 0–9, `_` och `-`. `api`: minst 1.
 - `ModPack::from_files` (alla plattformar) och `ModPack::from_dir` (inte wasm32).
+- **`.pak` är formatet mods levereras i.** `from_pak_bytes` (alla plattformar, t.ex. en
+  uppladdad fil i webbläsaren), `from_pak_file` (inte wasm32), `to_pak_bytes` och
+  `to_pak_file`. Samma innehåll ger samma bytes, och `hash()` är densamma för mapp och
+  `.pak`. Arkivet kontrolleras (poster utanför filen, orimliga storlekar och zstd-bomber
+  ger fel) och sedan gäller samma regler som för en mapp. Funktionen är feature `pak`
+  (på som standard); utan den har `ymer-mod` inga beroenden utöver serde.
 - Sökvägar måste vara relativa, med `/`, utan `..`, `.`, tomma delar, `\` eller `:`.
   Dubbletter och symboliska länkar avvisas.
 - `hash()` är FNV-1a 64 över sorterade (sökväg, längd, innehåll). Spelet kan skicka

@@ -24,6 +24,8 @@ pub enum ModError {
     DuplicatePath(String),
     Symlink(String),
     Io(String),
+    /// Trasigt eller ogiltigt .pak-arkiv.
+    Pak(String),
 }
 
 impl fmt::Display for ModError {
@@ -35,6 +37,7 @@ impl fmt::Display for ModError {
             ModError::DuplicatePath(p) => write!(f, "sökvägen finns två gånger: {p:?}"),
             ModError::Symlink(p) => write!(f, "symboliska länkar tillåts inte: {p:?}"),
             ModError::Io(m) => write!(f, "kunde inte läsa paketet: {m}"),
+            ModError::Pak(m) => write!(f, "ogiltigt .pak-arkiv: {m}"),
         }
     }
 }
@@ -95,6 +98,37 @@ impl ModPack {
             serde_json::from_slice(&raw.1).map_err(|e| ModError::BadManifest(e.to_string()))?;
         validate_manifest(&manifest)?;
         Ok(ModPack { manifest, files })
+    }
+
+    /// Läser ett modpaket ur ett .pak-arkiv i minnet. Samma kontroller som `from_files`.
+    #[cfg(feature = "pak")]
+    pub fn from_pak_bytes(bytes: Vec<u8>) -> Result<ModPack, ModError> {
+        let pak =
+            ymer_pak::PakArchive::from_bytes(bytes).map_err(|e| ModError::Pak(e.to_string()))?;
+        let files = pak.read_all().map_err(|e| ModError::Pak(e.to_string()))?;
+        ModPack::from_files(files)
+    }
+
+    /// Läser ett modpaket ur en .pak-fil.
+    #[cfg(all(feature = "pak", not(target_arch = "wasm32")))]
+    pub fn from_pak_file(path: &std::path::Path) -> Result<ModPack, ModError> {
+        let bytes = std::fs::read(path).map_err(|e| ModError::Io(e.to_string()))?;
+        ModPack::from_pak_bytes(bytes)
+    }
+
+    /// Paketet som .pak. Samma innehåll ger samma bytes.
+    #[cfg(feature = "pak")]
+    pub fn to_pak_bytes(&self) -> Result<Vec<u8>, ModError> {
+        let mut w = ymer_pak::PakWriter::new();
+        for (path, content) in &self.files {
+            w.add(path.clone(), content.clone());
+        }
+        w.to_bytes().map_err(|e| ModError::Pak(e.to_string()))
+    }
+
+    #[cfg(all(feature = "pak", not(target_arch = "wasm32")))]
+    pub fn to_pak_file(&self, path: &std::path::Path) -> Result<(), ModError> {
+        std::fs::write(path, self.to_pak_bytes()?).map_err(|e| ModError::Io(e.to_string()))
     }
 
     /// Läser en mapp rekursivt. Symboliska länkar avvisas.

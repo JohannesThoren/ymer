@@ -6304,6 +6304,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "ymer-pak",
 ]
 
 [[package]]

@@ -4,11 +4,17 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license-file.workspace = true
-description = "Mods och skriptvärd som API: trait, fel, gränser och modpaket. Bygger för wasm32 och beror inte på någon skriptmotor."
+description = "Mods och skriptvärd som API: trait, fel, gränser och modpaket (mapp eller .pak). Bygger för wasm32 och beror inte på någon skriptmotor."
+
+[features]
+default = ["pak"]
+# Läs och skriv modpaket som .pak (ymer-pak).
+pak = ["dep:ymer-pak"]
 
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+ymer-pak = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = "3"
