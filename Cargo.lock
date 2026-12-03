@@ -6323,6 +6323,7 @@ dependencies = [
  "anyhow",
  "crc32fast",
  "log",
+ "tempfile",
  "ymer-core",
  "zstd",
 ]

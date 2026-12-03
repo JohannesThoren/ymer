@@ -106,7 +106,23 @@ impl PakWriter {
             std::fs::create_dir_all(parent)?;
         }
         let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let raw_total = self.write_to(&mut file)?;
+        file.flush()?;
+        drop(file);
+        let size = std::fs::metadata(path)?.len();
+        Ok((raw_total, size))
+    }
 
+    /// Hela arkivet som bytes, identiskt med det `write` ger. För mods som tas emot
+    /// eller skickas i minnet (t.ex. i webbläsaren).
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        self.write_to(&mut cursor)?;
+        Ok(cursor.into_inner())
+    }
+
+    /// Returnerar okomprimerad summa.
+    fn write_to<W: Write + Seek>(&self, file: &mut W) -> Result<u64> {
         file.write_all(MAGIC)?;
         file.write_all(&FORMAT_VERSION.to_le_bytes())?;
         file.write_all(&(self.entries.len() as u32).to_le_bytes())?;
@@ -152,14 +168,10 @@ impl PakWriter {
         }
 
         // Tillbaka till headern och fyll i var indexet hamnade.
-        file.flush()?;
-        let mut file = file.into_inner()?;
         file.seek(SeekFrom::Start(12))?;
         file.write_all(&index_offset.to_le_bytes())?;
-        file.flush()?;
-
-        let size = std::fs::metadata(path)?.len();
-        Ok((raw_total, size))
+        file.seek(SeekFrom::End(0))?;
+        Ok(raw_total)
     }
 }
 
@@ -182,62 +194,88 @@ fn compress(name: &str, data: &[u8]) -> Result<(Vec<u8>, u8)> {
 // --------------------------------------------------------------- läsare
 
 pub struct PakArchive {
-    path: std::path::PathBuf,
+    source: Source,
     entries: BTreeMap<String, Entry>,
     format_version: u32,
 }
+
+enum Source {
+    File(std::path::PathBuf),
+    Bytes(Vec<u8>),
+}
+
+impl Source {
+    fn label(&self) -> String {
+        match self {
+            Source::File(p) => p.display().to_string(),
+            Source::Bytes(_) => "arkivet".to_string(),
+        }
+    }
+}
+
+/// Största okomprimerade storlek för en enskild fil. Skyddar mot arkiv som ljuger om storleken.
+const MAX_ENTRY_BYTES: u64 = 1 << 30;
+const HEADER_BYTES: u64 = 20;
+/// Minsta storlek för en indexpost (namnlängd, offset, två storlekar, komprimering, crc32).
+const MIN_INDEX_ENTRY_BYTES: u64 = 2 + 8 + 8 + 8 + 1 + 4;
 
 impl PakArchive {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let mut file = std::fs::File::open(&path)?;
-
-        let mut magic = [0u8; 4];
-        file.read_exact(&mut magic)?;
-        if &magic != MAGIC {
-            bail!("{} är inte ett pak-arkiv", path.display());
-        }
-
-        let format_version = read_u32(&mut file)?;
-        if format_version > FORMAT_VERSION {
-            bail!(
-                "{} är version {format_version}, men den här motorn förstår som högst {FORMAT_VERSION} – uppdatera motorn",
-                path.display()
-            );
-        }
-
-        let entry_count = read_u32(&mut file)?;
-        let index_offset = read_u64(&mut file)?;
-
-        file.seek(SeekFrom::Start(index_offset))?;
-        let mut entries = BTreeMap::new();
-        for _ in 0..entry_count {
-            let mut length = [0u8; 2];
-            file.read_exact(&mut length)?;
-            let mut name = vec![0u8; u16::from_le_bytes(length) as usize];
-            file.read_exact(&mut name)?;
-            let name = String::from_utf8(name)
-                .map_err(|err| anyhow!("ogiltigt filnamn i arkivet: {err}"))?;
-
-            let entry = Entry {
-                offset: read_u64(&mut file)?,
-                stored_size: read_u64(&mut file)?,
-                original_size: read_u64(&mut file)?,
-                compression: {
-                    let mut byte = [0u8; 1];
-                    file.read_exact(&mut byte)?;
-                    byte[0]
-                },
-                crc32: read_u32(&mut file)?,
-            };
-            entries.insert(name, entry);
-        }
-
+        let total = file.metadata()?.len();
+        let (entries, format_version) = parse_index(&mut file, total, &path.display().to_string())?;
         Ok(Self {
-            path,
+            source: Source::File(path),
             entries,
             format_version,
         })
+    }
+
+    /// Öppnar ett arkiv som ligger i minnet. Indexet kontrolleras mot längden, så ett
+    /// trasigt eller elakt arkiv ger ett fel och inte en krasch eller en enorm allokering.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
+        let total = bytes.len() as u64;
+        let (entries, format_version) =
+            parse_index(&mut std::io::Cursor::new(&bytes), total, "arkivet")?;
+        Ok(Self {
+            source: Source::Bytes(bytes),
+            entries,
+            format_version,
+        })
+    }
+
+    /// Alla filer, i sökvägsordning.
+    pub fn read_all(&self) -> std::io::Result<Vec<(String, Vec<u8>)>> {
+        self.entries
+            .keys()
+            .map(|name| Ok((name.clone(), self.read(name)?)))
+            .collect()
+    }
+
+    fn read_stored(&self, entry: &Entry) -> std::io::Result<Vec<u8>> {
+        let len = entry.stored_size as usize;
+        match &self.source {
+            Source::File(path) => {
+                let mut file = std::fs::File::open(path)?;
+                file.seek(SeekFrom::Start(entry.offset))?;
+                let mut stored = vec![0u8; len];
+                file.read_exact(&mut stored)?;
+                Ok(stored)
+            }
+            Source::Bytes(bytes) => {
+                let start = entry.offset as usize;
+                bytes
+                    .get(start..start + len)
+                    .map(<[u8]>::to_vec)
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "posten ligger utanför arkivet",
+                        )
+                    })
+            }
+        }
     }
 
     pub fn format_version(&self) -> u32 {
@@ -263,25 +301,22 @@ impl AssetSource for PakArchive {
         let entry = self.entries.get(&name).ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("{name} finns inte i {}", self.path.display()),
+                format!("{name} finns inte i {}", self.source.label()),
             )
         })?;
 
-        let mut file = std::fs::File::open(&self.path)?;
-        file.seek(SeekFrom::Start(entry.offset))?;
-        let mut stored = vec![0u8; entry.stored_size as usize];
-        file.read_exact(&mut stored)?;
+        let stored = self.read_stored(entry)?;
+        let invalid = |m: String| std::io::Error::new(std::io::ErrorKind::InvalidData, m);
 
         let data = match entry.compression {
             COMPRESSION_NONE => stored,
-            COMPRESSION_ZSTD => zstd::decode_all(&stored[..])?,
-            other => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("okänd komprimering {other} för {name}"),
-                ));
-            }
+            // Bulk med fast tak: ett arkiv som ljuger om `original_size` kan inte blåsa upp minnet.
+            COMPRESSION_ZSTD => zstd::bulk::decompress(&stored, entry.original_size as usize)?,
+            other => return Err(invalid(format!("okänd komprimering {other} för {name}"))),
         };
+        if data.len() as u64 != entry.original_size {
+            return Err(invalid(format!("{name} har fel storlek")));
+        }
 
         if crc32fast::hash(&data) != entry.crc32 {
             return Err(std::io::Error::new(
@@ -374,16 +409,77 @@ fn normalize(path: &str) -> String {
     path.replace('\\', "/").trim_start_matches("./").to_string()
 }
 
-fn read_u32(file: &mut std::fs::File) -> Result<u32> {
+fn read_u32(file: &mut impl Read) -> Result<u32> {
     let mut bytes = [0u8; 4];
     file.read_exact(&mut bytes)?;
     Ok(u32::from_le_bytes(bytes))
 }
 
-fn read_u64(file: &mut std::fs::File) -> Result<u64> {
+fn read_u64(file: &mut impl Read) -> Result<u64> {
     let mut bytes = [0u8; 8];
     file.read_exact(&mut bytes)?;
     Ok(u64::from_le_bytes(bytes))
+}
+
+/// Läser och kontrollerar header och index. `total` är arkivets längd i bytes.
+fn parse_index<R: Read + Seek>(
+    file: &mut R,
+    total: u64,
+    label: &str,
+) -> Result<(BTreeMap<String, Entry>, u32)> {
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic)?;
+    if &magic != MAGIC {
+        bail!("{label} är inte ett pak-arkiv");
+    }
+
+    let format_version = read_u32(file)?;
+    if format_version > FORMAT_VERSION {
+        bail!(
+            "{label} är version {format_version}, men den här motorn förstår som högst {FORMAT_VERSION} – uppdatera motorn"
+        );
+    }
+
+    let entry_count = read_u32(file)?;
+    let index_offset = read_u64(file)?;
+    if index_offset < HEADER_BYTES || index_offset > total {
+        bail!("{label} är trasigt (indexet ligger utanför filen)");
+    }
+    if (entry_count as u64) * MIN_INDEX_ENTRY_BYTES > total - index_offset {
+        bail!("{label} är trasigt (för många poster för filens storlek)");
+    }
+
+    file.seek(SeekFrom::Start(index_offset))?;
+    let mut entries = BTreeMap::new();
+    for _ in 0..entry_count {
+        let mut length = [0u8; 2];
+        file.read_exact(&mut length)?;
+        let mut name = vec![0u8; u16::from_le_bytes(length) as usize];
+        file.read_exact(&mut name)?;
+        let name =
+            String::from_utf8(name).map_err(|err| anyhow!("ogiltigt filnamn i arkivet: {err}"))?;
+
+        let entry = Entry {
+            offset: read_u64(file)?,
+            stored_size: read_u64(file)?,
+            original_size: read_u64(file)?,
+            compression: {
+                let mut byte = [0u8; 1];
+                file.read_exact(&mut byte)?;
+                byte[0]
+            },
+            crc32: read_u32(file)?,
+        };
+        let end = entry.offset.checked_add(entry.stored_size);
+        if entry.offset < HEADER_BYTES || end.is_none_or(|e| e > index_offset) {
+            bail!("{name} i {label} pekar utanför arkivets data");
+        }
+        if entry.original_size > MAX_ENTRY_BYTES {
+            bail!("{name} i {label} påstår sig vara orimligt stor");
+        }
+        entries.insert(name, entry);
+    }
+    Ok((entries, format_version))
 }
 
 #[cfg(test)]
