@@ -165,6 +165,19 @@ Vad som gäller på webben just nu:
 CI kontrollerar bara att det kompilerar (jobbet `web`). Rendering i
 webbläsare testas för hand.
 
+### Webbmods och launchern i en riktig webbläsare
+
+IndexedDB och filväljaren finns inte i Node, så de prövas för hand. `launcher.rs`/`mod_store.rs`
+(händelser, lista, lager) och inkorgen har vanliga tester; resten ser du så här:
+
+```bash
+./game/build-web.sh && python3 -m http.server -d game 8080   # i Askr
+```
+
+Öppna sidan, välj Mods, tryck *Lägg till mod (.pak)* och välj ett paket (`pack_mod` i README), slå på det och
+tryck Spela. Ladda om sidan: modden ska finnas kvar i listan. *Ta bort* och ladda om: den ska vara borta.
+Avbryt filväljaren: ingenting ska hända.
+
 ## Diskutrymme
 
 wasmtime, oxc och wgpu tillsammans bygger stort. `cargo clean` innan du
