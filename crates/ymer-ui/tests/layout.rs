@@ -447,3 +447,33 @@ fn farg_ur_hex() {
     );
     assert_eq!(Color::from_hex("inte en färg"), None);
 }
+
+#[test]
+fn text_align_travels_with_the_text_command_and_defaults_to_start() {
+    let document = Document::new(
+        Node::panel()
+            .with_style(Style::stack().with_size(Size::Fill, Size::Fill))
+            .with_child(
+                Node::button("mitt", "Spela").with_style(
+                    Style::default()
+                        .with_size(Size::Fixed(100.0), Size::Fixed(40.0))
+                        .with_text_align(TextAlign::Center),
+                ),
+            )
+            .with_child(Node::label("vanlig")),
+    );
+    let laid_out = layout(&document, viewport(), &metrics());
+    let list = draw(&document, &laid_out, &State::default());
+    let aligns: Vec<_> = list
+        .commands
+        .iter()
+        .filter_map(|c| match &c.command {
+            Command::Text { text, align, .. } => Some((text.as_str(), *align)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        aligns,
+        vec![("Spela", TextAlign::Center), ("vanlig", TextAlign::Start)]
+    );
+}

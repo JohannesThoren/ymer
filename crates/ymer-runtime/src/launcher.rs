@@ -1,0 +1,406 @@
+//! Den inbyggda launchern: en startmeny som ritas av `ymer-ui` och fungerar likadant på native
+//! och webben. Spelaren väljer Spela, ställer in upplösning m.m. och – om spelet har mods
+//! påslaget – väljer mods, innan spelet startar.
+//!
+//! Tillståndet bor i världen som [`LauncherState`]; vyn ([`Launcher`]) är en [`DocumentView`]
+//! som ritar menyn tills spelaren trycker Spela och därefter lämnar över skärmen till spelets
+//! egen vy. [`crate::App`] läser `requests` varje frame och gör det som kräver fönster,
+//! renderare eller disk.
+
+use bevy_ecs::prelude::*;
+use ymer_ui::prelude::*;
+
+use crate::doc_host::DocumentView;
+use crate::settings::{Settings, WindowMode};
+
+/// Vad spelet berättar om sig självt för launchern.
+#[derive(Debug, Clone, Default)]
+pub struct LauncherConfig {
+    pub title: String,
+    /// `Some` när spelet har mods påslaget – annars finns ingen mods-meny.
+    pub mods: Option<ModSupport>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ModSupport {
+    pub entries: Vec<ModEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModEntry {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Screen {
+    #[default]
+    Main,
+    Settings,
+    Mods,
+    /// Launchern är klar och spelets egen vy visas.
+    Playing,
+}
+
+/// Vad launchern ber appen göra. Appen läser och nollställer dem varje frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Requests {
+    /// Lägg `settings` på fönster och renderare nu.
+    pub apply: bool,
+    /// Skriv `settings` till lagringen.
+    pub save: bool,
+    /// Starta spelet (kör dess setup).
+    pub play: bool,
+    pub quit: bool,
+}
+
+/// Förinställda gränssnittsskalor. Ett reglage skulle ändra sin egen storlek medan man drar
+/// i det, så skalan väljs ur en lista.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiScalePreset(&'static str, f32);
+
+impl UiScalePreset {
+    pub const ALL: [UiScalePreset; 5] = [
+        UiScalePreset("Liten (75 %)", 0.75),
+        UiScalePreset("Normal (100 %)", 1.0),
+        UiScalePreset("Stor (125 %)", 1.25),
+        UiScalePreset("Större (150 %)", 1.5),
+        UiScalePreset("Extra stor (200 %)", 2.0),
+    ];
+
+    pub fn label(self) -> &'static str {
+        self.0
+    }
+
+    pub fn value(self) -> f32 {
+        self.1
+    }
+
+    fn nearest(scale: f32) -> usize {
+        Self::ALL
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                (a.1 - scale)
+                    .abs()
+                    .partial_cmp(&(b.1 - scale).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map_or(1, |(i, _)| i)
+    }
+}
+
+const RESOLUTIONS: [(u32, u32); 5] = [
+    (1280, 720),
+    (1600, 900),
+    (1920, 1080),
+    (2560, 1440),
+    (3840, 2160),
+];
+const WINDOW_MODES: [(WindowMode, &str); 2] = [
+    (WindowMode::Windowed, "Fönster"),
+    (WindowMode::Fullscreen, "Helskärm"),
+];
+
+/// Förinställningarna plus, om den sparade upplösningen inte finns bland dem, den också.
+fn resolution_options(current: (u32, u32)) -> Vec<(u32, u32)> {
+    let mut list = RESOLUTIONS.to_vec();
+    if !list.contains(&current) {
+        list.insert(0, current);
+    }
+    list
+}
+
+fn resolution_label((w, h): (u32, u32)) -> String {
+    format!("{w} × {h}")
+}
+
+#[derive(Resource, Debug, Clone)]
+pub struct LauncherState {
+    pub screen: Screen,
+    pub settings: Settings,
+    pub config: LauncherConfig,
+    pub requests: Requests,
+}
+
+impl LauncherState {
+    pub fn new(config: LauncherConfig, settings: Settings) -> Self {
+        Self {
+            screen: Screen::Main,
+            settings,
+            config,
+            requests: Requests::default(),
+        }
+    }
+
+    /// Id:n på de mods spelaren slagit på, i listans ordning.
+    pub fn enabled_mods(&self) -> Vec<String> {
+        self.config
+            .mods
+            .as_ref()
+            .map(|m| {
+                m.entries
+                    .iter()
+                    .filter(|e| e.enabled)
+                    .map(|e| e.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.screen == Screen::Playing
+    }
+}
+
+const BACKDROP: Color = Color::rgb(0.055, 0.063, 0.086);
+const CARD: Color = Color::rgb(0.105, 0.118, 0.155);
+const BUTTON: Color = Color::rgb(0.18, 0.22, 0.32);
+const ACCENT: Color = Color::rgb(0.25, 0.45, 0.85);
+const MUTED: Color = Color::rgb(0.6, 0.63, 0.72);
+const WIDTH: f32 = 360.0;
+
+fn text(label: impl Into<String>, size: f32, color: Color) -> Node {
+    Node::label(label).with_style(Style::default().with_color(color).with_font_size(size))
+}
+
+fn button(id: &str, label: &str, color: Color) -> Node {
+    Node::button(id, label).with_style(
+        Style::default()
+            .with_size(Size::Fill, Size::Fixed(42.0))
+            .with_background(color)
+            .with_radius(6.0)
+            .with_font_size(17.0)
+            .with_text_align(TextAlign::Center),
+    )
+}
+
+fn field(label: &str, widget: Node) -> Node {
+    Node::panel()
+        .with_style(
+            Style::column()
+                .with_gap(4.0)
+                .with_size(Size::Fill, Size::Auto),
+        )
+        .with_child(text(label, 13.0, MUTED))
+        .with_child(widget)
+}
+
+fn dropdown(id: &str, options: Vec<String>, selected: usize) -> Node {
+    Node::dropdown(id, options, Some(selected)).with_style(
+        Style::default()
+            .with_size(Size::Fill, Size::Fixed(32.0))
+            .with_background(BUTTON)
+            .with_radius(4.0),
+    )
+}
+
+fn screen(title: &str, subtitle: Option<&str>, body: Vec<Node>) -> Document {
+    let mut card = Node::panel()
+        .with_style(
+            Style::column()
+                .with_gap(12.0)
+                .with_padding(Edges::all(28.0))
+                .with_background(CARD)
+                .with_radius(12.0)
+                .with_size(Size::Fixed(WIDTH), Size::Auto)
+                .with_anchor(Anchor::Center),
+        )
+        .with_child(text(title, 30.0, Color::rgb(0.96, 0.97, 1.0)));
+    if let Some(subtitle) = subtitle {
+        card = card.with_child(text(subtitle, 14.0, MUTED));
+    }
+    Document::new(
+        Node::panel()
+            .with_style(
+                Style::stack()
+                    .with_size(Size::Fill, Size::Fill)
+                    .with_background(BACKDROP),
+            )
+            .with_child(card.with_children(body)),
+    )
+}
+
+fn main_screen(state: &LauncherState) -> Document {
+    let mut body = vec![button("launcher.play", "Spela", ACCENT)];
+    if state.config.mods.is_some() {
+        body.push(button("launcher.mods", "Mods", BUTTON));
+    }
+    body.push(button("launcher.settings", "Inställningar", BUTTON));
+    // Webbläsarfliken stängs inte av en knapp.
+    #[cfg(not(target_arch = "wasm32"))]
+    body.push(button("launcher.quit", "Avsluta", BUTTON));
+    screen(&state.config.title, None, body)
+}
+
+fn settings_screen(state: &LauncherState) -> Document {
+    let s = &state.settings;
+    let mode = WINDOW_MODES
+        .iter()
+        .position(|(m, _)| *m == s.window_mode)
+        .unwrap_or(0);
+    let resolutions = resolution_options(s.resolution);
+    let res_at = resolutions
+        .iter()
+        .position(|r| *r == s.resolution)
+        .unwrap_or(0);
+    screen(
+        "Inställningar",
+        None,
+        vec![
+            field(
+                "Fönsterläge",
+                dropdown(
+                    "set.mode",
+                    WINDOW_MODES.iter().map(|(_, l)| l.to_string()).collect(),
+                    mode,
+                ),
+            ),
+            field(
+                "Upplösning",
+                dropdown(
+                    "set.res",
+                    resolutions.iter().map(|r| resolution_label(*r)).collect(),
+                    res_at,
+                ),
+            ),
+            field(
+                "Gränssnittsskala",
+                dropdown(
+                    "set.scale",
+                    UiScalePreset::ALL
+                        .iter()
+                        .map(|p| p.label().to_string())
+                        .collect(),
+                    UiScalePreset::nearest(s.ui_scale),
+                ),
+            ),
+            Node::checkbox("set.vsync", "Vertikal synk (vsync)", s.vsync),
+            button("launcher.back", "Tillbaka", BUTTON),
+        ],
+    )
+}
+
+fn mods_screen(state: &LauncherState) -> Document {
+    let entries = state
+        .config
+        .mods
+        .as_ref()
+        .map(|m| m.entries.as_slice())
+        .unwrap_or_default();
+    let mut body: Vec<Node> = Vec::new();
+    if entries.is_empty() {
+        body.push(text("Inga mods hittades.", 15.0, MUTED).with_id("mods.empty"));
+    }
+    for entry in entries {
+        body.push(Node::checkbox(
+            format!("mod:{}", entry.id),
+            entry.name.clone(),
+            entry.enabled,
+        ));
+    }
+    body.push(text("Ändringar gäller när du trycker Spela.", 12.0, MUTED));
+    body.push(button("launcher.back", "Tillbaka", BUTTON));
+    screen("Mods", None, body)
+}
+
+/// Vyn: launchermenyn först, sedan spelets egen vy.
+pub struct Launcher {
+    game: Box<dyn DocumentView>,
+}
+
+impl Launcher {
+    pub fn new(game: Box<dyn DocumentView>) -> Self {
+        Self { game }
+    }
+}
+
+impl DocumentView for Launcher {
+    fn document(&mut self, world: &mut World) -> Option<Document> {
+        let Some(state) = world.get_resource::<LauncherState>() else {
+            return self.game.document(world);
+        };
+        match state.screen {
+            Screen::Playing => self.game.document(world),
+            Screen::Main => Some(main_screen(state)),
+            Screen::Settings => Some(settings_screen(state)),
+            Screen::Mods => Some(mods_screen(state)),
+        }
+    }
+
+    fn handle(&mut self, world: &mut World, events: &Events) {
+        let in_menu = world
+            .get_resource::<LauncherState>()
+            .is_some_and(|state| !state.is_playing());
+        if in_menu {
+            handle_menu(&mut world.resource_mut::<LauncherState>(), events);
+        } else {
+            self.game.handle(world, events);
+        }
+    }
+}
+
+fn handle_menu(state: &mut LauncherState, events: &Events) {
+    if events.was_clicked("launcher.play") && state.screen == Screen::Main {
+        state.screen = Screen::Playing;
+        state.requests.play = true;
+        state.requests.save = true;
+    }
+    if events.was_clicked("launcher.settings") && state.screen == Screen::Main {
+        state.screen = Screen::Settings;
+    }
+    if events.was_clicked("launcher.mods")
+        && state.screen == Screen::Main
+        && state.config.mods.is_some()
+    {
+        state.screen = Screen::Mods;
+    }
+    if events.was_clicked("launcher.quit") && state.screen == Screen::Main {
+        state.requests.quit = true;
+        state.requests.save = true;
+    }
+    if events.was_clicked("launcher.back") && state.screen != Screen::Main {
+        state.screen = Screen::Main;
+        state.requests.save = true;
+    }
+
+    for (id, value) in &events.values {
+        match (id.as_str(), value) {
+            ("set.vsync", NodeValue::Bool(on)) => {
+                state.settings.vsync = *on;
+                state.requests.apply = true;
+            }
+            ("set.mode", NodeValue::Index(Some(i))) => {
+                if let Some((mode, _)) = WINDOW_MODES.get(*i) {
+                    state.settings.window_mode = *mode;
+                    state.requests.apply = true;
+                }
+            }
+            ("set.res", NodeValue::Index(Some(i))) => {
+                if let Some(res) = resolution_options(state.settings.resolution).get(*i) {
+                    state.settings.resolution = *res;
+                    state.requests.apply = true;
+                }
+            }
+            ("set.scale", NodeValue::Index(Some(i))) => {
+                if let Some(preset) = UiScalePreset::ALL.get(*i) {
+                    state.settings.ui_scale = preset.value();
+                    state.requests.apply = true;
+                }
+            }
+            (id, NodeValue::Bool(on)) if id.starts_with("mod:") => {
+                let mod_id = &id["mod:".len()..];
+                if let Some(entry) = state
+                    .config
+                    .mods
+                    .as_mut()
+                    .and_then(|m| m.entries.iter_mut().find(|e| e.id == mod_id))
+                {
+                    entry.enabled = *on;
+                }
+            }
+            _ => {}
+        }
+    }
+}

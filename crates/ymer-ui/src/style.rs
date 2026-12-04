@@ -96,6 +96,16 @@ impl Anchor {
     }
 }
 
+/// Hur en nods text placeras i nodens rektangel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TextAlign {
+    /// Uppe till vänster, efter paddingen.
+    #[default]
+    Start,
+    /// Mitt i rektangeln, både i sidled och höjdled – knappar och rubriker.
+    Center,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Style {
     pub layout: Layout,
@@ -114,6 +124,7 @@ pub struct Style {
     /// Textfärg, ärvs inte – varje nod bär sin egen.
     pub color: Color,
     pub font_size: f32,
+    pub text_align: TextAlign,
     pub radius: f32,
     /// Osynliga noder tar ingen plats och kan inte träffas av pekaren.
     pub visible: bool,
@@ -140,6 +151,7 @@ impl Default for Style {
             background: None,
             color: Color::WHITE,
             font_size: 16.0,
+            text_align: TextAlign::Start,
             radius: 0.0,
             visible: true,
             hit_test: true,
@@ -198,6 +210,11 @@ impl Style {
 
     pub fn with_color(mut self, color: Color) -> Self {
         self.color = color;
+        self
+    }
+
+    pub fn with_text_align(mut self, align: TextAlign) -> Self {
+        self.text_align = align;
         self
     }
 

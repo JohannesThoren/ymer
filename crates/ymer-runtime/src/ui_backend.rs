@@ -50,6 +50,7 @@ struct TextRun {
     size: f32,
     color: ymer_ui::Color,
     clip: ymer_ui::Rect,
+    align: ymer_ui::TextAlign,
 }
 
 /// Översätter ritlistor och äger atlasens textur.
@@ -161,6 +162,7 @@ impl UiBackend {
                     text,
                     size,
                     color,
+                    align,
                 } => self.glyphs(
                     &mut items,
                     text,
@@ -173,6 +175,7 @@ impl UiBackend {
                         size: *size * scale,
                         color: *color,
                         clip,
+                        align: *align,
                     },
                     texture,
                 ),
@@ -199,6 +202,7 @@ impl UiBackend {
             size,
             color,
             clip,
+            align,
         } = run;
         let line_height = {
             use ymer_ui::TextMeasure;
@@ -209,9 +213,19 @@ impl UiBackend {
             self.atlas.ascent(size)
         };
 
+        let centered = align == ymer_ui::TextAlign::Center;
         let mut pen_y = rect.y + ascent;
+        if centered {
+            let lines = text.split('\n').count() as f32;
+            pen_y += ((rect.height - line_height * lines) / 2.0).max(0.0);
+        }
         for line in text.split('\n') {
             let mut pen_x = rect.x;
+            if centered {
+                use ymer_ui::TextMeasure;
+                let width = self.atlas.measure(line, size).x;
+                pen_x += ((rect.width - width) / 2.0).max(0.0);
+            }
             for ch in line.chars() {
                 let Some(glyph) = self.atlas.glyph(ch, size) else {
                     continue;

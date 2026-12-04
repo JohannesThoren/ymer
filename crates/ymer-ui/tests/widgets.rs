@@ -561,3 +561,31 @@ fn set_value_klamras_till_reglagets_spann() {
         "okänt id ska rapportera fel"
     );
 }
+
+// ------------------------------------------------- värden i händelserna
+
+#[test]
+fn events_carry_the_new_value_of_changed_widgets() {
+    // Dokumentet byggs om varje frame, så den som äger inställningen kan inte läsa värdet
+    // ur noden efteråt – det måste följa med händelsen.
+    let mut h = Harness::new(kolumn([Node::checkbox("ljud", "Ljud på", false)]));
+    let events = h.click_on("ljud");
+    assert_eq!(events.value("ljud"), Some(&NodeValue::Bool(true)));
+    assert_eq!(events.value("finns-inte"), None);
+
+    let mut h = dropdown_harness();
+    h.click_on("upplosning");
+    let rect = h.laid_out().rect("upplosning").unwrap();
+    let laid_out = h.laid_out();
+    let events = h.state.update(
+        &mut h.document,
+        &laid_out,
+        Pointer {
+            position: Vec2::new(rect.center().x, rect.bottom() + rect.height * 1.5),
+            down: true,
+            pressed: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(events.value("upplosning"), Some(&NodeValue::Index(Some(1))));
+}

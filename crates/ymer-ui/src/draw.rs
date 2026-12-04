@@ -10,6 +10,7 @@ use crate::layout::LaidOut;
 use crate::metrics;
 use crate::node::{Document, Kind, Node};
 use crate::state::State;
+use crate::style::TextAlign;
 use crate::text::TextMeasure;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +28,8 @@ pub enum Command {
         text: String,
         size: f32,
         color: Color,
+        /// `Center` = mitt i `rect`; den som ritar mäter texten.
+        align: TextAlign,
     },
     /// Namngiven textur, uppslagen av den som ritar.
     Image {
@@ -141,6 +144,7 @@ pub fn draw_with(
                     text: option.clone(),
                     size: node.style.font_size,
                     color: node.style.color,
+                    align: node.style.text_align,
                 },
             );
         }
@@ -219,6 +223,7 @@ fn emit(
                     text: text.clone(),
                     size: node.style.font_size,
                     color: node.style.color,
+                    align: node.style.text_align,
                 },
             );
         }
@@ -298,6 +303,7 @@ fn emit(
                     text: label.clone(),
                     size: node.style.font_size,
                     color: node.style.color,
+                    align: TextAlign::Start,
                 },
             );
         }
@@ -373,6 +379,7 @@ fn emit(
                     } else {
                         node.style.color
                     },
+                    align: TextAlign::Start,
                 },
             );
             if focused {
@@ -401,6 +408,7 @@ fn emit(
                     text: value.clone(),
                     size: node.style.font_size,
                     color: node.style.color,
+                    align: TextAlign::Start,
                 },
             );
             if focused {
@@ -444,6 +452,7 @@ fn emit(
                     } else {
                         node.style.color.with_alpha(0.45)
                     },
+                    align: TextAlign::Start,
                 },
             );
             // Pilen: en liten platta i högerkanten. Att rita en triangel
@@ -540,6 +549,7 @@ fn emit(
                     text: label.clone(),
                     size: node.style.font_size,
                     color: node.style.color,
+                    align: TextAlign::Start,
                 },
             );
         }
@@ -563,6 +573,7 @@ fn emit(
                     text: shown.clone(),
                     size: node.style.font_size,
                     color: node.style.color,
+                    align: TextAlign::Start,
                 },
             );
             if focused && editing.is_some() {

@@ -224,6 +224,12 @@ impl DocHost {
         self
     }
 
+    /// Byter ut vyn mot en som omsluter den gamla (launchern lägger sig framför spelets vy).
+    pub fn wrap_view(&mut self, wrap: impl FnOnce(Box<dyn DocumentView>) -> Box<dyn DocumentView>) {
+        let inner = std::mem::replace(&mut self.view, Box::new(NoView));
+        self.view = wrap(inner);
+    }
+
     pub fn console(&self) -> Option<&ConsoleLayer> {
         self.console.as_ref()
     }

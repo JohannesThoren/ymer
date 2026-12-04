@@ -138,6 +138,9 @@ pub struct Events {
     /// Nya texter för textfält (`TextInput`, `TextArea`) som ändrades: `(id, text)`. Dokumentet
     /// byggs om varje frame, så den som äger texten läser den här i stället för ur noden.
     pub texts: Vec<(String, String)>,
+    /// Nytt värde för varje nod i `changed`: kryssrutor, reglage, nummerfält, dropdowns och
+    /// textfält. Samma skäl som `texts` – dokumentet byggs om, så värdet måste följa med.
+    pub values: Vec<(String, crate::node::NodeValue)>,
 }
 
 impl Events {
@@ -148,6 +151,13 @@ impl Events {
 
     pub fn was_clicked(&self, id: &str) -> bool {
         self.clicked.iter().any(|clicked| clicked == id)
+    }
+
+    /// Det nya värdet för `id` om det ändrades den här framen.
+    pub fn value(&self, id: &str) -> Option<&crate::node::NodeValue> {
+        self.values
+            .iter()
+            .find_map(|(other, value)| (other == id).then_some(value))
     }
 
     pub fn was_changed(&self, id: &str) -> bool {
@@ -223,6 +233,11 @@ impl State {
                         {
                             *selected = Some(index);
                             events.changed.push(open_id.clone());
+                            // Returnerar nedan, förbi slutloopen som annars fyller `values`.
+                            events.values.push((
+                                open_id.clone(),
+                                crate::node::NodeValue::Index(Some(index)),
+                            ));
                         }
                         self.open = None;
                         return events;
@@ -334,6 +349,9 @@ impl State {
         }
 
         for id in &events.changed {
+            if let Some(value) = document.find(id).and_then(|node| node.value()) {
+                events.values.push((id.clone(), value));
+            }
             if let Some(node) = document.find(id)
                 && matches!(node.kind, Kind::TextInput { .. } | Kind::TextArea { .. })
                 && let Some(text) = node.kind.text()

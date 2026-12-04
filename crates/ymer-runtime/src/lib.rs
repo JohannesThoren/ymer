@@ -24,6 +24,7 @@ pub mod console;
 #[cfg(feature = "demo")]
 pub mod demo;
 pub mod doc_host;
+pub mod launcher;
 #[cfg(feature = "scripting")]
 pub mod scripts;
 pub mod settings;
@@ -64,6 +65,13 @@ impl Default for AppConfig {
 /// Typsnittet för gränssnitt som motorn själv ritar (debugkonsolen) när spelet inte gav något.
 const DEFAULT_FONT: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
 
+fn default_store() -> Box<dyn settings::SettingsStore> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return Box::new(settings::FileStore::new("settings.ron"));
+    #[cfg(target_arch = "wasm32")]
+    return Box::new(settings::LocalStorageStore::new("ymer.settings"));
+}
+
 type SetupFn = Box<dyn FnOnce(&mut World, &mut Renderer, &mut Assets)>;
 
 /// Händelser som skickas till appen utifrån event-loopen.
@@ -93,6 +101,11 @@ pub struct App {
     #[cfg(feature = "scripting")]
     script_registry: Option<ymer_scene::TypeRegistry>,
     doc_host: Option<doc_host::DocHost>,
+    /// Launchern; `Some` tills `finish_init` har lagt den i världen.
+    launcher: Option<launcher::LauncherConfig>,
+    settings_store: Option<Box<dyn settings::SettingsStore>>,
+    /// Spelarens val av gränssnittsskala, multiplicerad med skärmens skalfaktor.
+    ui_scale: f32,
 }
 
 impl App {
@@ -134,6 +147,9 @@ impl App {
             #[cfg(feature = "scripting")]
             script_registry: None,
             doc_host: None,
+            launcher: None,
+            settings_store: None,
+            ui_scale: 1.0,
         }
     }
 
@@ -206,6 +222,21 @@ impl App {
         self
     }
 
+    /// Startar med en inbyggd meny (Spela, Inställningar och – om `config.mods` är `Some` –
+    /// Mods). Spelets `with_setup` körs först när spelaren trycker Spela, så mod-valet hinner
+    /// göras innan världen byggs: setup läser det ur [`launcher::LauncherState`] i världen.
+    pub fn with_launcher(mut self, config: launcher::LauncherConfig) -> Self {
+        self.launcher = Some(config);
+        self
+    }
+
+    /// Var launchern sparar inställningar. Standard: `settings.ron` bredvid programmet på
+    /// native, `localStorage` på webben.
+    pub fn with_settings_store(mut self, store: Box<dyn settings::SettingsStore>) -> Self {
+        self.settings_store = Some(store);
+        self
+    }
+
     pub fn world_mut(&mut self) -> &mut World {
         &mut self.world
     }
@@ -228,12 +259,76 @@ impl App {
         Ok(())
     }
 
+    /// Gör det launchern bad om och som kräver fönster, renderare eller disk.
+    fn process_launcher(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((requests, settings)) = self
+            .world
+            .get_resource_mut::<launcher::LauncherState>()
+            .map(|mut state| (std::mem::take(&mut state.requests), state.settings.clone()))
+        else {
+            return;
+        };
+
+        if requests.apply {
+            self.ui_scale = settings.ui_scale;
+            if let Some(renderer) = &mut self.renderer {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(window) = &self.window {
+                    settings.apply(window, renderer);
+                }
+                #[cfg(target_arch = "wasm32")]
+                settings.apply_renderer(renderer);
+            }
+        }
+        if requests.save
+            && let Some(store) = &self.settings_store
+            && let Err(err) = store.save(&settings)
+        {
+            log::warn!("kunde inte spara inställningarna: {err}");
+        }
+        if requests.play
+            && let (Some(setup), Some(renderer)) = (self.setup.take(), self.renderer.as_mut())
+        {
+            setup(&mut self.world, renderer, &mut self.assets);
+        }
+        if requests.quit {
+            event_loop.exit();
+        }
+    }
+
+    /// Spelets egna system körs inte medan launchern visas.
+    fn game_running(&self) -> bool {
+        self.world
+            .get_resource::<launcher::LauncherState>()
+            .is_none_or(launcher::LauncherState::is_playing)
+    }
+
     /// Det som sker när renderaren finns: assets, setup och (native) UI.
     fn finish_init(&mut self, window: Arc<Window>, mut renderer: Renderer) {
         self.assets = Assets::new(&mut renderer);
 
-        if let Some(setup) = self.setup.take() {
+        // Med launcher väntar setup på Spela; utan den körs den direkt.
+        let launcher_config = self.launcher.take();
+        if launcher_config.is_none()
+            && let Some(setup) = self.setup.take()
+        {
             setup(&mut self.world, &mut renderer, &mut self.assets);
+        }
+        if let Some(config) = launcher_config {
+            let store = self.settings_store.take().unwrap_or_else(default_store);
+            let settings = store.load();
+            self.ui_scale = settings.ui_scale;
+            #[cfg(not(target_arch = "wasm32"))]
+            settings.apply(&window, &mut renderer);
+            #[cfg(target_arch = "wasm32")]
+            settings.apply_renderer(&mut renderer);
+            self.world
+                .insert_resource(launcher::LauncherState::new(config, settings));
+            self.settings_store = Some(store);
+            let host = self.doc_host.get_or_insert_with(|| {
+                doc_host::DocHost::new(DEFAULT_FONT.to_vec(), Box::new(doc_host::NoView))
+            });
+            host.wrap_view(|game| Box::new(launcher::Launcher::new(game)));
         }
 
         // Konsolen behöver ett gränssnittslager: finns ingen dokumentvy skapas en tom,
@@ -394,7 +489,9 @@ impl ApplicationHandler<AppEvent> for App {
                 // att det de flyttar syns samma frame.
                 #[cfg(feature = "scripting")]
                 {
-                    if let (Some(host), Some(registry)) = (&mut self.scripts, &self.script_registry)
+                    if self.game_running()
+                        && let (Some(host), Some(registry)) =
+                            (&mut self.scripts, &self.script_registry)
                     {
                         let dt = self.world.resource::<Time>().delta_seconds();
                         if let Err(err) = host.tick(&mut self.world, registry, dt) {
@@ -411,10 +508,14 @@ impl ApplicationHandler<AppEvent> for App {
                     let scale = self
                         .window
                         .as_ref()
-                        .map_or(1.0, |w| w.scale_factor() as f32);
+                        .map_or(1.0, |w| w.scale_factor() as f32)
+                        * self.ui_scale;
                     host.update(&mut self.world, renderer.size(), scale);
                 }
-                self.schedule.run(&mut self.world);
+                self.process_launcher(event_loop);
+                if self.game_running() {
+                    self.schedule.run(&mut self.world);
+                }
                 self.world.resource_mut::<Input>().end_frame();
 
                 if let Some(renderer) = &mut self.renderer {
@@ -429,7 +530,8 @@ impl ApplicationHandler<AppEvent> for App {
                         let scale = self
                             .window
                             .as_ref()
-                            .map_or(1.0, |w| w.scale_factor() as f32);
+                            .map_or(1.0, |w| w.scale_factor() as f32)
+                            * self.ui_scale;
                         let items = host.render(renderer, &self.assets, scale);
                         list.ui_items.extend(items);
                     }

@@ -75,6 +75,7 @@ impl Canvas {
                     text,
                     size,
                     color,
+                    ..
                 } => self.text(*rect, text, *size, *color, atlas),
             }
         }
