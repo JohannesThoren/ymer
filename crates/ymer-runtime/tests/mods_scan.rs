@@ -105,6 +105,7 @@ fn toggling_a_mod_is_remembered_in_the_settings_that_get_saved() {
                     error: None,
                 },
             ],
+            ..Default::default()
         }),
     };
     let mut world = bevy_ecs::world::World::new();

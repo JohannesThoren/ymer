@@ -24,6 +24,9 @@ pub struct LauncherConfig {
 #[derive(Debug, Clone, Default)]
 pub struct ModSupport {
     pub entries: Vec<ModEntry>,
+    /// Spelaren kan lägga till och ta bort paket i launchern (webben). På native ligger
+    /// paketen i en mapp som spelaren hanterar själv.
+    pub can_add: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +39,51 @@ pub struct ModEntry {
     pub error: Option<String>,
 }
 
+impl ModEntry {
+    /// En listpost för ett `.pak` i minnet. Ett paket som inte går att läsa (eller tomma bytes)
+    /// blir en felpost: den visas men går aldrig att slå på. `name` är filnamnet och blir id.
+    pub fn from_pak(name: &str, bytes: &[u8]) -> ModEntry {
+        let loaded = if bytes.is_empty() {
+            Err("filen är tom".to_string())
+        } else {
+            ymer_mod::ModPack::from_pak_bytes(bytes.to_vec()).map_err(|e| e.to_string())
+        };
+        match loaded {
+            Ok(pack) => ModEntry {
+                id: name.to_string(),
+                name: format!("{} ({})", pack.manifest.name, pack.manifest.version),
+                enabled: false,
+                error: None,
+            },
+            Err(error) => ModEntry {
+                id: name.to_string(),
+                name: name.to_string(),
+                enabled: false,
+                error: Some(error),
+            },
+        }
+    }
+}
+
 impl ModSupport {
+    /// Lägger till en post, eller ersätter den med samma id. Listan hålls sorterad på id.
+    pub fn upsert(&mut self, entry: ModEntry) {
+        match self.entries.iter_mut().find(|e| e.id == entry.id) {
+            Some(slot) => *slot = entry,
+            None => {
+                self.entries.push(entry);
+                self.entries.sort_by(|a, b| a.id.cmp(&b.id));
+            }
+        }
+    }
+
+    /// Tar bort posten; `true` om den fanns.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.id != id);
+        self.entries.len() != before
+    }
+
     /// Listar mods i en mapp: varje `*.pak` och varje undermapp med `mod.json`, sorterade på
     /// filnamn. Mappen saknas = inga mods. `enabled` är de sparade valen; mods som inte står
     /// där börjar avstängda, och trasiga paket är alltid avstängda.
@@ -76,7 +123,10 @@ impl ModSupport {
                 },
             });
         }
-        Self { entries }
+        Self {
+            entries,
+            can_add: false,
+        }
     }
 }
 
@@ -91,7 +141,7 @@ pub enum Screen {
 }
 
 /// Vad launchern ber appen göra. Appen läser och nollställer dem varje frame.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Requests {
     /// Lägg `settings` på fönster och renderare nu.
     pub apply: bool,
@@ -100,6 +150,10 @@ pub struct Requests {
     /// Starta spelet (kör dess setup).
     pub play: bool,
     pub quit: bool,
+    /// Öppna filväljaren och lägg till paket (bara när `ModSupport::can_add`).
+    pub add_mod: bool,
+    /// Ta bort paketet med detta id ur lagringen.
+    pub remove_mod: Option<String>,
 }
 
 /// Förinställda gränssnittsskalor. Ett reglage skulle ändra sin egen storlek medan man drar
@@ -169,6 +223,8 @@ pub struct LauncherState {
     pub settings: Settings,
     pub config: LauncherConfig,
     pub requests: Requests,
+    /// En rad under mods-listan, t.ex. varför en tillagd fil inte kunde läsas.
+    pub notice: Option<String>,
 }
 
 impl LauncherState {
@@ -184,7 +240,18 @@ impl LauncherState {
             settings,
             config,
             requests: Requests::default(),
+            notice: None,
         }
+    }
+
+    /// Tar bort ett paket ur listan och ur de sparade valen, och ber appen spara. Själva
+    /// lagringen rensar appen via `requests.remove_mod`.
+    pub fn remove_mod(&mut self, id: &str) {
+        if let Some(mods) = &mut self.config.mods {
+            mods.remove(id);
+        }
+        self.settings.enabled_mods = self.enabled_mods();
+        self.requests.save = true;
     }
 
     /// Id:n på de mods spelaren slagit på, i listans ordning.
@@ -346,24 +413,47 @@ fn mods_screen(state: &LauncherState) -> Document {
         .as_ref()
         .map(|m| m.entries.as_slice())
         .unwrap_or_default();
+    let can_add = state.config.mods.as_ref().is_some_and(|m| m.can_add);
     let mut rows: Vec<Node> = Vec::new();
     if entries.is_empty() {
         rows.push(text("Inga mods hittades.", 15.0, MUTED).with_id("mods.empty"));
     }
     for entry in entries {
-        if let Some(error) = &entry.error {
-            rows.push(text(
+        let label = match &entry.error {
+            Some(error) => text(
                 format!("{} – kan inte läsas: {error}", entry.name),
                 13.0,
                 Color::rgb(0.85, 0.45, 0.42),
-            ));
-            continue;
+            ),
+            None => Node::checkbox(
+                format!("mod:{}", entry.id),
+                entry.name.clone(),
+                entry.enabled,
+            ),
+        };
+        if can_add {
+            rows.push(
+                Node::panel()
+                    .with_style(Style::row().with_gap(8.0).with_size(Size::Fill, Size::Auto))
+                    .with_child(
+                        Node::panel()
+                            .with_style(Style::column().with_size(Size::Fill, Size::Auto))
+                            .with_child(label),
+                    )
+                    .with_child(
+                        Node::button(format!("mods.remove:{}", entry.id), "Ta bort").with_style(
+                            Style::default()
+                                .with_size(Size::Fixed(84.0), Size::Fixed(26.0))
+                                .with_background(BUTTON)
+                                .with_radius(4.0)
+                                .with_font_size(13.0)
+                                .with_text_align(TextAlign::Center),
+                        ),
+                    ),
+            );
+        } else {
+            rows.push(label);
         }
-        rows.push(Node::checkbox(
-            format!("mod:{}", entry.id),
-            entry.name.clone(),
-            entry.enabled,
-        ));
     }
     // Listan rullar i en egen yta med fast höjd, så att "Tillbaka" alltid syns.
     let list = Node::scroll("mods.list")
@@ -374,11 +464,15 @@ fn mods_screen(state: &LauncherState) -> Document {
                 .with_size(Size::Fill, Size::Fixed(MODS_LIST_HEIGHT)),
         )
         .with_children(rows);
-    let body = vec![
-        list,
-        text("Ändringar gäller när du trycker Spela.", 12.0, MUTED),
-        button("launcher.back", "Tillbaka", BUTTON),
-    ];
+    let mut body = vec![list];
+    if let Some(notice) = &state.notice {
+        body.push(text(notice.clone(), 13.0, MUTED).with_id("mods.notice"));
+    }
+    if can_add {
+        body.push(button("mods.add", "Lägg till mod (.pak)", BUTTON));
+    }
+    body.push(text("Ändringar gäller när du trycker Spela.", 12.0, MUTED));
+    body.push(button("launcher.back", "Tillbaka", BUTTON));
     screen("Mods", None, body)
 }
 
@@ -437,7 +531,27 @@ fn handle_menu(state: &mut LauncherState, events: &Events) {
         state.requests.quit = true;
         state.requests.save = true;
     }
+    if state.screen == Screen::Mods && state.config.mods.as_ref().is_some_and(|m| m.can_add) {
+        if events.was_clicked("mods.add") {
+            state.notice = None;
+            state.requests.add_mod = true;
+        }
+        let removed = state
+            .config
+            .mods
+            .as_ref()
+            .into_iter()
+            .flat_map(|m| m.entries.iter())
+            .find(|e| events.was_clicked(&format!("mods.remove:{}", e.id)))
+            .map(|e| e.id.clone());
+        if let Some(id) = removed {
+            state.notice = None;
+            state.remove_mod(&id);
+            state.requests.remove_mod = Some(id);
+        }
+    }
     if events.was_clicked("launcher.back") && state.screen != Screen::Main {
+        state.notice = None;
         state.screen = Screen::Main;
         state.requests.save = true;
     }

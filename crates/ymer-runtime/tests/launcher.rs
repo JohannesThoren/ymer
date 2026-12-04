@@ -37,6 +37,7 @@ fn mods(ids: &[&str]) -> Option<ModSupport> {
                 error: None,
             })
             .collect(),
+        ..Default::default()
     })
 }
 
@@ -200,10 +201,93 @@ fn a_long_mods_list_is_scrollable() {
     let document = doc(&mut view, &mut world);
     let list = document.find("mods.list").expect("rullbar lista");
     assert!(matches!(list.kind, Kind::Scroll { .. }));
-    assert!(list.find("mod:mod29.pak").is_some(), "alla mods ligger i listan");
-    assert!(list.find("launcher.back").is_none(), "Tillbaka ligger utanför listan");
+    assert!(
+        list.find("mod:mod29.pak").is_some(),
+        "alla mods ligger i listan"
+    );
+    assert!(
+        list.find("launcher.back").is_none(),
+        "Tillbaka ligger utanför listan"
+    );
     let rect = layout(&document, VIEWPORT, &MonospaceMetrics::default())
         .rect("launcher.back")
         .unwrap();
     assert!(rect.bottom() <= VIEWPORT.height, "Tillbaka syns i fönstret");
+}
+
+fn addable(ids: &[&str]) -> Option<ModSupport> {
+    mods(ids).map(|m| ModSupport { can_add: true, ..m })
+}
+
+#[test]
+fn add_button_exists_only_when_the_game_can_add_mods() {
+    let (mut world, mut view) = setup(mods(&["a.pak"]));
+    world.resource_mut::<LauncherState>().screen = Screen::Mods;
+    let d = doc(&mut view, &mut world);
+    assert!(d.find("mods.add").is_none() && d.find("mods.remove:a.pak").is_none());
+
+    let (mut world, mut view) = setup(addable(&["a.pak"]));
+    world.resource_mut::<LauncherState>().screen = Screen::Mods;
+    let d = doc(&mut view, &mut world);
+    assert!(d.find("mods.add").is_some() && d.find("mods.remove:a.pak").is_some());
+}
+
+#[test]
+fn clicking_add_sets_the_request() {
+    let (mut world, mut view) = setup(addable(&[]));
+    world.resource_mut::<LauncherState>().screen = Screen::Mods;
+    click(&mut view, &mut world, "mods.add");
+    assert!(world.resource::<LauncherState>().requests.add_mod);
+}
+
+#[test]
+fn clicking_remove_sets_remove_mod_and_the_request_is_taken_by_the_app() {
+    let (mut world, mut view) = setup(addable(&["a.pak", "b.pak"]));
+    world.resource_mut::<LauncherState>().screen = Screen::Mods;
+    click(&mut view, &mut world, "mods.remove:b.pak");
+    let taken = std::mem::take(&mut world.resource_mut::<LauncherState>().requests);
+    assert_eq!(taken.remove_mod.as_deref(), Some("b.pak"));
+    assert!(
+        world
+            .resource::<LauncherState>()
+            .requests
+            .remove_mod
+            .is_none()
+    );
+}
+
+#[test]
+fn removing_an_enabled_mod_also_drops_it_from_settings_enabled_mods() {
+    let settings = Settings {
+        enabled_mods: vec!["a.pak".into(), "b.pak".into()],
+        ..Default::default()
+    };
+    let mut state = LauncherState::new(
+        LauncherConfig {
+            title: "x".into(),
+            mods: addable(&["a.pak", "b.pak"]),
+        },
+        settings,
+    );
+    assert_eq!(state.enabled_mods(), ["a.pak", "b.pak"]);
+    state.remove_mod("a.pak");
+    assert_eq!(state.enabled_mods(), ["b.pak"]);
+    assert_eq!(state.settings.enabled_mods, ["b.pak"]);
+    assert!(state.requests.save);
+}
+
+#[test]
+fn stale_ids_in_saved_enabled_mods_are_ignored() {
+    let settings = Settings {
+        enabled_mods: vec!["gone.pak".into(), "a.pak".into()],
+        ..Default::default()
+    };
+    let state = LauncherState::new(
+        LauncherConfig {
+            title: "x".into(),
+            mods: mods(&["a.pak"]),
+        },
+        settings,
+    );
+    assert_eq!(state.enabled_mods(), ["a.pak"]);
 }

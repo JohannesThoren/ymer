@@ -25,6 +25,7 @@ pub mod console;
 pub mod demo;
 pub mod doc_host;
 pub mod launcher;
+pub mod mod_store;
 #[cfg(feature = "scripting")]
 pub mod scripts;
 pub mod settings;

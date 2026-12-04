@@ -176,6 +176,7 @@ fn main() -> anyhow::Result<()> {
                 error: None,
             },
         ],
+        can_add: false,
     };
     // Ett trasigt paket visas också, med felet.
     let mut mods = mods;
