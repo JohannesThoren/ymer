@@ -199,6 +199,15 @@ impl InstanceRaw {
 
 // -------------------------------------------------------------- renderer
 
+/// Presentationsläget för en vsync-inställning. `Auto*` låter wgpu välja bland det ytan stöder.
+pub fn present_mode_for(vsync: bool) -> wgpu::PresentMode {
+    if vsync {
+        wgpu::PresentMode::AutoVsync
+    } else {
+        wgpu::PresentMode::AutoNoVsync
+    }
+}
+
 enum Target {
     Window {
         surface: wgpu::Surface<'static>,
@@ -302,7 +311,7 @@ impl Renderer {
             color_space: wgpu::SurfaceColorSpace::Auto,
             width,
             height,
-            present_mode: wgpu::PresentMode::AutoVsync,
+            present_mode: present_mode_for(true),
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
@@ -661,6 +670,17 @@ impl Renderer {
             surface.configure(&self.device, config);
         }
         self.depth_view = create_depth_view(&self.device, width, height);
+    }
+
+    /// Slår vsync på eller av och konfigurerar om ytan. Ingen effekt för offscreen-mål.
+    pub fn set_vsync(&mut self, vsync: bool) {
+        if let Target::Window { surface, config } = &mut self.target {
+            let mode = present_mode_for(vsync);
+            if config.present_mode != mode {
+                config.present_mode = mode;
+                surface.configure(&self.device, config);
+            }
+        }
     }
 
     /// Laddar upp en mesh och returnerar dess handtag.

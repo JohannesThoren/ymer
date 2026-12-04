@@ -26,6 +26,7 @@ pub mod demo;
 pub mod doc_host;
 #[cfg(feature = "scripting")]
 pub mod scripts;
+pub mod settings;
 pub mod ui_backend;
 #[cfg(feature = "scripting")]
 pub use scripts::ScriptHost;
