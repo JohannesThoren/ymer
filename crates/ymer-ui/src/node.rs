@@ -61,6 +61,8 @@ pub enum Kind {
         text: String,
         /// Visas grått när fältet är tomt.
         placeholder: String,
+        /// Lösenordsfält: ritas som en stjärna per tecken. `text` är fortfarande klartext.
+        secret: bool,
     },
     /// Flerradigt fält. `rows` styr bara höjden när `Size::Auto` används.
     TextArea {
@@ -243,8 +245,17 @@ impl Node {
         Self::new(Kind::TextInput {
             text: text.into(),
             placeholder: String::new(),
+            secret: false,
         })
         .with_id(id)
+    }
+
+    /// Gör ett textfält till ett lösenordsfält (ritas med stjärnor). Påverkar inga andra noder.
+    pub fn secret(mut self) -> Self {
+        if let Kind::TextInput { secret, .. } = &mut self.kind {
+            *secret = true;
+        }
+        self
     }
 
     pub fn text_area(id: impl Into<String>, text: impl Into<String>, rows: u32) -> Self {

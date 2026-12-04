@@ -307,7 +307,12 @@ fn emit(
             list.push(
                 clip,
                 Command::Rect {
-                    rect: Rect::new(square.x + 1.5, square.y + 1.5, box_size - 3.0, box_size - 3.0),
+                    rect: Rect::new(
+                        square.x + 1.5,
+                        square.y + 1.5,
+                        box_size - 3.0,
+                        box_size - 3.0,
+                    ),
                     color: Color::rgb(0.12, 0.13, 0.17),
                     radius: (corner - 1.5).max(0.0),
                 },
@@ -395,12 +400,20 @@ fn emit(
         }
 
         Kind::TextInput {
-            text: value,
+            text: real,
             placeholder,
+            secret,
         } => {
             let focused = state.focused.as_deref() == Some(node.id.as_str());
             let inner = rect.shrink(node.style.padding);
-            let empty = value.is_empty();
+            let empty = real.is_empty();
+            let masked;
+            let value = if *secret {
+                masked = stars(real);
+                &masked
+            } else {
+                real
+            };
             list.push(
                 clip,
                 Command::Text {
@@ -707,6 +720,11 @@ pub(crate) fn format_number(value: f64, step: f64) -> String {
 }
 
 /// Textmarkören efter `caret` tecken.
+/// En stjärna per tecken: det ritade (och uppmätta) utseendet på ett lösenordsfält.
+pub(crate) fn stars(text: &str) -> String {
+    "*".repeat(text.chars().count())
+}
+
 fn caret(list: &mut DrawList, clip: Rect, field: Field, value: &str, caret: usize) {
     let before: String = value.chars().take(caret).collect();
     let offset = field.text.measure(&before, field.size).x;

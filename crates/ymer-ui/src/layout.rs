@@ -97,8 +97,17 @@ fn measure(node: &Node, text: &dyn TextMeasure, available: Vec2) -> Vec2 {
         Kind::TextInput {
             text: s,
             placeholder,
+            secret,
         } => {
-            let shown = if s.is_empty() { placeholder } else { s };
+            let stars;
+            let shown = if s.is_empty() {
+                placeholder
+            } else if *secret {
+                stars = crate::draw::stars(s);
+                &stars
+            } else {
+                s
+            };
             let size = text.measure(shown, style.font_size);
             Vec2::new(
                 size.x.max(crate::metrics::MIN_FIELD),

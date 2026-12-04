@@ -629,3 +629,49 @@ fn unchecked_checkbox_box_contrasts_with_the_panel_behind_it() {
         "rutans ram har för lite kontrast: {brightest}"
     );
 }
+
+mod secret_field {
+    use ymer_ui::prelude::*;
+
+    fn texts(node: Node) -> Vec<String> {
+        let metrics = MonospaceMetrics {
+            advance: 0.5,
+            line_height: 1.0,
+        };
+        let viewport = Rect::new(0.0, 0.0, 400.0, 200.0);
+        let document = Document::new(Node::panel().with_child(node));
+        let laid_out = layout(&document, viewport, &metrics);
+        draw(&document, &laid_out, &State::default())
+            .commands
+            .iter()
+            .filter_map(|c| match &c.command {
+                Command::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_secret_field_draws_one_star_per_character_and_never_the_text() {
+        let shown = texts(Node::text_input("pw", "hunter2").secret());
+        assert!(shown.contains(&"*******".to_string()), "{shown:?}");
+        assert!(!shown.iter().any(|t| t.contains("hunter2")), "{shown:?}");
+    }
+
+    #[test]
+    fn a_secret_field_counts_characters_not_bytes() {
+        let shown = texts(Node::text_input("pw", "åäö").secret());
+        assert!(shown.contains(&"***".to_string()), "{shown:?}");
+    }
+
+    #[test]
+    fn a_plain_field_still_shows_its_text_and_an_empty_secret_shows_the_placeholder() {
+        assert!(texts(Node::text_input("a", "hej")).contains(&"hej".to_string()));
+        let shown = texts(
+            Node::text_input("pw", "")
+                .secret()
+                .with_placeholder("Lösenord"),
+        );
+        assert!(shown.contains(&"Lösenord".to_string()), "{shown:?}");
+    }
+}
