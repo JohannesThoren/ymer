@@ -9,16 +9,23 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// Ett förfrågan på väg. Mutexen gör den `Sync` så den kan ligga i en ECS-resurs.
 pub struct Pending {
     result: Mutex<Receiver<Result<HttpResponse, HttpError>>>,
+    done: bool,
 }
 
 impl Pending {
     /// `Some` en enda gång: när svaret (eller felet) kommit. Därefter `None`.
     pub fn poll(&mut self) -> Option<Result<HttpResponse, HttpError>> {
-        match self.result.get_mut().ok()?.try_recv() {
-            Ok(r) => Some(r),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => None,
+        if self.done {
+            return None;
         }
+        let result = match self.result.get_mut().ok()?.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return None,
+            // Tråden dog utan svar: ett fel en gång, så att den som väntar inte hänger för alltid.
+            Err(TryRecvError::Disconnected) => Err(HttpError("anropet avbröts".into())),
+        };
+        self.done = true;
+        Some(result)
     }
 }
 
@@ -30,6 +37,7 @@ pub fn send(req: HttpRequest) -> Pending {
     });
     Pending {
         result: Mutex::new(rx),
+        done: false,
     }
 }
 

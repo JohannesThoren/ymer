@@ -45,6 +45,8 @@ async fn fetch(req: HttpRequest) -> Result<HttpResponse, HttpError> {
         headers.set(name, value).map_err(js_err)?;
     }
     let init = RequestInit::new();
+    // Samma tidsgräns som native (10 s): en server som aldrig svarar får inte hänga fast menyn.
+    init.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(10_000)));
     init.set_method(&req.method);
     init.set_headers(&headers);
     if !req.body.is_empty() {
