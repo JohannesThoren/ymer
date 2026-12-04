@@ -16,7 +16,7 @@ use web_sys::{
     IdbTransaction, IdbTransactionMode,
 };
 
-use crate::mod_store::{MemoryStore, ModStore, WebModEvent};
+use crate::mod_store::{MAX_PAK_BYTES, MemoryStore, ModStore, WebModEvent};
 
 const DB_NAME: &str = "ymer-mods";
 const STORE_NAME: &str = "paks";
@@ -70,7 +70,14 @@ async fn request_result(request: &IdbRequest) -> Result<JsValue, String> {
         request.set_onsuccess(Some(on_ok.unchecked_ref()));
         request.set_onerror(Some(on_err.unchecked_ref()));
     });
-    JsFuture::from(promise).await.map_err(|e| js_message(&e))
+    let result = JsFuture::from(promise).await.map_err(|e| js_message(&e));
+    request.set_onsuccess(None);
+    request.set_onerror(None);
+    result
+}
+
+fn request_of(event: &Event) -> Option<IdbRequest> {
+    event.target()?.dyn_into::<IdbRequest>().ok()
 }
 
 /// Väntar tills transaktionen är färdigskriven (inte bara tills förfrågan lyckats).
@@ -109,16 +116,18 @@ async fn open_db() -> Result<IdbDatabase, String> {
     let open: IdbOpenDbRequest = factory()?
         .open_with_u32(DB_NAME, 1)
         .map_err(|e| js_message(&e))?;
-    let upgrade_db = open.clone();
-    let on_upgrade = Closure::once_into_js(move |_: Event| {
-        if let Ok(result) = upgrade_db.result()
+    let on_upgrade = Closure::once_into_js(move |e: Event| {
+        if let Some(request) = request_of(&e)
+            && let Ok(result) = request.result()
             && let Ok(db) = result.dyn_into::<IdbDatabase>()
         {
             let _ = db.create_object_store(STORE_NAME);
         }
     });
     open.set_onupgradeneeded(Some(on_upgrade.unchecked_ref()));
-    let db = request_result(open.unchecked_ref::<IdbRequest>()).await?;
+    let db = request_result(open.unchecked_ref::<IdbRequest>()).await;
+    open.set_onupgradeneeded(None);
+    let db = db?;
     db.dyn_into::<IdbDatabase>()
         .map_err(|_| "oväntat svar från IndexedDB".to_string())
 }
@@ -235,6 +244,10 @@ impl ModStore for IndexedDbStore {
         Ok(())
     }
 
+    fn restore(&mut self, files: Vec<(String, Vec<u8>)>) {
+        self.cache.restore(files);
+    }
+
     fn all(&self) -> Vec<(String, Vec<u8>)> {
         self.cache.all()
     }
@@ -275,6 +288,13 @@ pub fn pick_pak_files(inbox: WebInbox) {
                 for i in 0..list.length() {
                     let Some(file) = list.get(i) else { continue };
                     let name = file.name();
+                    if file.size() > MAX_PAK_BYTES as f64 {
+                        inbox.push(WebModEvent::Rejected(format!(
+                            "{name} är för stor (högst {} MiB).",
+                            MAX_PAK_BYTES / (1024 * 1024)
+                        )));
+                        continue;
+                    }
                     match JsFuture::from(file.array_buffer()).await {
                         Ok(buffer) => picked.push((name, Uint8Array::new(&buffer).to_vec())),
                         Err(e) => inbox.push(WebModEvent::StoreFailed(format!(

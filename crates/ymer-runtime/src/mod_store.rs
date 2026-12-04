@@ -2,11 +2,18 @@
 //! i launchern och de sparas här tills nästa besök. Egenskapen är ren data – IndexedDB-varianten
 //! på wasm32 bor i `web_mods`.
 
+/// Största `.pak` som tas emot. Större filer är nästan säkert fel fil, och hela filen ligger
+/// flera gånger i minnet.
+pub const MAX_PAK_BYTES: usize = 64 * 1024 * 1024;
+
 /// Ett nyckel-värde-lager för paketbytes, nycklat på filnamnet.
 pub trait ModStore {
     /// Sparar paketet; samma namn ersätter det gamla.
     fn put(&mut self, name: &str, bytes: Vec<u8>) -> Result<(), String>;
     fn remove(&mut self, name: &str) -> Result<(), String>;
+    /// Fyller lagrets minne med paket som redan ligger sparade (efter en omladdning), utan att
+    /// skriva dem igen. Utan detta kan Spela inte se dem.
+    fn restore(&mut self, files: Vec<(String, Vec<u8>)>);
     /// Alla sparade paket i den ordning de lades till.
     fn all(&self) -> Vec<(String, Vec<u8>)>;
 }
@@ -31,6 +38,12 @@ impl ModStore for MemoryStore {
         Ok(())
     }
 
+    fn restore(&mut self, files: Vec<(String, Vec<u8>)>) {
+        for (name, bytes) in files {
+            let _ = self.put(&name, bytes);
+        }
+    }
+
     fn all(&self) -> Vec<(String, Vec<u8>)> {
         self.items.clone()
     }
@@ -47,6 +60,8 @@ pub enum WebModEvent {
     Picked(Vec<(String, Vec<u8>)>),
     /// Att spara eller ta bort i lagret misslyckades.
     StoreFailed(String),
+    /// En fil avvisades innan den lästes (t.ex. för stor); texten visas för spelaren.
+    Rejected(String),
     /// Det finns inget varaktigt lager (t.ex. privat läge); mods minns inte till nästa gång.
     Unavailable(String),
 }
@@ -62,6 +77,9 @@ pub fn apply_web_events(world: &mut World, store: &mut dyn ModStore, events: Vec
         let Some(mut state) = world.get_resource_mut::<LauncherState>() else {
             return;
         };
+        if let WebModEvent::Restored(files) = &event {
+            store.restore(files.clone());
+        }
         let to_store = state.apply_web_event(event);
         for (name, bytes) in to_store {
             if let Err(error) = store.put(&name, bytes) {

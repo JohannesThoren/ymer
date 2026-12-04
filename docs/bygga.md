@@ -175,7 +175,8 @@ IndexedDB och filväljaren finns inte i Node, så de prövas för hand. `launche
 ```
 
 Öppna sidan, välj Mods, tryck *Lägg till mod (.pak)* och välj ett paket (`pack_mod` i README), slå på det och
-tryck Spela. Ladda om sidan: modden ska finnas kvar i listan. *Ta bort* och ladda om: den ska vara borta.
+tryck Spela. Ladda om sidan: modden ska finnas kvar i listan, fortfarande påslagen. Tryck Spela och kontrollera att modden
+verkligen laddas (t.ex. att dess monster finns) – listan räcker inte som bevis. *Ta bort* och ladda om: den ska vara borta.
 Avbryt filväljaren: ingenting ska hända.
 
 ## Diskutrymme

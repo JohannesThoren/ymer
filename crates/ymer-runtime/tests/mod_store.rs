@@ -99,6 +99,7 @@ fn world() -> World {
 
 struct BrokenStore;
 impl ModStore for BrokenStore {
+    fn restore(&mut self, _: Vec<(String, Vec<u8>)>) {}
     fn put(&mut self, _: &str, _: Vec<u8>) -> Result<(), String> {
         Err("full".into())
     }
@@ -168,5 +169,33 @@ fn play_stages_the_stored_files_as_a_world_resource() {
     let mut store = MemoryStore::default();
     store.put("a.pak", vec![1]).unwrap();
     stage_stored_mods(&mut world, &store);
-    assert_eq!(world.resource::<StoredMods>().0, vec![("a.pak".to_string(), vec![1])]);
+    assert_eq!(
+        world.resource::<StoredMods>().0,
+        vec![("a.pak".to_string(), vec![1])]
+    );
+}
+
+#[test]
+fn restored_files_seed_the_store_and_reach_play() {
+    use ymer_runtime::mod_store::{StoredMods, stage_stored_mods};
+    let mut world = world();
+    let mut store = MemoryStore::default();
+    let bytes = pak("a", "Ay");
+    apply_web_events(
+        &mut world,
+        &mut store,
+        vec![WebModEvent::Restored(vec![("a.pak".into(), bytes.clone())])],
+    );
+    stage_stored_mods(&mut world, &store);
+    assert_eq!(
+        world.resource::<StoredMods>().0,
+        vec![("a.pak".to_string(), bytes)]
+    );
+}
+
+#[test]
+fn entry_from_pak_rejects_files_over_the_size_limit() {
+    let big = vec![0u8; ymer_runtime::mod_store::MAX_PAK_BYTES + 1];
+    let entry = ModEntry::from_pak("stor.pak", &big);
+    assert!(entry.error.as_deref().unwrap().contains("för stor"));
 }

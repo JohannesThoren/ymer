@@ -44,24 +44,37 @@ impl ModEntry {
     /// En listpost för ett `.pak` i minnet. Ett paket som inte går att läsa (eller tomma bytes)
     /// blir en felpost: den visas men går aldrig att slå på. `name` är filnamnet och blir id.
     pub fn from_pak(name: &str, bytes: &[u8]) -> ModEntry {
+        Self::from_pak_with_manifest(name, bytes).0
+    }
+
+    /// Som `from_pak`, men ger också paketets manifest-id när det gick att läsa.
+    pub fn from_pak_with_manifest(name: &str, bytes: &[u8]) -> (ModEntry, Option<String>) {
         let loaded = if bytes.is_empty() {
             Err("filen är tom".to_string())
+        } else if bytes.len() > crate::mod_store::MAX_PAK_BYTES {
+            Err("filen är för stor".to_string())
         } else {
             ymer_mod::ModPack::from_pak_bytes(bytes.to_vec()).map_err(|e| e.to_string())
         };
         match loaded {
-            Ok(pack) => ModEntry {
-                id: name.to_string(),
-                name: format!("{} ({})", pack.manifest.name, pack.manifest.version),
-                enabled: false,
-                error: None,
-            },
-            Err(error) => ModEntry {
-                id: name.to_string(),
-                name: name.to_string(),
-                enabled: false,
-                error: Some(error),
-            },
+            Ok(pack) => (
+                ModEntry {
+                    id: name.to_string(),
+                    name: format!("{} ({})", pack.manifest.name, pack.manifest.version),
+                    enabled: false,
+                    error: None,
+                },
+                Some(pack.manifest.id),
+            ),
+            Err(error) => (
+                ModEntry {
+                    id: name.to_string(),
+                    name: name.to_string(),
+                    enabled: false,
+                    error: Some(error),
+                },
+                None,
+            ),
         }
     }
 }
@@ -226,6 +239,12 @@ pub struct LauncherState {
     pub requests: Requests,
     /// En rad under mods-listan, t.ex. varför en tillagd fil inte kunde läsas.
     pub notice: Option<String>,
+    /// Varning som alltid visas på Mods-skärmen (t.ex. att mods inte sparas), till skillnad
+    /// från `notice` som försvinner vid nästa klick.
+    pub storage_warning: Option<String>,
+    /// Manifest-id per fil, för paket som lästs i minnet. Två påslagna paket med samma id får
+    /// inte köras tillsammans.
+    manifest_ids: std::collections::HashMap<String, String>,
 }
 
 impl LauncherState {
@@ -242,6 +261,8 @@ impl LauncherState {
             config,
             requests: Requests::default(),
             notice: None,
+            storage_warning: None,
+            manifest_ids: Default::default(),
         }
     }
 
@@ -275,13 +296,42 @@ impl LauncherState {
                     "Modden minns inte till nästa gång, sparandet misslyckades: {msg}"
                 ));
             }
+            WebModEvent::Rejected(text) => self.notice = Some(text),
             WebModEvent::Unavailable(_) => {
-                self.notice =
+                self.storage_warning =
                     Some("Mods sparas inte i den här webbläsaren (privat läge?).".to_string());
             }
         }
+        self.enforce_unique_manifest_ids();
         self.settings.enabled_mods = self.enabled_mods();
         to_store
+    }
+
+    /// Av påslagna paket med samma manifest-id (eller vanillans id) får bara det första vara på;
+    /// annars skulle spelet tyst falla tillbaka till vanilla och släppa alla mods.
+    fn enforce_unique_manifest_ids(&mut self) {
+        let ids = &self.manifest_ids;
+        let Some(mods) = &mut self.config.mods else {
+            return;
+        };
+        let mut seen = vec!["askr".to_string()];
+        let mut refused = Vec::new();
+        for entry in mods.entries.iter_mut().filter(|e| e.enabled) {
+            let Some(manifest) = ids.get(&entry.id) else {
+                continue;
+            };
+            if seen.contains(manifest) {
+                entry.enabled = false;
+                refused.push((entry.id.clone(), manifest.clone()));
+            } else {
+                seen.push(manifest.clone());
+            }
+        }
+        if let Some((file, manifest)) = refused.pop() {
+            self.notice = Some(format!(
+                "{file} har samma mod-id ({manifest}) som en annan påslagen mod och kan inte slås på."
+            ));
+        }
     }
 
     fn has_mod(&self, id: &str) -> bool {
@@ -293,7 +343,15 @@ impl LauncherState {
 
     /// Läser ett paket och lägger in det i listan; sparat val gäller, trasiga är aldrig på.
     fn upsert_pak(&mut self, name: &str, bytes: &[u8]) -> ModEntry {
-        let mut entry = ModEntry::from_pak(name, bytes);
+        let (mut entry, manifest) = ModEntry::from_pak_with_manifest(name, bytes);
+        match manifest {
+            Some(id) => {
+                self.manifest_ids.insert(name.to_string(), id);
+            }
+            None => {
+                self.manifest_ids.remove(name);
+            }
+        }
         entry.enabled =
             entry.error.is_none() && self.settings.enabled_mods.iter().any(|m| m == name);
         if let Some(mods) = &mut self.config.mods {
@@ -523,6 +581,11 @@ fn mods_screen(state: &LauncherState) -> Document {
         )
         .with_children(rows);
     let mut body = vec![list];
+    if let Some(warning) = &state.storage_warning {
+        body.push(
+            text(warning.clone(), 13.0, Color::rgb(0.9, 0.7, 0.35)).with_id("mods.storage_warning"),
+        );
+    }
     if let Some(notice) = &state.notice {
         body.push(text(notice.clone(), 13.0, MUTED).with_id("mods.notice"));
     }
@@ -648,6 +711,7 @@ fn handle_menu(state: &mut LauncherState, events: &Events) {
                 {
                     entry.enabled = *on && entry.error.is_none();
                 }
+                state.enforce_unique_manifest_ids();
                 // Valet sparas med inställningarna, i listans ordning.
                 state.settings.enabled_mods = state.enabled_mods();
             }

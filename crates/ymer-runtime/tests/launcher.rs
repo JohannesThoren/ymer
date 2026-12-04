@@ -416,3 +416,49 @@ fn a_bad_pak_is_listed_with_its_error() {
         "ett paket som inte går att läsa sparas inte"
     );
 }
+
+#[test]
+fn two_enabled_paks_with_the_same_manifest_id_cannot_both_be_on() {
+    let mut state = web_state(&["a.pak", "b.pak"]);
+    state.apply_web_event(WebModEvent::Restored(vec![
+        ("a.pak".into(), pak_bytes("samma", "A")),
+        ("b.pak".into(), pak_bytes("samma", "B")),
+    ]));
+    assert_eq!(state.enabled_mods(), ["a.pak"]);
+    assert!(state.notice.as_deref().unwrap().contains("samma"));
+    assert_eq!(state.settings.enabled_mods, ["a.pak"]);
+}
+
+#[test]
+fn the_vanilla_manifest_id_cannot_be_switched_on() {
+    let mut state = web_state(&["a.pak"]);
+    state.apply_web_event(WebModEvent::Restored(vec![(
+        "a.pak".into(),
+        pak_bytes("askr", "Fake"),
+    )]));
+    assert!(state.enabled_mods().is_empty());
+}
+
+#[test]
+fn the_storage_warning_survives_clicks_that_clear_the_notice() {
+    let mut state = web_state(&[]);
+    state.apply_web_event(WebModEvent::Unavailable("x".into()));
+    state.notice = None; // t.ex. ett klick på Lägg till
+    state.screen = Screen::Mods;
+    let mut world = World::new();
+    world.insert_resource(state);
+    let mut view = Launcher::new(Box::new(Game));
+    assert!(
+        doc(&mut view, &mut world)
+            .find("mods.storage_warning")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_rejected_file_sets_a_notice_and_is_not_listed() {
+    let mut state = web_state(&[]);
+    state.apply_web_event(WebModEvent::Rejected("film.pak är för stor".into()));
+    assert_eq!(state.notice.as_deref(), Some("film.pak är för stor"));
+    assert!(ids(&state).is_empty());
+}
