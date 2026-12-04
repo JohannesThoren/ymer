@@ -220,6 +220,7 @@ fn main() -> anyhow::Result<()> {
         let config = LauncherConfig {
             title: "Askr".into(),
             mods: has_mods.then(|| mods.clone()),
+            ..Default::default()
         };
         let mut state = LauncherState::new(config, Settings::default());
         state.screen = screen;

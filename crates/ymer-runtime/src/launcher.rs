@@ -20,6 +20,9 @@ pub struct LauncherConfig {
     pub title: String,
     /// `Some` när spelet har mods påslaget – annars finns ingen mods-meny.
     pub mods: Option<ModSupport>,
+    /// Spelet har en egen skärm mellan huvudmenyn och spelet (inloggning, lobby, …). Då öppnar
+    /// Spela den i stället för att starta; spelet startar själv med `LauncherState::begin_play`.
+    pub game_screen: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -150,6 +153,9 @@ pub enum Screen {
     Main,
     Settings,
     Mods,
+    /// Spelets egen förspelsskärm (se `LauncherConfig::game_screen`): spelets vy visas och
+    /// hanterar sina egna händelser, men spelet har inte startat än.
+    Game,
     /// Launchern är klar och spelets egen vy visas.
     Playing,
 }
@@ -403,6 +409,7 @@ impl LauncherState {
                 self.screen = Screen::Main;
                 self.requests.save = true;
             }
+            Screen::Game => self.screen = Screen::Main,
             Screen::Main if self.paused => self.screen = Screen::Playing,
             Screen::Main => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -412,6 +419,13 @@ impl LauncherState {
                 }
             }
         }
+    }
+
+    /// Startar spelet (kör dess setup) från spelets egen skärm.
+    pub fn begin_play(&mut self) {
+        self.screen = Screen::Playing;
+        self.requests.play = !self.paused;
+        self.requests.save = true;
     }
 
     pub fn is_playing(&self) -> bool {
@@ -649,7 +663,7 @@ impl DocumentView for Launcher {
             return self.game.document(world);
         };
         match state.screen {
-            Screen::Playing => self.game.document(world),
+            Screen::Playing | Screen::Game => self.game.document(world),
             Screen::Main => Some(main_screen(state)),
             Screen::Settings => Some(settings_screen(state)),
             Screen::Mods => Some(mods_screen(state)),
@@ -668,7 +682,7 @@ impl DocumentView for Launcher {
         }
         let in_menu = world
             .get_resource::<LauncherState>()
-            .is_some_and(|state| !state.is_playing());
+            .is_some_and(|state| !matches!(state.screen, Screen::Playing | Screen::Game));
         if in_menu {
             handle_menu(&mut world.resource_mut::<LauncherState>(), events);
         } else {
@@ -679,10 +693,12 @@ impl DocumentView for Launcher {
 
 fn handle_menu(state: &mut LauncherState, events: &Events) {
     if events.was_clicked("launcher.play") && state.screen == Screen::Main {
-        state.screen = Screen::Playing;
-        // Efter en paus är spelet redan startat; setup körs bara första gången.
-        state.requests.play = !state.paused;
-        state.requests.save = true;
+        if state.config.game_screen && !state.paused {
+            state.screen = Screen::Game;
+        } else {
+            // Efter en paus är spelet redan startat; setup körs bara första gången.
+            state.begin_play();
+        }
     }
     if events.was_clicked("launcher.settings") && state.screen == Screen::Main {
         state.screen = Screen::Settings;

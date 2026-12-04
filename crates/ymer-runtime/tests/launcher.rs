@@ -49,6 +49,7 @@ fn setup(mods: Option<ModSupport>) -> (World, Launcher) {
         LauncherConfig {
             title: "Askr".into(),
             mods,
+            ..Default::default()
         },
         Settings::default(),
     ));
@@ -268,6 +269,7 @@ fn removing_an_enabled_mod_also_drops_it_from_settings_enabled_mods() {
         LauncherConfig {
             title: "x".into(),
             mods: addable(&["a.pak", "b.pak"]),
+            ..Default::default()
         },
         settings,
     );
@@ -288,6 +290,7 @@ fn stale_ids_in_saved_enabled_mods_are_ignored() {
         LauncherConfig {
             title: "x".into(),
             mods: mods(&["a.pak"]),
+            ..Default::default()
         },
         settings,
     );
@@ -310,6 +313,7 @@ fn web_state(enabled: &[&str]) -> LauncherState {
                 can_add: true,
                 ..Default::default()
             }),
+            ..Default::default()
         },
         Settings {
             enabled_mods: enabled.iter().map(|s| s.to_string()).collect(),
@@ -547,4 +551,74 @@ fn the_paused_main_menu_says_continue_instead_of_play() {
         panic!("knapp")
     };
     assert_eq!(label, "Fortsätt");
+}
+
+fn game_screen_setup() -> (World, Launcher) {
+    let mut world = World::new();
+    world.insert_resource(LauncherState::new(
+        LauncherConfig {
+            title: "Askr".into(),
+            game_screen: true,
+            ..Default::default()
+        },
+        Settings::default(),
+    ));
+    (world, Launcher::new(Box::new(Game)))
+}
+
+#[test]
+fn play_opens_the_game_screen_when_the_game_has_one() {
+    let (mut world, mut view) = game_screen_setup();
+    click(&mut view, &mut world, "launcher.play");
+    let st = state(&world);
+    assert_eq!(st.screen, Screen::Game);
+    assert!(
+        !st.requests.play,
+        "spelet startar inte förrän det själv säger till"
+    );
+    assert!(doc(&mut view, &mut world).find("game.marker").is_some());
+}
+
+#[test]
+fn begin_play_starts_the_game_from_the_game_screen() {
+    let (mut world, mut view) = game_screen_setup();
+    click(&mut view, &mut world, "launcher.play");
+    world.resource_mut::<LauncherState>().begin_play();
+    let st = state(&world);
+    assert_eq!(st.screen, Screen::Playing);
+    assert!(st.requests.play);
+    assert!(st.requests.save);
+}
+
+#[test]
+fn escape_on_the_game_screen_goes_back_to_main_without_pausing() {
+    let (mut world, _view) = game_screen_setup();
+    world.resource_mut::<LauncherState>().screen = Screen::Game;
+    world.resource_mut::<LauncherState>().on_escape();
+    let st = state(&world);
+    assert_eq!(st.screen, Screen::Main);
+    assert!(!st.paused);
+}
+
+#[test]
+fn without_a_game_screen_play_still_starts_directly() {
+    let (mut world, mut view) = setup(None);
+    click(&mut view, &mut world, "launcher.play");
+    let st = state(&world);
+    assert_eq!(st.screen, Screen::Playing);
+    assert!(st.requests.play);
+}
+
+#[test]
+fn resuming_from_pause_skips_the_game_screen() {
+    let (mut world, mut view) = game_screen_setup();
+    {
+        let mut st = world.resource_mut::<LauncherState>();
+        st.screen = Screen::Main;
+        st.paused = true;
+    }
+    click(&mut view, &mut world, "launcher.play");
+    let st = state(&world);
+    assert_eq!(st.screen, Screen::Playing);
+    assert!(!st.requests.play);
 }

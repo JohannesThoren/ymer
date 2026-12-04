@@ -91,6 +91,7 @@ fn world() -> World {
                 can_add: true,
                 ..Default::default()
             }),
+            ..Default::default()
         },
         Settings::default(),
     ));
