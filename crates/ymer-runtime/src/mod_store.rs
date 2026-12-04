@@ -79,3 +79,12 @@ pub fn apply_remove_request(world: &mut World, store: &mut dyn ModStore, id: &st
         state.apply_web_event(WebModEvent::StoreFailed(error));
     }
 }
+
+/// Lagrets paket, utlagda i världen när spelaren trycker Spela så att spelets setup kan läsa
+/// dem utan att känna till lagret.
+#[derive(bevy_ecs::prelude::Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredMods(pub Vec<(String, Vec<u8>)>);
+
+pub fn stage_stored_mods(world: &mut World, store: &dyn ModStore) {
+    world.insert_resource(StoredMods(store.all()));
+}

@@ -160,3 +160,13 @@ fn a_remove_request_clears_the_store_and_a_failure_is_reported() {
             .contains("låst")
     );
 }
+
+#[test]
+fn play_stages_the_stored_files_as_a_world_resource() {
+    use ymer_runtime::mod_store::{StoredMods, stage_stored_mods};
+    let mut world = World::new();
+    let mut store = MemoryStore::default();
+    store.put("a.pak", vec![1]).unwrap();
+    stage_stored_mods(&mut world, &store);
+    assert_eq!(world.resource::<StoredMods>().0, vec![("a.pak".to_string(), vec![1])]);
+}

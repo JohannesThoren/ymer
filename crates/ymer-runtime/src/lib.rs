@@ -325,6 +325,9 @@ impl App {
         if requests.play
             && let (Some(setup), Some(renderer)) = (self.setup.take(), self.renderer.as_mut())
         {
+            if let Some(store) = &self.mod_store {
+                mod_store::stage_stored_mods(&mut self.world, store.as_ref());
+            }
             setup(&mut self.world, renderer, &mut self.assets);
         }
         if requests.quit {
