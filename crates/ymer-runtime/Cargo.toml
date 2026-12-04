@@ -17,6 +17,7 @@ ymer-core = { workspace = true }
 ymer-render = { workspace = true }
 ymer-scene = { workspace = true }
 ymer-ui = { workspace = true }
+ymer-mod = { workspace = true }
 ymer-script = { workspace = true, optional = true }
 bevy_ecs = { workspace = true }
 winit = { workspace = true }

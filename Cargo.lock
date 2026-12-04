@@ -5988,6 +5988,7 @@ dependencies = [
  "wgpu",
  "winit",
  "ymer-core",
+ "ymer-mod",
  "ymer-render",
  "ymer-scene",
  "ymer-script",

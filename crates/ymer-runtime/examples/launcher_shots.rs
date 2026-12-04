@@ -161,19 +161,30 @@ fn main() -> anyhow::Result<()> {
                 id: "slimes".into(),
                 name: "Fler slemmonster".into(),
                 enabled: true,
+                error: None,
             },
             ModEntry {
                 id: "hardmode".into(),
                 name: "Svårare fiender".into(),
                 enabled: false,
+                error: None,
             },
             ModEntry {
                 id: "retro".into(),
                 name: "Retro-färgpalett".into(),
                 enabled: false,
+                error: None,
             },
         ],
     };
+    // Ett trasigt paket visas också, med felet.
+    let mut mods = mods;
+    mods.entries.push(ModEntry {
+        id: "trasig.pak".into(),
+        name: "trasig.pak".into(),
+        enabled: false,
+        error: Some("saknar mod.json".into()),
+    });
     // (namn, skärm, har mods, pekare, öppen dropdown)
     type Shot = (
         &'static str,

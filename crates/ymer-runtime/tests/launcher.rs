@@ -34,6 +34,7 @@ fn mods(ids: &[&str]) -> Option<ModSupport> {
                 id: id.to_string(),
                 name: id.to_string(),
                 enabled: false,
+                error: None,
             })
             .collect(),
     })

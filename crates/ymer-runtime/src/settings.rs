@@ -29,6 +29,8 @@ pub struct Settings {
     pub vsync: bool,
     /// Multipliceras med skärmens skalfaktor för allt som ritas av `ymer-ui`.
     pub ui_scale: f32,
+    /// Id:n (filnamn) på de mods spelaren slagit på i launchern. Nya mods börjar avstängda.
+    pub enabled_mods: Vec<String>,
 }
 
 impl Default for Settings {
@@ -38,6 +40,7 @@ impl Default for Settings {
             resolution: (1280, 720),
             vsync: true,
             ui_scale: 1.0,
+            enabled_mods: Vec::new(),
         }
     }
 }

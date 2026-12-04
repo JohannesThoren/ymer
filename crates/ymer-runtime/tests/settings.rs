@@ -17,6 +17,7 @@ fn settings_survive_a_ron_roundtrip() {
         resolution: (1920, 1080),
         vsync: false,
         ui_scale: 1.5,
+        enabled_mods: vec!["a.pak".into()],
     };
     assert_eq!(Settings::from_ron(&s.to_ron()), s);
 }
@@ -44,6 +45,7 @@ fn absurd_values_are_clamped_to_something_usable() {
         resolution: (0, 5),
         vsync: true,
         ui_scale: 99.0,
+        enabled_mods: vec![],
     }
     .sanitized();
     assert!(s.resolution.0 >= 640 && s.resolution.1 >= 360);

@@ -28,9 +28,56 @@ pub struct ModSupport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModEntry {
+    /// Filnamnet i mods-mappen – det är så spelet hittar paketet igen.
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    /// Paketet gick inte att läsa. Det visas, men går aldrig att slå på.
+    pub error: Option<String>,
+}
+
+impl ModSupport {
+    /// Listar mods i en mapp: varje `*.pak` och varje undermapp med `mod.json`, sorterade på
+    /// filnamn. Mappen saknas = inga mods. `enabled` är de sparade valen; mods som inte står
+    /// där börjar avstängda, och trasiga paket är alltid avstängda.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn scan_dir(dir: &std::path::Path, enabled: &[String]) -> Self {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return Self::default();
+        };
+        let mut paths: Vec<_> = read.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        paths.sort();
+        let mut entries = Vec::new();
+        for path in paths {
+            let is_pak = path.is_file() && path.extension().is_some_and(|e| e == "pak");
+            let is_folder = path.is_dir() && path.join("mod.json").is_file();
+            let loaded = if is_pak {
+                ymer_mod::ModPack::from_pak_file(&path)
+            } else if is_folder {
+                ymer_mod::ModPack::from_dir(&path)
+            } else {
+                continue;
+            };
+            let Some(id) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            entries.push(match loaded {
+                Ok(pack) => ModEntry {
+                    name: format!("{} ({})", pack.manifest.name, pack.manifest.version),
+                    enabled: enabled.contains(&id),
+                    error: None,
+                    id,
+                },
+                Err(e) => ModEntry {
+                    name: id.clone(),
+                    enabled: false,
+                    error: Some(e.to_string()),
+                    id,
+                },
+            });
+        }
+        Self { entries }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -125,7 +172,13 @@ pub struct LauncherState {
 }
 
 impl LauncherState {
-    pub fn new(config: LauncherConfig, settings: Settings) -> Self {
+    pub fn new(mut config: LauncherConfig, settings: Settings) -> Self {
+        // De sparade valen gäller; ett trasigt paket är aldrig påslaget.
+        if let Some(mods) = &mut config.mods {
+            for entry in &mut mods.entries {
+                entry.enabled = entry.error.is_none() && settings.enabled_mods.contains(&entry.id);
+            }
+        }
         Self {
             screen: Screen::Main,
             settings,
@@ -295,6 +348,14 @@ fn mods_screen(state: &LauncherState) -> Document {
         body.push(text("Inga mods hittades.", 15.0, MUTED).with_id("mods.empty"));
     }
     for entry in entries {
+        if let Some(error) = &entry.error {
+            body.push(text(
+                format!("{} – kan inte läsas: {error}", entry.name),
+                13.0,
+                Color::rgb(0.85, 0.45, 0.42),
+            ));
+            continue;
+        }
         body.push(Node::checkbox(
             format!("mod:{}", entry.id),
             entry.name.clone(),
@@ -398,8 +459,10 @@ fn handle_menu(state: &mut LauncherState, events: &Events) {
                     .as_mut()
                     .and_then(|m| m.entries.iter_mut().find(|e| e.id == mod_id))
                 {
-                    entry.enabled = *on;
+                    entry.enabled = *on && entry.error.is_none();
                 }
+                // Valet sparas med inställningarna, i listans ordning.
+                state.settings.enabled_mods = state.enabled_mods();
             }
             _ => {}
         }
