@@ -11,6 +11,7 @@ use bevy_ecs::prelude::*;
 use ymer_ui::prelude::*;
 
 use crate::doc_host::DocumentView;
+use crate::mod_store::WebModEvent;
 use crate::settings::{Settings, WindowMode};
 
 /// Vad spelet berättar om sig självt för launchern.
@@ -242,6 +243,63 @@ impl LauncherState {
             requests: Requests::default(),
             notice: None,
         }
+    }
+
+    /// Tar emot en händelse från webbläsarens mod-lager och uppdaterar listan. Returnerar de
+    /// filer appen ska skriva till lagret (bara paket som går att läsa).
+    pub fn apply_web_event(&mut self, event: WebModEvent) -> Vec<(String, Vec<u8>)> {
+        let mut to_store = Vec::new();
+        match event {
+            WebModEvent::Restored(files) => {
+                for (name, bytes) in files {
+                    self.upsert_pak(&name, &bytes);
+                }
+            }
+            WebModEvent::Picked(files) => {
+                for (name, bytes) in files {
+                    let replaced = self.has_mod(&name);
+                    let entry = self.upsert_pak(&name, &bytes);
+                    if let Some(error) = &entry.error {
+                        self.notice = Some(format!("{name} kan inte läsas: {error}"));
+                    } else {
+                        if replaced {
+                            self.notice =
+                                Some(format!("{name} ersatte en tidigare fil med samma namn."));
+                        }
+                        to_store.push((name, bytes));
+                    }
+                }
+            }
+            WebModEvent::StoreFailed(msg) => {
+                self.notice = Some(format!(
+                    "Modden minns inte till nästa gång, sparandet misslyckades: {msg}"
+                ));
+            }
+            WebModEvent::Unavailable(_) => {
+                self.notice =
+                    Some("Mods sparas inte i den här webbläsaren (privat läge?).".to_string());
+            }
+        }
+        self.settings.enabled_mods = self.enabled_mods();
+        to_store
+    }
+
+    fn has_mod(&self, id: &str) -> bool {
+        self.config
+            .mods
+            .as_ref()
+            .is_some_and(|m| m.entries.iter().any(|e| e.id == id))
+    }
+
+    /// Läser ett paket och lägger in det i listan; sparat val gäller, trasiga är aldrig på.
+    fn upsert_pak(&mut self, name: &str, bytes: &[u8]) -> ModEntry {
+        let mut entry = ModEntry::from_pak(name, bytes);
+        entry.enabled =
+            entry.error.is_none() && self.settings.enabled_mods.iter().any(|m| m == name);
+        if let Some(mods) = &mut self.config.mods {
+            mods.upsert(entry.clone());
+        }
+        entry
     }
 
     /// Tar bort ett paket ur listan och ur de sparade valen, och ber appen spara. Själva

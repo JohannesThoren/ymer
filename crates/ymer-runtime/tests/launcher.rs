@@ -1,10 +1,12 @@
 //! Launchern: skärmarna, inställningarna och vägen in i spelet. Allt körs utan GPU och fönster.
 
 use bevy_ecs::prelude::*;
+use ymer_mod::ModPack;
 use ymer_runtime::doc_host::{DocumentView, run_ui_frame};
 use ymer_runtime::launcher::{
     Launcher, LauncherConfig, LauncherState, ModEntry, ModSupport, Screen, UiScalePreset,
 };
+use ymer_runtime::mod_store::WebModEvent;
 use ymer_runtime::settings::{Settings, WindowMode};
 use ymer_ui::prelude::*;
 
@@ -290,4 +292,127 @@ fn stale_ids_in_saved_enabled_mods_are_ignored() {
         settings,
     );
     assert_eq!(state.enabled_mods(), ["a.pak"]);
+}
+
+fn pak_bytes(id: &str, name: &str) -> Vec<u8> {
+    let manifest = format!(r#"{{"id":"{id}","version":"1.0.0","api":1,"name":"{name}"}}"#);
+    ModPack::from_files(vec![("mod.json".into(), manifest.into_bytes())])
+        .unwrap()
+        .to_pak_bytes()
+        .unwrap()
+}
+
+fn web_state(enabled: &[&str]) -> LauncherState {
+    LauncherState::new(
+        LauncherConfig {
+            title: "x".into(),
+            mods: Some(ModSupport {
+                can_add: true,
+                ..Default::default()
+            }),
+        },
+        Settings {
+            enabled_mods: enabled.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        },
+    )
+}
+
+fn ids(state: &LauncherState) -> Vec<String> {
+    state
+        .config
+        .mods
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .map(|e| e.id.clone())
+        .collect()
+}
+
+#[test]
+fn restored_mods_fill_the_list_and_apply_saved_choices() {
+    let mut state = web_state(&["b.pak", "gone.pak"]);
+    let to_store = state.apply_web_event(WebModEvent::Restored(vec![
+        ("b.pak".into(), pak_bytes("b", "Bee")),
+        ("a.pak".into(), pak_bytes("a", "Ay")),
+    ]));
+    assert_eq!(ids(&state), ["a.pak", "b.pak"]);
+    assert_eq!(state.enabled_mods(), ["b.pak"]);
+    assert!(
+        to_store.is_empty(),
+        "det som återställs ligger redan i lagret"
+    );
+}
+
+#[test]
+fn a_picked_mod_is_listed_stored_and_starts_disabled() {
+    let mut state = web_state(&[]);
+    let bytes = pak_bytes("a", "Ay");
+    let to_store =
+        state.apply_web_event(WebModEvent::Picked(vec![("a.pak".into(), bytes.clone())]));
+    assert_eq!(ids(&state), ["a.pak"]);
+    assert!(state.enabled_mods().is_empty());
+    assert_eq!(to_store, vec![("a.pak".to_string(), bytes)]);
+    assert!(state.notice.is_none());
+}
+
+#[test]
+fn a_picked_duplicate_name_replaces_the_entry_and_sets_a_notice() {
+    let mut state = web_state(&["a.pak"]);
+    state.apply_web_event(WebModEvent::Restored(vec![(
+        "a.pak".into(),
+        pak_bytes("a", "Gammal"),
+    )]));
+    let to_store = state.apply_web_event(WebModEvent::Picked(vec![(
+        "a.pak".into(),
+        pak_bytes("a", "Ny"),
+    )]));
+    let entries = &state.config.mods.as_ref().unwrap().entries;
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].name.contains("Ny"));
+    assert!(entries[0].enabled, "valet för samma filnamn behålls");
+    assert_eq!(
+        state.notice.as_deref(),
+        Some("a.pak ersatte en tidigare fil med samma namn.")
+    );
+    assert_eq!(to_store.len(), 1);
+}
+
+#[test]
+fn store_failure_sets_the_not_remembered_notice_but_keeps_the_mod() {
+    let mut state = web_state(&[]);
+    state.apply_web_event(WebModEvent::Picked(vec![(
+        "a.pak".into(),
+        pak_bytes("a", "Ay"),
+    )]));
+    state.apply_web_event(WebModEvent::StoreFailed("QuotaExceeded".into()));
+    assert_eq!(ids(&state), ["a.pak"]);
+    let notice = state.notice.clone().unwrap();
+    assert!(
+        notice.contains("minns inte") && notice.contains("QuotaExceeded"),
+        "{notice}"
+    );
+}
+
+#[test]
+fn a_bad_pak_is_listed_with_its_error() {
+    let mut state = web_state(&[]);
+    let to_store = state.apply_web_event(WebModEvent::Picked(vec![(
+        "trasig.pak".into(),
+        b"x".to_vec(),
+    )]));
+    let entry = &state.config.mods.as_ref().unwrap().entries[0];
+    assert!(entry.error.is_some() && !entry.enabled);
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .unwrap()
+            .starts_with("trasig.pak kan inte läsas: ")
+    );
+    assert!(
+        to_store.is_empty(),
+        "ett paket som inte går att läsa sparas inte"
+    );
 }

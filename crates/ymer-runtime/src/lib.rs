@@ -30,6 +30,8 @@ pub mod mod_store;
 pub mod scripts;
 pub mod settings;
 pub mod ui_backend;
+#[cfg(target_arch = "wasm32")]
+pub mod web_mods;
 #[cfg(feature = "scripting")]
 pub use scripts::ScriptHost;
 
@@ -105,6 +107,11 @@ pub struct App {
     /// Launchern; `Some` tills `finish_init` har lagt den i världen.
     launcher: Option<launcher::LauncherConfig>,
     settings_store: Option<Box<dyn settings::SettingsStore>>,
+    /// Var tillagda modpaket sparas (webben). `None` = inget att spara i.
+    mod_store: Option<Box<dyn mod_store::ModStore>>,
+    /// Svar från webbläsarens filväljare och IndexedDB på väg till launchern.
+    #[cfg(target_arch = "wasm32")]
+    web_inbox: web_mods::WebInbox,
     /// Spelarens val av gränssnittsskala, multiplicerad med skärmens skalfaktor.
     ui_scale: f32,
 }
@@ -150,6 +157,9 @@ impl App {
             doc_host: None,
             launcher: None,
             settings_store: None,
+            mod_store: None,
+            #[cfg(target_arch = "wasm32")]
+            web_inbox: web_mods::WebInbox::default(),
             ui_scale: 1.0,
         }
     }
@@ -238,6 +248,13 @@ impl App {
         self
     }
 
+    /// Var mods som spelaren lägger till i launchern sparas. På webben är standard
+    /// IndexedDB, med minnet som reserv när den saknas (privat läge).
+    pub fn with_mod_store(mut self, store: Box<dyn mod_store::ModStore>) -> Self {
+        self.mod_store = Some(store);
+        self
+    }
+
     pub fn world_mut(&mut self) -> &mut World {
         &mut self.world
     }
@@ -270,6 +287,24 @@ impl App {
             return;
         };
 
+        #[cfg(target_arch = "wasm32")]
+        {
+            let events = self.web_inbox.drain();
+            if !events.is_empty()
+                && let Some(store) = self.mod_store.as_mut()
+            {
+                mod_store::apply_web_events(&mut self.world, store.as_mut(), events);
+            }
+        }
+        if let Some(id) = &requests.remove_mod
+            && let Some(store) = self.mod_store.as_mut()
+        {
+            mod_store::apply_remove_request(&mut self.world, store.as_mut(), id);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if requests.add_mod {
+            web_mods::pick_pak_files(self.web_inbox.clone());
+        }
         if requests.apply {
             self.ui_scale = settings.ui_scale;
             if let Some(renderer) = &mut self.renderer {
@@ -323,6 +358,20 @@ impl App {
             settings.apply(&window, &mut renderer);
             #[cfg(target_arch = "wasm32")]
             settings.apply_renderer(&mut renderer);
+            #[cfg(target_arch = "wasm32")]
+            if config.mods.as_ref().is_some_and(|m| m.can_add) && self.mod_store.is_none() {
+                match web_mods::IndexedDbStore::new(self.web_inbox.clone()) {
+                    Ok(store) => {
+                        web_mods::IndexedDbStore::restore(self.web_inbox.clone());
+                        self.mod_store = Some(Box::new(store));
+                    }
+                    Err(reason) => {
+                        self.web_inbox
+                            .push(mod_store::WebModEvent::Unavailable(reason));
+                        self.mod_store = Some(Box::<mod_store::MemoryStore>::default());
+                    }
+                }
+            }
             self.world
                 .insert_resource(launcher::LauncherState::new(config, settings));
             self.settings_store = Some(store);

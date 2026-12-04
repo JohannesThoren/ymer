@@ -35,3 +35,47 @@ impl ModStore for MemoryStore {
         self.items.clone()
     }
 }
+
+/// Något som hände i webbläsaren medan spelet kör (filväljare, IndexedDB). Skickas via en
+/// inkorg som appen tömmer varje frame; typen är inte wasm-gated så att logiken kan testas
+/// på native.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebModEvent {
+    /// Sparade paket lästes upp ur lagret vid start.
+    Restored(Vec<(String, Vec<u8>)>),
+    /// Spelaren valde filer i filväljaren.
+    Picked(Vec<(String, Vec<u8>)>),
+    /// Att spara eller ta bort i lagret misslyckades.
+    StoreFailed(String),
+    /// Det finns inget varaktigt lager (t.ex. privat läge); mods minns inte till nästa gång.
+    Unavailable(String),
+}
+
+use bevy_ecs::prelude::World;
+
+use crate::launcher::LauncherState;
+
+/// Tar emot webbhändelser: uppdaterar launcherns lista och skriver nya paket till lagret. Ett
+/// lagerfel ger en notis men tar inte bort modden ur listan – den fungerar den här sessionen.
+pub fn apply_web_events(world: &mut World, store: &mut dyn ModStore, events: Vec<WebModEvent>) {
+    for event in events {
+        let Some(mut state) = world.get_resource_mut::<LauncherState>() else {
+            return;
+        };
+        let to_store = state.apply_web_event(event);
+        for (name, bytes) in to_store {
+            if let Err(error) = store.put(&name, bytes) {
+                state.apply_web_event(WebModEvent::StoreFailed(error));
+            }
+        }
+    }
+}
+
+/// Tar bort ett paket ur lagret (listan och sparade val rensas redan av launchern).
+pub fn apply_remove_request(world: &mut World, store: &mut dyn ModStore, id: &str) {
+    if let Err(error) = store.remove(id)
+        && let Some(mut state) = world.get_resource_mut::<LauncherState>()
+    {
+        state.apply_web_event(WebModEvent::StoreFailed(error));
+    }
+}

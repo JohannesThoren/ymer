@@ -74,3 +74,89 @@ fn remove_returns_whether_it_existed() {
     assert!(!support.remove("a.pak"));
     assert!(support.entries.is_empty());
 }
+
+// ---- appens koppling mellan webbhändelser, listan och lagret
+
+use bevy_ecs::prelude::World;
+use ymer_runtime::launcher::{LauncherConfig, LauncherState};
+use ymer_runtime::mod_store::{WebModEvent, apply_remove_request, apply_web_events};
+use ymer_runtime::settings::Settings;
+
+fn world() -> World {
+    let mut world = World::new();
+    world.insert_resource(LauncherState::new(
+        LauncherConfig {
+            title: "x".into(),
+            mods: Some(ModSupport {
+                can_add: true,
+                ..Default::default()
+            }),
+        },
+        Settings::default(),
+    ));
+    world
+}
+
+struct BrokenStore;
+impl ModStore for BrokenStore {
+    fn put(&mut self, _: &str, _: Vec<u8>) -> Result<(), String> {
+        Err("full".into())
+    }
+    fn remove(&mut self, _: &str) -> Result<(), String> {
+        Err("låst".into())
+    }
+    fn all(&self) -> Vec<(String, Vec<u8>)> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn picked_files_are_listed_and_written_to_the_store_in_order() {
+    let mut world = world();
+    let mut store = MemoryStore::default();
+    apply_web_events(
+        &mut world,
+        &mut store,
+        vec![WebModEvent::Picked(vec![
+            ("b.pak".into(), pak("b", "Bee")),
+            ("a.pak".into(), pak("a", "Ay")),
+            ("skräp.pak".into(), b"x".to_vec()),
+        ])],
+    );
+    let names: Vec<_> = store.all().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["b.pak", "a.pak"], "skräp sparas inte");
+    let state = world.resource::<LauncherState>();
+    assert_eq!(state.config.mods.as_ref().unwrap().entries.len(), 3);
+}
+
+#[test]
+fn a_failing_store_keeps_the_mod_listed_and_tells_the_player() {
+    let mut world = world();
+    apply_web_events(
+        &mut world,
+        &mut BrokenStore,
+        vec![WebModEvent::Picked(vec![("a.pak".into(), pak("a", "Ay"))])],
+    );
+    let state = world.resource::<LauncherState>();
+    assert_eq!(state.config.mods.as_ref().unwrap().entries.len(), 1);
+    assert!(state.notice.as_deref().unwrap().contains("full"));
+}
+
+#[test]
+fn a_remove_request_clears_the_store_and_a_failure_is_reported() {
+    let mut world = world();
+    let mut store = MemoryStore::default();
+    store.put("a.pak", pak("a", "Ay")).unwrap();
+    apply_remove_request(&mut world, &mut store, "a.pak");
+    assert!(store.all().is_empty());
+
+    apply_remove_request(&mut world, &mut BrokenStore, "a.pak");
+    assert!(
+        world
+            .resource::<LauncherState>()
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("låst")
+    );
+}
