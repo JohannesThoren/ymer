@@ -150,8 +150,8 @@ Vad som gäller på webben just nu:
   (path-beroende, eftersom en workspace-dependency inte kan stänga av
   standardfeatures). Bygg alltid webbspel med `-p <spel>`; ett bygge av hela
   workspacet för wasm32 drar in wasmtime igen.
-- **Ingen egui-overlay.** `egui-winit` 0.36 stöder inte wasm32, så spel-UI
-  (`App::with_ui`, `UiFocus`) och debugkonsolen finns bara native.
+- **Gränssnitt:** spel-UI (`App::with_document`, `DocumentFocus`) och
+  debugkonsolen är byggda på `ymer-ui` och fungerar likadant på webben.
 - **Grafik:** WebGPU i första hand, WebGL2 som reserv. Misslyckas båda visas
   ett felmeddelande i sidan.
 - **Canvasstorlek:** winit sätter `width`/`height` inline från `AppConfig`.

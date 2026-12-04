@@ -124,7 +124,7 @@ pub struct Events {
     /// Noden under pekaren, om någon.
     pub hovered: Option<String>,
     /// Pekaren är över gränssnittet. Spelet bakom ska då inte reagera –
-    /// samma problem som `UiFocus` löser för egui.
+    /// samma problem som `DocumentFocus` löser för spelet.
     pub pointer_over_ui: bool,
     /// Id:n som dubbelklickades. En dubbelklickad nod rapporteras även
     /// som klickad, så den som bara bryr sig om klick slipper veta.
@@ -135,6 +135,9 @@ pub struct Events {
     /// Ett fält har tangentbordsfokus. Spelet ska då inte tolka WASD som
     /// rörelse medan någon skriver sitt namn.
     pub keyboard_captured: bool,
+    /// Nya texter för textfält (`TextInput`, `TextArea`) som ändrades: `(id, text)`. Dokumentet
+    /// byggs om varje frame, så den som äger texten läser den här i stället för ur noden.
+    pub texts: Vec<(String, String)>,
 }
 
 impl Events {
@@ -327,6 +330,15 @@ impl State {
             events.keyboard_captured = true;
             if self.type_into(document, &focused, input, &mut events) {
                 events.changed.push(focused);
+            }
+        }
+
+        for id in &events.changed {
+            if let Some(node) = document.find(id)
+                && matches!(node.kind, Kind::TextInput { .. } | Kind::TextArea { .. })
+                && let Some(text) = node.kind.text()
+            {
+                events.texts.push((id.clone(), text.to_string()));
             }
         }
 

@@ -16,7 +16,7 @@ ymer-scene = { workspace = true }
 ymer-runtime = { workspace = true }
 bevy_ecs = { workspace = true }
 serde = { workspace = true }
-egui = { workspace = true }
+ymer-ui = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
 env_logger = { workspace = true }

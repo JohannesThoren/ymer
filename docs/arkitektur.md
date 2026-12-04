@@ -9,7 +9,7 @@
 | `ymer-scene` | Typregister, RON-scener, TypeScript-generering | ymer-core, ron, serde_json |
 | `ymer-script` | TS → JS (oxc), QuickJS i wasm (wasmtime), ECS-koppling | ymer-core, ymer-scene |
 | `ymer-runtime` | Fönster, spelloop, ECS-värld, renderlista | allt ovan |
-| `ymer-editor` | egui-editorn, gizmos, play-läge, projekt, filutforskare | allt ovan |
+| `ymer-editor` | editorn (ymer-ui), gizmos, play-läge, projekt, filutforskare | allt ovan |
 | `scripthost` | QuickJS kompilerad till `wasm32-wasip1` | eget workspace |
 
 `games/sandbox` är en minimal testbädd som startar motorn utan editor.
@@ -27,7 +27,7 @@ Input (winit)  ──>  Input-resurs
                          │
                     build_render_list  ──>  RenderList
                          │
-                    Renderer::render_with_overlay  ──>  GPU
+                    Renderer::render  ──>  GPU
 ```
 
 Varje pil är en gräns där nästa lager inte känner till det föregående.
@@ -80,9 +80,8 @@ Alla versioner pinnas i `[workspace.dependencies]` i rot-`Cargo.toml`.
 
 | | | |
 |---|---|---|
-| wgpu | 30.0 | måste matcha egui-wgpu |
-| winit | 0.30.13 | måste matcha egui-winit |
-| egui | 0.36 | kräver exakt wgpu 30 och winit 0.30.13 |
+| wgpu | 30.0 | renderaren |
+| winit | 0.30.13 | fönster och input |
 | bevy_ecs | 0.19 | hierarki via `ChildOf`/`Children` |
 | glam | 0.33 | matte, serde för scenfiler |
 | wasmtime | 48.0 | kör skriptvärden |
@@ -90,8 +89,7 @@ Alla versioner pinnas i `[workspace.dependencies]` i rot-`Cargo.toml`.
 | rquickjs | 0.13 | QuickJS inuti skriptvärden |
 | ron | 0.12 | scenformat, `RawValue` för inline-komponenter |
 
-egui-kedjan är den som styr: den kräver exakta versioner av wgpu och winit,
-så börja där när något ska uppgraderas.
+wgpu och winit uppgraderas tillsammans; börja med wgpu.
 
 ## Profiler
 

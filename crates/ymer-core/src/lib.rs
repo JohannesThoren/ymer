@@ -121,9 +121,34 @@ pub struct Input {
     mouse_down: BTreeSet<String>,
     mouse_pressed: BTreeSet<String>,
     mouse_released: BTreeSet<String>,
+    /// Tecken som skrevs den här framen, färdigtolkade av fönstersystemet (en svensk å är en å).
+    typed: String,
 }
 
 impl Input {
+    /// Tecken som skrevs den här framen. För textfält; spel läser tangenter via `is_down`.
+    pub fn typed_text(&self) -> &str {
+        &self.typed
+    }
+
+    /// Lägger till skrivna tecken. Anropas av fönstersystemet, inte av spelet.
+    pub fn push_text(&mut self, text: &str) {
+        self.typed.push_str(text);
+    }
+
+    /// Tar bort vissa tecken ur den skrivna texten (t.ex. konsolens backtick) innan något läser den.
+    pub fn strip_typed(&mut self, chars: &[char]) {
+        self.typed.retain(|c| !chars.contains(&c));
+    }
+
+    /// Tangentupprepning: ger ett nytt "just pressed" för redigeringstangenter (Backspace,
+    /// pilar) som hålls nere. `press` ger det inte, så att spel inte ser upprepning som nya tryck.
+    pub fn repeat(&mut self, key: impl Into<String>) {
+        let key = key.into();
+        self.down.insert(key.clone());
+        self.pressed.insert(key);
+    }
+
     /// Hålls tangenten nere just nu?
     pub fn is_down(&self, key: &str) -> bool {
         self.down.contains(key)
@@ -195,6 +220,7 @@ impl Input {
         self.mouse_pressed.clear();
         self.mouse_released.clear();
         self.mouse_delta = Vec2::ZERO;
+        self.typed.clear();
     }
 }
 
@@ -760,6 +786,30 @@ impl std::ops::Deref for UiEvents {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typed_text_collects_during_a_frame_and_is_cleared_by_end_frame() {
+        let mut input = Input::default();
+        input.push_text("hej ");
+        input.push_text("å");
+        assert_eq!(input.typed_text(), "hej å");
+        input.end_frame();
+        assert_eq!(input.typed_text(), "");
+    }
+
+    #[test]
+    fn a_key_repeat_counts_as_a_fresh_press_for_text_editing_only() {
+        let mut input = Input::default();
+        input.press("Backspace");
+        input.end_frame();
+        input.press("Backspace"); // autorepeat: inget nytt "just pressed"
+        assert!(!input.just_pressed("Backspace"));
+        input.repeat("Backspace");
+        assert!(input.just_pressed("Backspace"));
+        input.end_frame();
+        assert!(input.is_down("Backspace"));
+        assert!(!input.just_pressed("Backspace"));
+    }
+
     use super::*;
 
     /// En dold webbflik pausar `requestAnimationFrame`; första framen efter

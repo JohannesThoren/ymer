@@ -98,8 +98,8 @@ körning. Fungerar på mjukvaru-Vulkan (lavapipe) – bra som röktest i CI.
 | `scripthost` | QuickJS kompilerad till `wasm32-wasip1`. Eget workspace. |
 
 Versioner pinnas i `[workspace.dependencies]` i rot-`Cargo.toml`. wgpu 30 och
-winit 0.30.13 är valda för att matcha egui 0.36, som fortfarande används för
-spelens debugkonsol och `App::with_ui`. Editorn ritas av `ymer-ui`.
+winit 0.30.13 är valda tillsammans. Allt gränssnitt – editorn, spelens HUD och
+debugkonsolen – ritas av `ymer-ui`; Ymer har inget annat UI-bibliotek.
 
 `ymer-ui` är retained: ett UI är ett träd av noder man kan spara, läsa in och
 peka på, inte kod som körs varje frame. Det följer av vad biblioteket ska

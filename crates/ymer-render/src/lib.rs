@@ -16,10 +16,8 @@ use ymer_gfx::Backend;
 pub use ymer_gfx::{self, DrawItem, MeshData, RenderList, Vertex};
 
 pub mod assets;
-pub mod egui_overlay;
 pub mod gltf_import;
 pub use assets::Assets;
-pub use egui_overlay::EguiOverlay;
 pub use gltf_import::{GltfAsset, GltfNode, import_gltf};
 pub use wgpu;
 
@@ -640,7 +638,7 @@ impl Renderer {
         }
     }
 
-    /// Färgformatet som render-passet skriver till – overlays måste matcha det.
+    /// Färgformatet som render-passet skriver till – externa ritare måste matcha det.
     pub fn output_format(&self) -> wgpu::TextureFormat {
         match &self.target {
             Target::Window { config, .. } => config.format,
@@ -673,15 +671,6 @@ impl Renderer {
     /// Ritar en frame. Övergående surface-tillstånd hanteras internt;
     /// bara en förlorad surface bubblar upp.
     pub fn render(&mut self, list: &RenderList) -> Result<(), RenderError> {
-        self.render_with_overlay(list, None)
-    }
-
-    /// Som `render`, men med ett UI-lager ovanpå scenen.
-    pub fn render_with_overlay(
-        &mut self,
-        list: &RenderList,
-        mut overlay: Option<&mut dyn Overlay>,
-    ) -> Result<(), RenderError> {
         let frame = match &self.target {
             Target::Window { surface, config } => match surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame) => Some(frame),
@@ -811,12 +800,7 @@ impl Renderer {
                 label: Some("frame"),
             });
 
-        if let Some(overlay) = overlay.as_deref_mut() {
-            overlay.prepare(&self.device, &self.queue, &mut encoder, self.size());
-        }
-
         {
-            // forget_lifetime: egui-wgpu kräver ett RenderPass<'static>.
             let mut pass = encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("main pass"),
@@ -925,10 +909,6 @@ impl Renderer {
                 bound = None;
                 run(&mut pass, &mut bound, ui_range, &mut draw_calls);
             }
-
-            if let Some(overlay) = overlay {
-                overlay.paint(&mut pass);
-            }
         }
 
         stats.record = phase.elapsed();
@@ -1010,22 +990,6 @@ impl Renderer {
         }
         Ok(pixels)
     }
-}
-
-/// Något som ritar ovanpå scenen i samma frame – i praktiken egui.
-///
-/// Två faser eftersom UI-bibliotek behöver ladda upp buffertar innan
-/// render-passet öppnas, men rita när det är igång.
-pub trait Overlay {
-    fn prepare(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        size: (u32, u32),
-    );
-
-    fn paint(&mut self, pass: &mut wgpu::RenderPass<'static>);
 }
 
 /// Vad som faktiskt hände under senaste framen.

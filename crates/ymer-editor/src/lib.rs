@@ -195,9 +195,8 @@ pub(crate) fn collect_hierarchy(world: &World, registry: &TypeRegistry) -> Vec<R
 /// Verkställer det användaren bad om.
 ///
 /// Skilt från ritandet, för att världen är utlånad som läsbar medan
-/// gränssnittet byggs. Båda gränssnitten – det gamla egui-baserade och
-/// det nya – går genom exakt den här listan, så att en knapp och en
-/// genväg gör samma sak.
+/// gränssnittet byggs. Alla vägar in – knappar, genvägar och konsol –
+/// går genom exakt den här listan, så att de gör samma sak.
 pub(crate) fn apply_actions(
     actions: Vec<Action>,
     state: &mut EditorState,

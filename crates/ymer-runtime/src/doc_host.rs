@@ -5,8 +5,7 @@
 //! och ritar resultatet i skärmrymd ovanpå spelet. Pekaren är "över gränssnittet" så länge
 //! [`DocumentFocus::pointer_over`] är sann; spelet läser den innan det tolkar musklick.
 //!
-//! Till skillnad från egui-vägen (`App::with_ui`) beror det här inte på winit-egui och fungerar
-//! därför på wasm32.
+//! Det här är motorns enda väg för spelgränssnitt, och den fungerar på native och wasm32.
 
 use bevy_ecs::prelude::*;
 use ymer_core::{Input, Vec2 as CoreVec2};
@@ -14,7 +13,49 @@ use ymer_render::{Assets, DrawItem, Renderer};
 use ymer_ui::prelude::*;
 use ymer_ui::{FontAtlas, TextMeasure};
 
+use crate::console::ConsoleLayer;
 use crate::ui_backend::UiBackend;
+
+/// Vy som inte visar något; används när bara konsolen finns.
+pub struct NoView;
+
+impl DocumentView for NoView {
+    fn document(&mut self, _: &mut World) -> Option<Document> {
+        None
+    }
+    fn handle(&mut self, _: &mut World, _: &Events) {}
+}
+
+/// Spelets vy med konsolen ovanpå: dokumenten läggs i en gemensam stapel så att de delar
+/// layout, fokus och händelser.
+struct WithConsole<'a> {
+    game: &'a mut dyn DocumentView,
+    console: &'a mut ConsoleLayer,
+}
+
+impl DocumentView for WithConsole<'_> {
+    fn document(&mut self, world: &mut World) -> Option<Document> {
+        let game = self.game.document(world);
+        let Some(console) = self.console.node(world) else {
+            return game;
+        };
+        let mut children = Vec::new();
+        if let Some(game) = game {
+            children.push(game.root);
+        }
+        children.push(console);
+        Some(Document::new(
+            Node::panel()
+                .with_style(Style::stack().with_size(Size::Fill, Size::Fill))
+                .with_children(children),
+        ))
+    }
+
+    fn handle(&mut self, world: &mut World, events: &Events) {
+        self.console.handle(world, events);
+        self.game.handle(world, events);
+    }
+}
 
 /// Vad spelet implementerar.
 pub trait DocumentView {
@@ -29,6 +70,8 @@ pub trait DocumentView {
 pub struct DocumentFocus {
     /// Pekaren är över gränssnittet – spelet ska ignorera musklick.
     pub pointer_over: bool,
+    /// Ett textfält har tangentbordsfokus: spelet ska inte tolka tangenter som rörelse.
+    pub keyboard_captured: bool,
 }
 
 /// Pekaren för den här framen ur `Input`, omräknad från pixlar till logiska punkter.
@@ -44,6 +87,63 @@ pub fn pointer_from_input(input: &Input, scale: f32) -> Pointer {
     }
 }
 
+/// Tar emot ett tangenttryck från fönstersystemet: tangentens namn (`KeyCode`:s Debug-namn),
+/// tryck/släpp, om det är en upprepning, och tecknen tangenten gav (layout- och shifttolkade).
+/// Styrtecken räknas inte som text. Upprepning ger nytt "just pressed", så att Backspace och
+/// pilar går att hålla nere i ett textfält.
+pub fn apply_key_event(
+    input: &mut Input,
+    name: &str,
+    pressed: bool,
+    repeat: bool,
+    text: Option<&str>,
+) {
+    if !pressed {
+        input.release(name);
+        return;
+    }
+    if repeat {
+        input.repeat(name);
+    } else {
+        input.press(name);
+    }
+    if let Some(text) = text {
+        let printable: String = text.chars().filter(|c| !c.is_control()).collect();
+        input.push_text(&printable);
+    }
+}
+
+/// Indata till gränssnittet för den här framen: pekaren plus skrivna tecken och
+/// redigeringstangenter ur `Input`.
+pub fn ui_input_from_core(input: &Input, scale: f32) -> ymer_ui::Input {
+    use ymer_ui::Key;
+    const KEYS: &[(&str, Key)] = &[
+        ("Backspace", Key::Backspace),
+        ("Delete", Key::Delete),
+        ("ArrowLeft", Key::Left),
+        ("ArrowRight", Key::Right),
+        ("ArrowUp", Key::Up),
+        ("ArrowDown", Key::Down),
+        ("Home", Key::Home),
+        ("End", Key::End),
+        ("Enter", Key::Enter),
+        ("NumpadEnter", Key::Enter),
+        ("Tab", Key::Tab),
+        ("Escape", Key::Escape),
+    ];
+    let mut keys: Vec<Key> = KEYS
+        .iter()
+        .filter(|(name, _)| input.just_pressed(name))
+        .map(|(_, key)| *key)
+        .collect();
+    keys.dedup();
+    ymer_ui::Input {
+        pointer: pointer_from_input(input, scale),
+        text: input.typed_text().to_string(),
+        keys,
+    }
+}
+
 /// En frame utan GPU: bygg, lägg ut, mata in pekaren, skicka händelserna till vyn, rita.
 /// Ger `None` när vyn inte visar något (och då är pekaren inte över gränssnittet).
 pub fn run_ui_frame(
@@ -54,20 +154,42 @@ pub fn run_ui_frame(
     pointer: Pointer,
     text: &dyn TextMeasure,
 ) -> Option<DrawList> {
+    run_ui_frame_with_input(
+        view,
+        state,
+        world,
+        viewport,
+        &ymer_ui::Input::from_pointer(pointer),
+        text,
+    )
+}
+
+/// Som [`run_ui_frame`] men med tecken och tangenter också (se [`ui_input_from_core`]).
+pub fn run_ui_frame_with_input(
+    view: &mut dyn DocumentView,
+    state: &mut State,
+    world: &mut World,
+    viewport: Rect,
+    input: &ymer_ui::Input,
+    text: &dyn TextMeasure,
+) -> Option<DrawList> {
     let Some(mut document) = view.document(world) else {
         *state = State::default();
-        set_focus(world, false);
+        set_focus(world, false, false);
         return None;
     };
     let laid_out = layout(&document, viewport, text);
-    let events = state.update(&mut document, &laid_out, pointer);
-    set_focus(world, events.pointer_over_ui);
+    let events = state.update_with(&mut document, &laid_out, input);
+    set_focus(world, events.pointer_over_ui, events.keyboard_captured);
     view.handle(world, &events);
     Some(draw_with(&document, &laid_out, state, text))
 }
 
-fn set_focus(world: &mut World, over: bool) {
-    world.insert_resource(DocumentFocus { pointer_over: over });
+fn set_focus(world: &mut World, over: bool, keyboard: bool) {
+    world.insert_resource(DocumentFocus {
+        pointer_over: over,
+        keyboard_captured: keyboard,
+    });
 }
 
 /// Hör ihop med `App`: typsnittet, vyn och GPU-delen som skapas när renderaren finns.
@@ -81,6 +203,7 @@ pub struct DocHost {
     state: State,
     backend: Option<UiBackend>,
     pending: Option<DrawList>,
+    console: Option<ConsoleLayer>,
 }
 
 impl DocHost {
@@ -91,7 +214,18 @@ impl DocHost {
             state: State::default(),
             backend: None,
             pending: None,
+            console: None,
         }
+    }
+
+    /// Lägger debugkonsolen som ett lager ovanpå vyn.
+    pub fn with_console(mut self, console: ConsoleLayer) -> Self {
+        self.console = Some(console);
+        self
+    }
+
+    pub fn console(&self) -> Option<&ConsoleLayer> {
+        self.console.as_ref()
     }
 
     /// Lägger [`DocumentFocus`] i världen från start, så spelsystem kan läsa den redan frame 1.
@@ -119,6 +253,7 @@ impl DocHost {
             let metrics: &dyn TextMeasure = backend.atlas();
             run_step(
                 self.view.as_mut(),
+                self.console.as_mut(),
                 &mut self.state,
                 world,
                 size,
@@ -139,6 +274,7 @@ impl DocHost {
     ) {
         self.pending = run_step(
             self.view.as_mut(),
+            self.console.as_mut(),
             &mut self.state,
             world,
             size,
@@ -167,6 +303,7 @@ impl DocHost {
 
 fn run_step(
     view: &mut dyn DocumentView,
+    console: Option<&mut ConsoleLayer>,
     state: &mut State,
     world: &mut World,
     size: (u32, u32),
@@ -175,6 +312,27 @@ fn run_step(
 ) -> Option<DrawList> {
     let s = if scale > 0.0 { scale } else { 1.0 };
     let viewport = Rect::new(0.0, 0.0, size.0 as f32 / s, size.1 as f32 / s);
-    let pointer = pointer_from_input(world.resource::<Input>(), s);
-    run_ui_frame(view, state, world, viewport, pointer, metrics)
+    let Some(console) = console else {
+        let input = ui_input_from_core(world.resource::<Input>(), s);
+        return run_ui_frame_with_input(view, state, world, viewport, &input, metrics);
+    };
+    console.begin_frame(&mut world.resource_mut::<Input>());
+    if console.is_open() {
+        // Fältet är konsolens enda skrivbara widget, så fokus hålls på det.
+        if state.focused.as_deref() != Some(crate::console::INPUT_ID) {
+            state.focused = Some(crate::console::INPUT_ID.to_string());
+            state.caret = console.input_len();
+        }
+        if console.take_input_replaced() {
+            state.caret = console.input_len();
+        }
+    } else if state.focused.as_deref() == Some(crate::console::INPUT_ID) {
+        state.focused = None;
+    }
+    let input = ui_input_from_core(world.resource::<Input>(), s);
+    let mut layered = WithConsole {
+        game: view,
+        console,
+    };
+    run_ui_frame_with_input(&mut layered, state, world, viewport, &input, metrics)
 }

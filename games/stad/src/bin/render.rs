@@ -11,7 +11,8 @@ use stad::{Kind, Stadskassa, Val};
 use ymer_core::{
     Camera, ConsoleLog, EntityName, GlobalTransform, Input, Screen, Time, Transform, Vec2, Vec3,
 };
-use ymer_render::{Assets, EguiOverlay, OFFSCREEN_FORMAT, Renderer};
+use ymer_render::{Assets, Renderer};
+use ymer_runtime::doc_host::DocHost;
 use ymer_runtime::prelude::*;
 use ymer_runtime::{ScriptHost, build_render_list};
 use ymer_scene::{Scene, TypeRegistry, register_builtin_types};
@@ -107,32 +108,21 @@ fn main() -> anyhow::Result<()> {
     schedule.add_systems(propagate_transforms);
     schedule.run(&mut world);
 
-    // egui utan winit: en råinput räcker för att köra en frame.
-    let ctx = egui::Context::default();
-    ctx.set_visuals(egui::Visuals::dark());
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            egui::vec2(WIDTH as f32, HEIGHT as f32),
-        )),
-        ..Default::default()
-    };
-
-    let mut overlay = EguiOverlay::new(renderer.device(), OFFSCREEN_FORMAT);
-    // Flera frames, inte en. Den första mäter panelerna och den andra
-    // lägger ut dem, och alla måste lämnas till overlayen – typsnitts-
-    // atlasen kommer i den första, och utan den ritas all text som
-    // ingenting. Fönster tonar dessutom in, så med bara två frames blir
-    // den markerade byggnadens panel halvgenomskinlig.
-    for _ in 0..8 {
-        let mut frame = input.clone();
-        frame.predicted_dt = 1.0 / 20.0;
-        let output = ctx.run_ui(frame, |ui| stad::ui::rita(ui, &mut world));
-        overlay.accept(&ctx, output, (WIDTH, HEIGHT));
+    // Samma gränssnittsväg som spelet: DocHost bygger, lägger ut och ritar dokumentet.
+    // Flera steg, inte ett: första framen mäter och rastrerar glyferna, och klick-/hovertillstånd
+    // sätter sig först efter en frame.
+    let font = include_bytes!("../../../../assets/fonts/DejaVuSans.ttf").to_vec();
+    let mut host = DocHost::new(font, Box::new(stad::ui::StadUi));
+    host.prepare_world(&mut world);
+    host.init(&mut renderer, &assets);
+    for _ in 0..3 {
+        host.update(&mut world, (WIDTH, HEIGHT), 1.0);
     }
 
-    let list = build_render_list(&mut world, renderer.aspect_ratio(), &assets);
-    renderer.render_with_overlay(&list, Some(&mut overlay))?;
+    let mut list = build_render_list(&mut world, renderer.aspect_ratio(), &assets);
+    list.ui_items
+        .extend(host.render(&mut renderer, &assets, 1.0));
+    renderer.render(&list)?;
 
     let pixels = renderer.capture_rgba()?;
     image::RgbaImage::from_raw(WIDTH, HEIGHT, pixels)

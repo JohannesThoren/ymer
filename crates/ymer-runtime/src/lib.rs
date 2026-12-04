@@ -18,7 +18,6 @@ use ymer_core::{
 };
 use ymer_render::{Assets, DrawItem, RenderList, Renderer};
 
-#[cfg(not(target_arch = "wasm32"))]
 pub mod console;
 /// Demoscen för exempel och tester. Inte en del av motorn – bakom en
 /// feature-flagga så att den inte följer med i bibliotek eller spel.
@@ -27,13 +26,9 @@ pub mod demo;
 pub mod doc_host;
 #[cfg(feature = "scripting")]
 pub mod scripts;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod ui;
 pub mod ui_backend;
 #[cfg(feature = "scripting")]
 pub use scripts::ScriptHost;
-#[cfg(not(target_arch = "wasm32"))]
-pub use ui::UiFocus;
 
 pub mod prelude {
     pub use crate::{App, AppConfig, Update, build_render_list};
@@ -65,6 +60,9 @@ impl Default for AppConfig {
     }
 }
 
+/// Typsnittet för gränssnitt som motorn själv ritar (debugkonsolen) när spelet inte gav något.
+const DEFAULT_FONT: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
+
 type SetupFn = Box<dyn FnOnce(&mut World, &mut Renderer, &mut Assets)>;
 
 /// Händelser som skickas till appen utifrån event-loopen.
@@ -87,21 +85,13 @@ pub struct App {
     assets: Assets,
     #[cfg(target_arch = "wasm32")]
     proxy: Option<EventLoopProxy<AppEvent>>,
-    #[cfg(not(target_arch = "wasm32"))]
-    console_enabled: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    console_scripting: Option<console::ConsoleScripting>,
-    #[cfg(not(target_arch = "wasm32"))]
-    console: Option<console::DebugConsole>,
+    /// Debugkonsolen; läggs som ett lager i `doc_host` när renderaren finns.
+    console: Option<console::ConsoleLayer>,
     #[cfg(feature = "scripting")]
     scripts: Option<scripts::ScriptHost>,
     #[cfg(feature = "scripting")]
     script_registry: Option<ymer_scene::TypeRegistry>,
     doc_host: Option<doc_host::DocHost>,
-    #[cfg(not(target_arch = "wasm32"))]
-    ui: Option<ui::UiFn>,
-    #[cfg(not(target_arch = "wasm32"))]
-    game_ui: Option<ui::GameUi>,
 }
 
 impl App {
@@ -137,21 +127,12 @@ impl App {
             assets: Assets::default(),
             #[cfg(target_arch = "wasm32")]
             proxy: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            console_enabled: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            console_scripting: None,
-            #[cfg(not(target_arch = "wasm32"))]
             console: None,
             #[cfg(feature = "scripting")]
             scripts: None,
             #[cfg(feature = "scripting")]
             script_registry: None,
             doc_host: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            ui: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            game_ui: None,
         }
     }
 
@@ -202,39 +183,25 @@ impl App {
         self
     }
 
-    /// Ritar spelets eget gränssnitt varje frame. Stängningen får en
-    /// `egui::Context` och hela `World`, så en HUD kan läsa resurser och
-    /// knappar kan ändra dem direkt.
-    ///
-    /// Medan UI:t är uppe sätts [`UiFocus`] i världen. Ett spel som tolkar
-    /// musklick ska läsa den först, annars går ett klick på en knapp
-    /// *också* vidare till spelvärlden.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn with_ui(mut self, ui: impl FnMut(&mut egui::Ui, &mut World) + 'static) -> Self {
-        self.ui = Some(Box::new(ui));
-        self
-    }
-
-    /// Aktiverar debug-konsolen: `` ` `` togglar en overlay som visar
-    /// `console.log` från skript. Utan `with_console_scripting` visar den
+    /// Aktiverar debug-konsolen: `` ` `` togglar en panel (ritad med `ymer-ui`, på native och
+    /// webben) som visar `console.log` från skript. Utan `with_console_scripting` visar den
     /// bara loggen – kommandoraden svarar med ett felmeddelande.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_debug_console(mut self) -> Self {
-        self.console_enabled = true;
+        self.console = Some(console::ConsoleLayer::new(None));
         self
     }
 
     /// Som `with_debug_console`, men kommandoraden kan också köra kod:
     /// varje rad blir en engångs-QuickJS-körning med samma `engine.*`-API
     /// som vanliga skript. `wasm` är innehållet i `script_host.wasm`.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_console_scripting(
         mut self,
         wasm: Vec<u8>,
         registry: ymer_scene::TypeRegistry,
     ) -> Self {
-        self.console_enabled = true;
-        self.console_scripting = Some(console::ConsoleScripting { wasm, registry });
+        self.console = Some(console::ConsoleLayer::new(Some(
+            console::ConsoleScripting { wasm, registry },
+        )));
         self
     }
 
@@ -268,31 +235,17 @@ impl App {
             setup(&mut self.world, &mut renderer, &mut self.assets);
         }
 
+        // Konsolen behöver ett gränssnittslager: finns ingen dokumentvy skapas en tom,
+        // med motorns inbyggda typsnitt.
+        if let Some(console) = self.console.take() {
+            let host = self.doc_host.take().unwrap_or_else(|| {
+                doc_host::DocHost::new(DEFAULT_FONT.to_vec(), Box::new(doc_host::NoView))
+            });
+            self.doc_host = Some(host.with_console(console));
+        }
         if let Some(host) = &mut self.doc_host {
             host.prepare_world(&mut self.world);
             host.init(&mut renderer, &self.assets);
-        }
-
-        // egui-winit stöder inte wasm32, så spel-UI och debugkonsol finns bara native.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if self.ui.is_some() {
-                self.world.insert_resource(ui::UiFocus::default());
-                self.game_ui = Some(ui::GameUi::new(
-                    renderer.device(),
-                    renderer.output_format(),
-                    &window,
-                ));
-            }
-
-            if self.console_enabled {
-                self.console = Some(console::DebugConsole::new(
-                    renderer.device(),
-                    renderer.output_format(),
-                    &window,
-                    self.console_scripting.take(),
-                ));
-            }
         }
 
         // Webben skapar renderaren asynkront, så ett Resized-event kan ha kommit
@@ -377,47 +330,6 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        // Konsolen ser eventet först. Öppen eller ej, den kan konsumera
-        // (backtick togglar alltid; när öppen tar den all input så att
-        // spelet inte rör sig medan man skriver ett kommando).
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if let Some(window) = self.window.clone()
-                && let Some(console) = &mut self.console
-                && console.handle_window_event(&window, &event)
-            {
-                window.request_redraw();
-                return;
-            }
-        }
-
-        // Spelets UI ser eventet efter konsolen men före spelvärlden. Tar
-        // egui hand om det – ett klick på en knapp, text i ett fält – ska
-        // spelet inte se samma händelse.
-        //
-        // Resize och stängning går alltid vidare: de är fönstrets, inte
-        // UI:ts, och egui rapporterar ändå att den "konsumerat" dem.
-        #[cfg(not(target_arch = "wasm32"))]
-        let ui_consumed = match (self.window.clone(), &mut self.game_ui) {
-            (Some(window), Some(game_ui)) => game_ui.handle_window_event(&window, &event),
-            _ => false,
-        };
-        #[cfg(target_arch = "wasm32")]
-        let ui_consumed = false;
-        if ui_consumed
-            && !matches!(
-                event,
-                WindowEvent::CloseRequested
-                    | WindowEvent::Resized(_)
-                    | WindowEvent::RedrawRequested
-            )
-        {
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
-            return;
-        }
-
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
 
@@ -426,10 +338,13 @@ impl ApplicationHandler<AppEvent> for App {
                     // KeyCode:s Debug-namn är samma som webbens KeyboardEvent.code.
                     let name = format!("{code:?}");
                     let mut input = self.world.resource_mut::<Input>();
-                    match event.state {
-                        ElementState::Pressed => input.press(name),
-                        ElementState::Released => input.release(name),
-                    }
+                    doc_host::apply_key_event(
+                        &mut input,
+                        &name,
+                        event.state == ElementState::Pressed,
+                        event.repeat,
+                        event.text.as_deref(),
+                    );
                 }
                 // Esc avslutar bara native: på webben stoppar exit() hela
                 // runnern och canvasen fryser tills sidan laddas om.
@@ -518,25 +433,7 @@ impl ApplicationHandler<AppEvent> for App {
                         list.ui_items.extend(items);
                     }
 
-                    // Konsolen och spelets UI ritas aldrig samtidigt:
-                    // konsolen tar all input när den är öppen, så att visa
-                    // en HUD under den vore missvisande.
-                    #[cfg(target_arch = "wasm32")]
                     let render_result = renderer.render(&list);
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let render_result = match (&mut self.console, &self.window) {
-                        (Some(console), Some(window)) if console.is_open() => {
-                            console.update(window, &mut self.world, renderer.size());
-                            renderer.render_with_overlay(&list, Some(console.overlay_mut()))
-                        }
-                        _ => match (&mut self.game_ui, &mut self.ui, &self.window) {
-                            (Some(game_ui), Some(ui), Some(window)) => {
-                                game_ui.update(window, &mut self.world, renderer.size(), ui);
-                                renderer.render_with_overlay(&list, Some(game_ui.overlay_mut()))
-                            }
-                            _ => renderer.render(&list),
-                        },
-                    };
 
                     if let Err(err) = render_result {
                         // Milstolpe 2 återskapar inte surfacen ännu.

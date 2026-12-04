@@ -1,18 +1,26 @@
-//! Debug-konsolen. Toggla med `` ` `` (backtick/grave). Tillgänglig i alla
-//! spel byggda på `App`, inte bara i editorn – `games/sandbox` får den
-//! gratis så fort ett projekt aktiverar den med `App::with_debug_console`.
+//! Debug-konsolen. Toggla med `` ` `` (backtick/grave; samma fysiska tangent som § på svensk
+//! layout). Byggd på `ymer-ui` och ett lager i [`crate::doc_host::DocHost`], så den fungerar
+//! likadant på native och webben och ritas ovanpå spelets eget gränssnitt.
 //!
-//! Två saker hålls medvetet isär: `ConsoleLog` (i `ymer-core`) är bara
-//! en delad buffert som `console.log` i skript skriver till – den finns
-//! oavsett om någon UI visar den. Den här modulen är UI:t plus
-//! kommandoexekveringen ovanpå.
+//! Två saker hålls medvetet isär: `ConsoleLog` (i `ymer-core`) är bara en delad buffert som
+//! `console.log` i skript skriver till – den finns oavsett om någon UI visar den. Den här
+//! modulen är UI:t plus kommandoexekveringen ovanpå.
 
 use bevy_ecs::prelude::*;
-use winit::event::{ElementState, WindowEvent};
-use winit::keyboard::Key;
-use ymer_core::{ConsoleLog, LogLevel};
-use ymer_render::EguiOverlay;
+use ymer_core::{ConsoleLog, Input, LogLevel};
 use ymer_scene::TypeRegistry;
+use ymer_ui::prelude::*;
+
+/// Id:t på konsolens inmatningsfält.
+pub const INPUT_ID: &str = "console.input";
+/// Så många loggrader visas.
+const VISIBLE_LINES: usize = 14;
+const BACK: Color = Color {
+    r: 0.07,
+    g: 0.08,
+    b: 0.11,
+    a: 0.94,
+};
 
 /// Vad konsolen behöver för att kunna köra kommandon. Utan den här visas
 /// loggen ändå, men indata i inputfältet ger bara ett felmeddelande –
@@ -23,45 +31,25 @@ pub struct ConsoleScripting {
     pub registry: TypeRegistry,
 }
 
-pub struct DebugConsole {
+pub struct ConsoleLayer {
     open: bool,
     input: String,
     history: Vec<String>,
     history_cursor: Option<usize>,
     scripting: Option<ConsoleScripting>,
-    overlay: EguiOverlay,
-    ctx: egui::Context,
-    egui_winit: egui_winit::State,
-    pixels_per_point: f32,
+    /// Texten i fältet byttes av koden (historik): markören ska flyttas till slutet.
+    input_replaced: bool,
 }
 
-impl DebugConsole {
-    pub fn new(
-        device: &ymer_render::wgpu::Device,
-        output_format: ymer_render::wgpu::TextureFormat,
-        window: &winit::window::Window,
-        scripting: Option<ConsoleScripting>,
-    ) -> Self {
-        let ctx = egui::Context::default();
-        ctx.set_visuals(egui::Visuals::dark());
-
+impl ConsoleLayer {
+    pub fn new(scripting: Option<ConsoleScripting>) -> Self {
         Self {
             open: false,
             input: String::new(),
             history: Vec::new(),
             history_cursor: None,
             scripting,
-            overlay: EguiOverlay::new(device, output_format),
-            egui_winit: egui_winit::State::new(
-                ctx.clone(),
-                egui::ViewportId::ROOT,
-                window,
-                None,
-                None,
-                None,
-            ),
-            ctx,
-            pixels_per_point: 1.0,
+            input_replaced: false,
         }
     }
 
@@ -69,147 +57,104 @@ impl DebugConsole {
         self.open
     }
 
-    /// Konsolen får se eventet före spelet. Returnerar `true` om den tog
-    /// hand om det – spelet ska då inte reagera på samma tangenttryck
-    /// (annars flyttar sig spelaren medan man skriver ett kommando).
-    pub fn handle_window_event(
-        &mut self,
-        window: &winit::window::Window,
-        event: &WindowEvent,
-    ) -> bool {
-        // Backtick öppnar/stänger alltid, även om egui inte har fokus än.
-        if let WindowEvent::KeyboardInput {
-            event: key_event, ..
-        } = event
-            && key_event.state == ElementState::Pressed
-            && !key_event.repeat
-            && matches!(&key_event.logical_key, Key::Character(c) if c == "`" || c == "§")
-        {
-            self.open = !self.open;
-            return true;
-        }
-
-        if !self.open {
-            return false;
-        }
-
-        let response = self.egui_winit.on_window_event(window, event);
-        response.consumed
+    pub fn set_open(&mut self, open: bool) {
+        self.open = open;
     }
 
-    /// Bygger UI:t för framen. `dt` behövs inte av konsolen själv men
-    /// hela `World` gör – kommandon kan behöva den.
-    pub fn update(&mut self, window: &winit::window::Window, world: &mut World, size: (u32, u32)) {
+    /// Antal tecken i fältet.
+    pub fn input_len(&self) -> usize {
+        self.input.chars().count()
+    }
+
+    /// Sant en gång efter att koden bytt fältets text (så att markören kan flyttas).
+    pub fn take_input_replaced(&mut self) -> bool {
+        std::mem::take(&mut self.input_replaced)
+    }
+
+    /// Första steget varje frame: backtick öppnar/stänger, och medan den är öppen
+    /// bläddrar ↑/↓ i historiken. Backtick och § skrivs aldrig in i fältet.
+    pub fn begin_frame(&mut self, input: &mut Input) {
+        let toggled = input.just_pressed("Backquote");
+        if toggled {
+            self.open = !self.open;
+        }
+        if toggled || self.open {
+            input.strip_typed(&['`', '§']);
+        }
         if !self.open {
             return;
         }
-
-        let raw_input = self.egui_winit.take_egui_input(window);
-
-        let mut submit: Option<String> = None;
-        let mut history_delta = 0i32;
-
-        let entries: Vec<(LogLevel, String, String)> = world
-            .get_resource::<ConsoleLog>()
-            .map(|log| {
-                log.entries()
-                    .map(|e| (e.level, e.message.clone(), e.source.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let has_scripting = self.scripting.is_some();
-        let input_field_id = egui::Id::new("debug_console_input");
-
-        let mut output = self.ctx.run_ui(raw_input, |ui| {
-            egui::Panel::top("debug_console")
-                .default_size(320.0)
-                .resizable(true)
-                .show(ui, |ui| {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Debug-konsol").strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(if has_scripting {
-                                    "kommandon aktiverade"
-                                } else {
-                                    "bara loggvisning – ingen scripting konfigurerad"
-                                })
-                                .weak()
-                                .small(),
-                            );
-                        });
-                    });
-                    ui.separator();
-
-                    egui::ScrollArea::vertical()
-                        .max_height(220.0)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            for (level, message, source) in &entries {
-                                let color = match level {
-                                    LogLevel::Error => egui::Color32::from_rgb(240, 90, 90),
-                                    LogLevel::Warn => egui::Color32::from_rgb(230, 190, 80),
-                                    LogLevel::Info => egui::Color32::from_rgb(120, 180, 240),
-                                    LogLevel::Log => ui.visuals().text_color(),
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(format!("[{source}]"))
-                                            .monospace()
-                                            .weak()
-                                            .small(),
-                                    );
-                                    ui.label(egui::RichText::new(message).monospace().color(color));
-                                });
-                            }
-                        });
-
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(">");
-                        let field = ui.add(
-                            egui::TextEdit::singleline(&mut self.input)
-                                .id(input_field_id)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("engine.find(\"Player\") ... – Enter kör, ↑/↓ bläddrar historik"),
-                        );
-
-                        // Enter skickar oavsett fokusstatus: fältet är den enda
-                        // interaktiva widgeten i konsolen, så "vilken widget har
-                        // fokus" är aldrig tvetydigt. lost_focus()-idiomet som
-                        // egui själv rekommenderar visade sig opålitligt i denna
-                        // testmiljö (syntetict tangentbord via XTest) – troligen
-                        // en kapplöpning mellan intern fokusövergång och
-                        // XTest-eventens leverans, snarare än ett fel i widgeten.
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            submit = Some(self.input.clone());
-                        }
-                        if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-                            history_delta = -1;
-                        }
-                        if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-                            history_delta = 1;
-                        }
-                        // Pinnad varje frame: det finns inget annat att
-                        // fokusera i konsolen, så tvetydigheten är noll.
-                        field.request_focus();
-                    });
-                });
-        });
-
-        self.pixels_per_point = self.ctx.pixels_per_point();
-        self.egui_winit
-            .handle_platform_output(window, std::mem::take(&mut output.platform_output));
-        self.overlay.accept(&self.ctx, output, size);
-
-        if history_delta != 0 {
-            self.navigate_history(history_delta);
+        if input.just_pressed("ArrowUp") {
+            self.navigate_history(-1);
         }
+        if input.just_pressed("ArrowDown") {
+            self.navigate_history(1);
+        }
+    }
 
-        if let Some(command) = submit {
-            self.input.clear();
+    /// Konsolens ritbara del, eller `None` när den är stängd.
+    pub fn node(&self, world: &World) -> Option<Node> {
+        if !self.open {
+            return None;
+        }
+        let entries: Vec<_> = world
+            .get_resource::<ConsoleLog>()
+            .map(|log| log.entries().cloned().collect())
+            .unwrap_or_default();
+        let skip = entries.len().saturating_sub(VISIBLE_LINES);
+        let lines = entries.iter().skip(skip).map(|e| {
+            let color = match e.level {
+                LogLevel::Error => Color::rgb(0.94, 0.35, 0.35),
+                LogLevel::Warn => Color::rgb(0.9, 0.75, 0.3),
+                LogLevel::Info => Color::rgb(0.47, 0.7, 0.94),
+                LogLevel::Log => Color::rgb(0.88, 0.89, 0.92),
+            };
+            Node::label(format!("[{}] {}", e.source, e.message))
+                .with_style(Style::default().with_color(color).with_font_size(14.0))
+        });
+        let status = if self.scripting.is_some() {
+            "kommandon aktiverade"
+        } else {
+            "bara loggvisning – ingen scripting konfigurerad"
+        };
+        let panel = Node::panel()
+            .with_style(
+                Style::column()
+                    .with_gap(4.0)
+                    .with_padding(Edges::all(8.0))
+                    .with_background(BACK)
+                    .with_size(Size::Fill, Size::Auto)
+                    .with_anchor(Anchor::TopCenter),
+            )
+            .with_child(
+                Node::label(format!("Debug-konsol  ({status})")).with_style(
+                    Style::default()
+                        .with_color(Color::rgb(0.6, 0.62, 0.7))
+                        .with_font_size(13.0),
+                ),
+            )
+            .with_children(lines)
+            .with_child(
+                Node::text_input(INPUT_ID, self.input.clone())
+                    .with_placeholder("engine.find(\"Player\") … Enter kör, ↑/↓ bläddrar historik")
+                    .with_style(Style::default().with_size(Size::Fill, Size::Fixed(26.0))),
+            );
+        Some(panel)
+    }
+
+    /// Händelser från framens dokument: ny text i fältet, Enter kör kommandot.
+    pub fn handle(&mut self, world: &mut World, events: &Events) {
+        if !self.open {
+            return;
+        }
+        for (id, text) in &events.texts {
+            if id == INPUT_ID {
+                self.input = text.chars().filter(|c| *c != '`' && *c != '§').collect();
+            }
+        }
+        if events.was_submitted(INPUT_ID) {
+            let command = std::mem::take(&mut self.input);
+            self.input_replaced = true;
             if !command.trim().is_empty() {
                 self.run_command(world, &command);
                 self.history.push(command);
@@ -231,6 +176,7 @@ impl DebugConsole {
         };
         self.history_cursor = Some(next);
         self.input = self.history[next].clone();
+        self.input_replaced = true;
     }
 
     fn run_command(&mut self, world: &mut World, command: &str) {
@@ -275,11 +221,5 @@ impl DebugConsole {
                 );
             }
         }
-    }
-
-    /// Bara det renderaren behöver – anropas alltid, oavsett om konsolen
-    /// är öppen, så att overlayen kan rensa sin egen textur-delta-kö.
-    pub fn overlay_mut(&mut self) -> &mut EguiOverlay {
-        &mut self.overlay
     }
 }

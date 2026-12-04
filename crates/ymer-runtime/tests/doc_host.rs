@@ -150,3 +150,97 @@ fn host_update_sees_click_edges_and_end_frame_comes_after() {
     assert_eq!(*clicks.borrow(), 1);
     assert!(w.resource::<DocumentFocus>().pointer_over);
 }
+
+/// Ett textfält: tecken och redigeringstangenter ur `Input` når fältet, vyn får den nya texten,
+/// och spelet får veta att tangentbordet är taget.
+struct Namer {
+    text: String,
+    seen: Rc<RefCell<String>>,
+    submitted: Rc<RefCell<u32>>,
+}
+
+impl DocumentView for Namer {
+    fn document(&mut self, _: &mut World) -> Option<Document> {
+        Some(Document::new(
+            Node::panel().with_style(Style::stack()).with_child(
+                Node::text_input("namn", self.text.clone())
+                    .with_style(Style::default().with_size(Size::Fixed(200.0), Size::Fixed(30.0))),
+            ),
+        ))
+    }
+    fn handle(&mut self, _: &mut World, events: &Events) {
+        for (id, text) in &events.texts {
+            if id == "namn" {
+                self.text = text.clone();
+                *self.seen.borrow_mut() = text.clone();
+            }
+        }
+        if events.was_submitted("namn") {
+            *self.submitted.borrow_mut() += 1;
+        }
+    }
+}
+
+#[test]
+fn typed_text_and_edit_keys_reach_a_text_field_and_capture_the_keyboard() {
+    let seen = Rc::new(RefCell::new(String::new()));
+    let submitted = Rc::new(RefCell::new(0));
+    let mut host = DocHost::new(
+        vec![],
+        Box::new(Namer {
+            text: String::new(),
+            seen: seen.clone(),
+            submitted: submitted.clone(),
+        }),
+    );
+    let mut w = World::new();
+    w.insert_resource(Input::default());
+    host.prepare_world(&mut w);
+    let m = MonospaceMetrics::default();
+    let step = |host: &mut DocHost, w: &mut World| {
+        host.update_with(w, (800, 600), 1.0, &m);
+        w.resource_mut::<Input>().end_frame();
+    };
+
+    // Klicka i fältet för att ge det fokus.
+    click(&mut w.resource_mut::<Input>(), 20.0, 15.0);
+    w.resource_mut::<Input>().release_mouse("Left");
+    step(&mut host, &mut w);
+    assert!(w.resource::<DocumentFocus>().keyboard_captured);
+
+    w.resource_mut::<Input>().push_text("Åke");
+    step(&mut host, &mut w);
+    assert_eq!(*seen.borrow(), "Åke");
+
+    w.resource_mut::<Input>().press("Backspace");
+    step(&mut host, &mut w);
+    assert_eq!(*seen.borrow(), "Åk");
+
+    w.resource_mut::<Input>().press("Enter");
+    step(&mut host, &mut w);
+    assert_eq!(*submitted.borrow(), 1);
+}
+
+#[test]
+fn key_events_feed_input_with_text_and_repeat() {
+    let mut input = Input::default();
+    apply_key_event(&mut input, "KeyA", true, false, Some("a"));
+    assert!(input.just_pressed("KeyA"));
+    assert_eq!(input.typed_text(), "a");
+    input.end_frame();
+
+    // Upprepning ger nytt tryck (för Backspace/pilar) och ny text.
+    apply_key_event(&mut input, "KeyA", true, true, Some("a"));
+    assert!(input.just_pressed("KeyA"));
+    assert_eq!(input.typed_text(), "a");
+    input.end_frame();
+
+    // Styrtecken (Enter, Backspace, Escape) är inte text.
+    apply_key_event(&mut input, "Enter", true, false, Some("\r"));
+    apply_key_event(&mut input, "Backspace", true, false, Some("\u{8}"));
+    assert_eq!(input.typed_text(), "");
+    // Släpp skriver ingenting.
+    apply_key_event(&mut input, "KeyA", false, false, Some("a"));
+    assert_eq!(input.typed_text(), "");
+    assert!(input.just_released("KeyA"));
+}

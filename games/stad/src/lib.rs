@@ -8,7 +8,7 @@
 //!   bemanning, inkomst. Att ändra vad en butik drar in är en filändring,
 //!   inte en omkompilering – och hot reload gäller.
 //! * **Rust** gör det skript inte når: plocket från mus till ruta, som
-//!   behöver kameramatrisen, och gränssnittet, som är egui.
+//!   behöver kameramatrisen, och gränssnittet, som är `ymer-ui`.
 //!
 //! `Byggnad` och `Stadskassa` är riktiga komponenter i typregistret. Det
 //! är det som gör resten möjligt: de serialiseras till scenfilen, syns i

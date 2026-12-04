@@ -7,16 +7,19 @@
 //!
 //! Kartan kommer ur `scenes/main.ron` och reglerna ur `scripts/ekonomi.ts`.
 //! Rust gör bara det skript inte når: plocket, som behöver kameramatrisen,
-//! och gränssnittet, som är egui.
+//! och gränssnittet, som är `ymer-ui`.
 
 use bevy_ecs::prelude::*;
 use stad::Val;
 use stad::ui::UiKommando;
 use ymer_core::{Camera, EntityName, GlobalTransform, Input, Transform, Vec3};
+use ymer_runtime::doc_host::DocumentFocus;
 use ymer_runtime::prelude::*;
-use ymer_runtime::{ScriptHost, UiFocus, init_logging};
+use ymer_runtime::{ScriptHost, init_logging};
 use ymer_scene::{Scene, TypeRegistry, register_builtin_types};
 
+/// Gränssnittets typsnitt, inbakat så att det följer med binären.
+const FONT: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
 const PROJECT: &str = "projects/stad";
 
 fn main() -> anyhow::Result<()> {
@@ -76,7 +79,7 @@ fn main() -> anyhow::Result<()> {
         registry.clone(),
     )
     .with_console_scripting(wasm, registry)
-    .with_ui(stad::ui::rita)
+    .with_document(FONT.to_vec(), stad::ui::StadUi)
     .add_systems(musklick)
     .run()
 }
@@ -103,8 +106,8 @@ fn musklick(world: &mut World) {
     // UI:t äger pekaren när den är över en panel. Utan den här kollen
     // bygger ett klick på "Hus"-knappen också ett hus på marken bakom.
     if world
-        .get_resource::<UiFocus>()
-        .is_some_and(|focus| focus.pointer)
+        .get_resource::<DocumentFocus>()
+        .is_some_and(|focus| focus.pointer_over)
     {
         return;
     }

@@ -9,7 +9,6 @@ authors = ["Johannes <johannes@lgjt.xyz>"]
 license-file = "LICENSE"
 
 # Alla versioner pinnas här så att crates aldrig glider isär.
-# wgpu 30 + winit 0.30.13 är exakt vad egui 0.36 kräver (editorn i milstolpe 3).
 [workspace.dependencies]
 ymer-core = { path = "crates/ymer-core" }
 ymer-render = { path = "crates/ymer-render" }
@@ -26,11 +25,6 @@ ymer-pak = { path = "crates/ymer-pak" }
 wgpu = "30.0"
 winit = "0.30.13"
 bevy_ecs = "0.19"
-egui = "0.36"
-egui-wgpu = "0.36"
-# Standardfeatures drar in arboard/smithay (urklipp, wayland, x11) som inte bygger
-# för wasm32. Native-features läggs på per target i ymer-runtime.
-egui-winit = { version = "0.36", default-features = false }
 glam = { version = "0.33", features = ["bytemuck", "serde"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
