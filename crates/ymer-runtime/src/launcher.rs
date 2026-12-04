@@ -191,6 +191,7 @@ fn dropdown(id: &str, options: Vec<String>, selected: usize) -> Node {
     Node::dropdown(id, options, Some(selected)).with_style(
         Style::default()
             .with_size(Size::Fill, Size::Fixed(32.0))
+            .with_padding(Edges::symmetric(8.0, 0.0))
             .with_background(BUTTON)
             .with_radius(4.0),
     )

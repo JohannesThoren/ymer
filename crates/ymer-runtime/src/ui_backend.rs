@@ -214,8 +214,9 @@ impl UiBackend {
         };
 
         let centered = align == ymer_ui::TextAlign::Center;
+        let middle = centered || align == ymer_ui::TextAlign::Middle;
         let mut pen_y = rect.y + ascent;
-        if centered {
+        if middle {
             let lines = text.split('\n').count() as f32;
             pen_y += ((rect.height - line_height * lines) / 2.0).max(0.0);
         }

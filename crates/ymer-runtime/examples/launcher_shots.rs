@@ -81,8 +81,9 @@ impl Canvas {
         let ascent = atlas.ascent(size);
         let line_height = atlas.measure("M", size).y;
         let centered = align == TextAlign::Center;
+        let middle = centered || align == TextAlign::Middle;
         let mut pen_y = rect.y + ascent;
-        if centered {
+        if middle {
             let lines = text.split('\n').count() as f32;
             pen_y += ((rect.height - line_height * lines) / 2.0).max(0.0);
         }

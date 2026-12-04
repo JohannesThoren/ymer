@@ -104,6 +104,8 @@ pub enum TextAlign {
     Start,
     /// Mitt i rektangeln, både i sidled och höjdled – knappar och rubriker.
     Center,
+    /// Till vänster men mitt i höjdled – fält och listrader.
+    Middle,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

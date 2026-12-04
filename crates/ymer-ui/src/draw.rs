@@ -28,7 +28,8 @@ pub enum Command {
         text: String,
         size: f32,
         color: Color,
-        /// `Center` = mitt i `rect`; den som ritar mäter texten.
+        /// `Center` = mitt i `rect`, `Middle` = till vänster och mitt i höjdled; den som ritar
+        /// mäter texten.
         align: TextAlign,
     },
     /// Namngiven textur, uppslagen av den som ritar.
@@ -116,7 +117,9 @@ pub fn draw_with(
     // ordning utan att hamna under nästa syskon.
     if let Some(open) = state.open.as_ref()
         && let (Some(node), Some(rect)) = (document.find(open), laid_out.rect(open))
-        && let Kind::Dropdown { options, .. } = &node.kind
+        && let Kind::Dropdown {
+            options, selected, ..
+        } = &node.kind
     {
         // Listan flyter ovanpå allt och klipps inte av sin förälder – en
         // dropdown i en rullbar panel ska kunna fällas ut fritt.
@@ -126,25 +129,49 @@ pub fn draw_with(
             .style
             .background
             .unwrap_or(Color::rgb(0.18, 0.20, 0.25));
+        // Listan är mörkare än fältet och har en ram, annars flyter den ihop med det som ligger
+        // bakom och med fältet den hör till.
+        let base = shade(panel, 0.72);
+        let frame = Rect::new(
+            rect.x - 1.0,
+            rect.bottom() - 1.0,
+            rect.width + 2.0,
+            row * options.len() as f32 + 2.0,
+        );
+        list.push(
+            clip,
+            Command::Rect {
+                rect: frame,
+                color: shade(panel, 1.7),
+                radius: 4.0,
+            },
+        );
         for (i, option) in options.iter().enumerate() {
             let slot = Rect::new(rect.x, rect.bottom() + row * i as f32, rect.width, row);
             let hovered = slot.contains(state.pointer_position());
+            let color = if hovered {
+                shade(panel, 1.35)
+            } else if *selected == Some(i) {
+                shade(panel, 1.05)
+            } else {
+                base
+            };
             list.push(
                 clip,
                 Command::Rect {
                     rect: slot,
-                    color: if hovered { shade(panel, 1.3) } else { panel },
+                    color,
                     radius: 0.0,
                 },
             );
             list.push(
                 clip,
                 Command::Text {
-                    rect: slot.shrink(crate::geom::Edges::symmetric(6.0, 0.0)),
+                    rect: slot.shrink(crate::geom::Edges::symmetric(8.0, 0.0)),
                     text: option.clone(),
                     size: node.style.font_size,
                     color: node.style.color,
-                    align: node.style.text_align,
+                    align: TextAlign::Middle,
                 },
             );
         }
@@ -452,25 +479,32 @@ fn emit(
                     } else {
                         node.style.color.with_alpha(0.45)
                     },
-                    align: TextAlign::Start,
+                    align: TextAlign::Middle,
                 },
             );
-            // Pilen: en liten platta i högerkanten. Att rita en triangel
-            // hade krävt ett nytt ritkommando, och listan ska vara smal.
-            let size = metrics::ARROW * 0.5;
-            list.push(
-                clip,
-                Command::Rect {
-                    rect: Rect::new(
-                        inner.right() - metrics::ARROW,
-                        inner.y + (inner.height - size) * 0.5,
-                        size,
-                        size,
-                    ),
-                    color: node.style.color.with_alpha(0.7),
-                    radius: 1.0,
-                },
-            );
+            // Pilen: en nedåtriktad triangel av staplade, allt smalare remsor. Ett nytt
+            // ritkommando för trianglar vore mer än den här listan behöver.
+            let top_width = metrics::ARROW * 0.7;
+            let strips = 4;
+            let strip_height = 1.5;
+            let first_y = inner.y + (inner.height - strip_height * strips as f32) * 0.5;
+            let center_x = inner.right() - metrics::ARROW * 0.6;
+            for i in 0..strips {
+                let width = top_width * (1.0 - i as f32 / strips as f32);
+                list.push(
+                    clip,
+                    Command::Rect {
+                        rect: Rect::new(
+                            center_x - width * 0.5,
+                            first_y + strip_height * i as f32,
+                            width,
+                            strip_height,
+                        ),
+                        color: node.style.color.with_alpha(0.75),
+                        radius: 0.0,
+                    },
+                );
+            }
         }
 
         Kind::Scroll { offset } => {
