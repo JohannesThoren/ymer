@@ -9,8 +9,14 @@ license-file.workspace = true
 # Medvetet utan spelkunskap; meddelanden är råa bytes.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tungstenite = "0.30"
+ureq = { version = "2", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["WebSocket", "MessageEvent", "CloseEvent", "ErrorEvent", "BinaryType"] }
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["WebSocket", "MessageEvent", "CloseEvent", "ErrorEvent", "BinaryType", "Headers", "Request", "RequestInit", "Response", "Window"] }
 js-sys = "0.3"
+
+[features]
+# https för HTTP-klienten på native (på webben sköter webbläsaren det).
+tls = ["ureq/tls"]
