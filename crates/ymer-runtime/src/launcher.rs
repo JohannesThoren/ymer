@@ -336,6 +336,9 @@ fn settings_screen(state: &LauncherState) -> Document {
     )
 }
 
+/// Mods-listans höjd; fler mods än så rullar.
+const MODS_LIST_HEIGHT: f32 = 260.0;
+
 fn mods_screen(state: &LauncherState) -> Document {
     let entries = state
         .config
@@ -343,27 +346,39 @@ fn mods_screen(state: &LauncherState) -> Document {
         .as_ref()
         .map(|m| m.entries.as_slice())
         .unwrap_or_default();
-    let mut body: Vec<Node> = Vec::new();
+    let mut rows: Vec<Node> = Vec::new();
     if entries.is_empty() {
-        body.push(text("Inga mods hittades.", 15.0, MUTED).with_id("mods.empty"));
+        rows.push(text("Inga mods hittades.", 15.0, MUTED).with_id("mods.empty"));
     }
     for entry in entries {
         if let Some(error) = &entry.error {
-            body.push(text(
+            rows.push(text(
                 format!("{} – kan inte läsas: {error}", entry.name),
                 13.0,
                 Color::rgb(0.85, 0.45, 0.42),
             ));
             continue;
         }
-        body.push(Node::checkbox(
+        rows.push(Node::checkbox(
             format!("mod:{}", entry.id),
             entry.name.clone(),
             entry.enabled,
         ));
     }
-    body.push(text("Ändringar gäller när du trycker Spela.", 12.0, MUTED));
-    body.push(button("launcher.back", "Tillbaka", BUTTON));
+    // Listan rullar i en egen yta med fast höjd, så att "Tillbaka" alltid syns.
+    let list = Node::scroll("mods.list")
+        .with_style(
+            Style::column()
+                .with_gap(10.0)
+                .with_clip(true)
+                .with_size(Size::Fill, Size::Fixed(MODS_LIST_HEIGHT)),
+        )
+        .with_children(rows);
+    let body = vec![
+        list,
+        text("Ändringar gäller när du trycker Spela.", 12.0, MUTED),
+        button("launcher.back", "Tillbaka", BUTTON),
+    ];
     screen("Mods", None, body)
 }
 

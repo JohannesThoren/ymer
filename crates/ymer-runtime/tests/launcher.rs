@@ -190,3 +190,20 @@ fn play_hands_the_screen_to_the_game_and_asks_to_save() {
     assert!(doc(&mut view, &mut world).find("game.marker").is_some());
     assert!(doc(&mut view, &mut world).find("launcher.play").is_none());
 }
+
+#[test]
+fn a_long_mods_list_is_scrollable() {
+    let ids: Vec<String> = (0..30).map(|i| format!("mod{i:02}.pak")).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (mut world, mut view) = setup(mods(&refs));
+    world.resource_mut::<LauncherState>().screen = Screen::Mods;
+    let document = doc(&mut view, &mut world);
+    let list = document.find("mods.list").expect("rullbar lista");
+    assert!(matches!(list.kind, Kind::Scroll { .. }));
+    assert!(list.find("mod:mod29.pak").is_some(), "alla mods ligger i listan");
+    assert!(list.find("launcher.back").is_none(), "Tillbaka ligger utanför listan");
+    let rect = layout(&document, VIEWPORT, &MonospaceMetrics::default())
+        .rect("launcher.back")
+        .unwrap();
+    assert!(rect.bottom() <= VIEWPORT.height, "Tillbaka syns i fönstret");
+}

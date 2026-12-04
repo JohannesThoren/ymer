@@ -589,3 +589,43 @@ fn events_carry_the_new_value_of_changed_widgets() {
     );
     assert_eq!(events.value("upplosning"), Some(&NodeValue::Index(Some(1))));
 }
+
+// ------------------------------------------------- synlig kryssruta
+
+fn luminance(c: Color) -> f32 {
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+#[test]
+fn unchecked_checkbox_box_contrasts_with_the_panel_behind_it() {
+    // En mörk ruta på en mörk panel var nästan osynlig: rutans ram måste synas mot panelen.
+    let panel = Color::rgb(0.105, 0.118, 0.155);
+    let document = Document::new(
+        Node::panel()
+            .with_style(
+                Style::column()
+                    .with_size(Size::Fixed(300.0), Size::Fill)
+                    .with_background(panel),
+            )
+            .with_child(Node::checkbox("ljud", "Ljud", false)),
+    );
+    let laid_out = layout(&document, viewport(), &metrics());
+    let boxed = laid_out.rect("ljud").unwrap();
+    let list = ymer_ui::draw(&document, &laid_out, &State::default());
+    let brightest = list
+        .commands
+        .iter()
+        .filter_map(|c| match &c.command {
+            Command::Rect { rect, color, .. }
+                if rect.x >= boxed.x && rect.right() <= boxed.x + boxed.height + 2.0 =>
+            {
+                Some(luminance(*color))
+            }
+            _ => None,
+        })
+        .fold(0.0_f32, f32::max);
+    assert!(
+        brightest - luminance(panel) >= 0.12,
+        "rutans ram har för lite kontrast: {brightest}"
+    );
+}

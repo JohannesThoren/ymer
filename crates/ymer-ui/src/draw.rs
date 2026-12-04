@@ -292,14 +292,24 @@ fn emit(
                 box_size,
                 box_size,
             );
+            let corner = if radio { box_size * 0.5 } else { 3.0 };
+            // Ram: en ljus kontur så att rutan syns mot en mörk panel.
             list.push(
                 clip,
                 Command::Rect {
                     rect: square,
-                    color: Color::rgb(0.12, 0.13, 0.17),
+                    color: Color::rgb(0.42, 0.45, 0.55),
                     // Radioknappen är rund, kryssrutan kantig. Rundningen är
                     // ritarens ansvar; mjukvaruexemplet struntar i den.
-                    radius: if radio { box_size * 0.5 } else { 3.0 },
+                    radius: corner,
+                },
+            );
+            list.push(
+                clip,
+                Command::Rect {
+                    rect: Rect::new(square.x + 1.5, square.y + 1.5, box_size - 3.0, box_size - 3.0),
+                    color: Color::rgb(0.12, 0.13, 0.17),
+                    radius: (corner - 1.5).max(0.0),
                 },
             );
             if *checked {
