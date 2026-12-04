@@ -36,6 +36,27 @@ fn pak_file_roundtrip() {
 }
 
 #[test]
+fn to_pak_file_creates_missing_parent_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dist/nested/demo.pak");
+    let pack = ModPack::from_files(files()).unwrap();
+    pack.to_pak_file(&path).unwrap();
+    assert_eq!(ModPack::from_pak_file(&path).unwrap().hash(), pack.hash());
+}
+
+#[test]
+fn a_write_failure_is_not_reported_as_a_read_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    // Föräldern är en fil, så mappen går inte att skapa.
+    let blocker = dir.path().join("fil");
+    std::fs::write(&blocker, b"x").unwrap();
+    let pack = ModPack::from_files(files()).unwrap();
+    let err = pack.to_pak_file(&blocker.join("demo.pak")).unwrap_err();
+    assert!(err.to_string().contains("skriva"), "{err}");
+    assert!(!err.to_string().contains("läsa"), "{err}");
+}
+
+#[test]
 fn the_same_content_always_gives_the_same_pak_bytes() {
     let a = ModPack::from_files(files())
         .unwrap()

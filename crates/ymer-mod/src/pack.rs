@@ -24,6 +24,8 @@ pub enum ModError {
     DuplicatePath(String),
     Symlink(String),
     Io(String),
+    /// Kunde inte skriva paketet till disk.
+    Write(String),
     /// Trasigt eller ogiltigt .pak-arkiv.
     Pak(String),
 }
@@ -37,6 +39,7 @@ impl fmt::Display for ModError {
             ModError::DuplicatePath(p) => write!(f, "sökvägen finns två gånger: {p:?}"),
             ModError::Symlink(p) => write!(f, "symboliska länkar tillåts inte: {p:?}"),
             ModError::Io(m) => write!(f, "kunde inte läsa paketet: {m}"),
+            ModError::Write(m) => write!(f, "kunde inte skriva paketet: {m}"),
             ModError::Pak(m) => write!(f, "ogiltigt .pak-arkiv: {m}"),
         }
     }
@@ -139,7 +142,12 @@ impl ModPack {
 
     #[cfg(all(feature = "pak", not(target_arch = "wasm32")))]
     pub fn to_pak_file(&self, path: &std::path::Path) -> Result<(), ModError> {
-        std::fs::write(path, self.to_pak_bytes()?).map_err(|e| ModError::Io(e.to_string()))
+        let bytes = self.to_pak_bytes()?;
+        let fail = |e: std::io::Error| ModError::Write(format!("{}: {e}", path.display()));
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(fail)?;
+        }
+        std::fs::write(path, bytes).map_err(fail)
     }
 
     /// Läser en mapp rekursivt. Symboliska länkar avvisas.
