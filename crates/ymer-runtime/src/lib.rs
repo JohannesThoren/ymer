@@ -497,12 +497,15 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 // Esc avslutar bara native: på webben stoppar exit() hela
                 // runnern och canvasen fryser tills sidan laddas om.
+                // Med launcher hanterar den Esc själv (paus, tillbaka, avsluta).
                 #[cfg(not(target_arch = "wasm32"))]
-                if let winit::event::KeyEvent {
-                    physical_key: PhysicalKey::Code(winit::keyboard::KeyCode::Escape),
-                    state: ElementState::Pressed,
-                    ..
-                } = event
+                if self.launcher.is_none()
+                    && !self.world.contains_resource::<launcher::LauncherState>()
+                    && let winit::event::KeyEvent {
+                        physical_key: PhysicalKey::Code(winit::keyboard::KeyCode::Escape),
+                        state: ElementState::Pressed,
+                        ..
+                    } = event
                 {
                     event_loop.exit();
                 }

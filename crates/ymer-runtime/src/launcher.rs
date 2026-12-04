@@ -242,6 +242,9 @@ pub struct LauncherState {
     /// Varning som alltid visas på Mods-skärmen (t.ex. att mods inte sparas), till skillnad
     /// från `notice` som försvinner vid nästa klick.
     pub storage_warning: Option<String>,
+    /// Spelet har startat och menyn är en pausmeny: Spela heter Fortsätt och startar inte om
+    /// spelets setup.
+    pub paused: bool,
     /// Manifest-id per fil, för paket som lästs i minnet. Två påslagna paket med samma id får
     /// inte köras tillsammans.
     manifest_ids: std::collections::HashMap<String, String>,
@@ -262,6 +265,7 @@ impl LauncherState {
             requests: Requests::default(),
             notice: None,
             storage_warning: None,
+            paused: false,
             manifest_ids: Default::default(),
         }
     }
@@ -385,6 +389,31 @@ impl LauncherState {
             .unwrap_or_default()
     }
 
+    /// Esc: i spelet öppnas pausmenyn, i en undermeny går man tillbaka, och på pausmenyn
+    /// fortsätter spelet. På startmenyn avslutar Esc bara native (på webben fryser exit()
+    /// sidan).
+    pub fn on_escape(&mut self) {
+        match self.screen {
+            Screen::Playing => {
+                self.screen = Screen::Main;
+                self.paused = true;
+            }
+            Screen::Settings | Screen::Mods => {
+                self.notice = None;
+                self.screen = Screen::Main;
+                self.requests.save = true;
+            }
+            Screen::Main if self.paused => self.screen = Screen::Playing,
+            Screen::Main => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.requests.quit = true;
+                    self.requests.save = true;
+                }
+            }
+        }
+    }
+
     pub fn is_playing(&self) -> bool {
         self.screen == Screen::Playing
     }
@@ -460,7 +489,8 @@ fn screen(title: &str, subtitle: Option<&str>, body: Vec<Node>) -> Document {
 }
 
 fn main_screen(state: &LauncherState) -> Document {
-    let mut body = vec![button("launcher.play", "Spela", ACCENT)];
+    let play = if state.paused { "Fortsätt" } else { "Spela" };
+    let mut body = vec![button("launcher.play", play, ACCENT)];
     if state.config.mods.is_some() {
         body.push(button("launcher.mods", "Mods", BUTTON));
     }
@@ -592,7 +622,12 @@ fn mods_screen(state: &LauncherState) -> Document {
     if can_add {
         body.push(button("mods.add", "Lägg till mod (.pak)", BUTTON));
     }
-    body.push(text("Ändringar gäller när du trycker Spela.", 12.0, MUTED));
+    let when = if state.paused {
+        "Ändringar i mods gäller nästa gång du startar spelet."
+    } else {
+        "Ändringar gäller när du trycker Spela."
+    };
+    body.push(text(when, 12.0, MUTED));
     body.push(button("launcher.back", "Tillbaka", BUTTON));
     screen("Mods", None, body)
 }
@@ -622,6 +657,15 @@ impl DocumentView for Launcher {
     }
 
     fn handle(&mut self, world: &mut World, events: &Events) {
+        // Esc hör till launchern även medan spelet kör, men inte när ett textfält har fokus.
+        let escape = !events.keyboard_captured
+            && world
+                .get_resource::<ymer_core::Input>()
+                .is_some_and(|input| input.just_pressed("Escape"));
+        if escape && let Some(mut state) = world.get_resource_mut::<LauncherState>() {
+            state.on_escape();
+            return;
+        }
         let in_menu = world
             .get_resource::<LauncherState>()
             .is_some_and(|state| !state.is_playing());
@@ -636,7 +680,8 @@ impl DocumentView for Launcher {
 fn handle_menu(state: &mut LauncherState, events: &Events) {
     if events.was_clicked("launcher.play") && state.screen == Screen::Main {
         state.screen = Screen::Playing;
-        state.requests.play = true;
+        // Efter en paus är spelet redan startat; setup körs bara första gången.
+        state.requests.play = !state.paused;
         state.requests.save = true;
     }
     if events.was_clicked("launcher.settings") && state.screen == Screen::Main {

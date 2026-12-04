@@ -462,3 +462,89 @@ fn a_rejected_file_sets_a_notice_and_is_not_listed() {
     assert_eq!(state.notice.as_deref(), Some("film.pak är för stor"));
     assert!(ids(&state).is_empty());
 }
+
+// ---------------------------------------------------------------- Esc och pausmeny
+
+fn press_escape(world: &mut World) {
+    let mut input = world.get_resource_or_insert_with(ymer_core::Input::default);
+    input.end_frame();
+    input.press("Escape");
+}
+
+fn esc(view: &mut Launcher, world: &mut World, captured: bool) {
+    press_escape(world);
+    view.handle(
+        world,
+        &Events {
+            keyboard_captured: captured,
+            ..Default::default()
+        },
+    );
+    // Som appen: framen slutar och tangenten släpps, så Esc inte räknas igen nästa frame.
+    let mut input = world.resource_mut::<ymer_core::Input>();
+    input.end_frame();
+    input.release("Escape");
+}
+
+#[test]
+fn esc_in_the_game_opens_the_pause_menu_and_resume_does_not_rerun_setup() {
+    let (mut world, mut view) = setup(None);
+    world.resource_mut::<LauncherState>().screen = Screen::Playing;
+    esc(&mut view, &mut world, false);
+    let state = world.resource::<LauncherState>();
+    assert_eq!(state.screen, Screen::Main);
+    assert!(state.paused);
+
+    click(&mut view, &mut world, "launcher.play");
+    let state = world.resource::<LauncherState>();
+    assert_eq!(state.screen, Screen::Playing);
+    assert!(!state.requests.play, "spelet är redan startat");
+}
+
+#[test]
+fn esc_on_the_paused_main_menu_resumes() {
+    let (mut world, mut view) = setup(None);
+    world.resource_mut::<LauncherState>().screen = Screen::Playing;
+    esc(&mut view, &mut world, false);
+    esc(&mut view, &mut world, false);
+    assert_eq!(world.resource::<LauncherState>().screen, Screen::Playing);
+}
+
+#[test]
+fn esc_in_a_submenu_goes_back_to_the_main_menu() {
+    let (mut world, mut view) = setup(mods(&[]));
+    world.resource_mut::<LauncherState>().screen = Screen::Settings;
+    esc(&mut view, &mut world, false);
+    let state = world.resource::<LauncherState>();
+    assert_eq!(state.screen, Screen::Main);
+    assert!(state.requests.save, "som Tillbaka");
+    assert!(!state.requests.quit);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn esc_on_the_unpaused_main_menu_quits_on_native() {
+    let (mut world, mut view) = setup(None);
+    esc(&mut view, &mut world, false);
+    assert!(world.resource::<LauncherState>().requests.quit);
+}
+
+#[test]
+fn esc_while_typing_is_left_to_the_text_field() {
+    let (mut world, mut view) = setup(None);
+    world.resource_mut::<LauncherState>().screen = Screen::Playing;
+    esc(&mut view, &mut world, true);
+    assert_eq!(world.resource::<LauncherState>().screen, Screen::Playing);
+}
+
+#[test]
+fn the_paused_main_menu_says_continue_instead_of_play() {
+    let (mut world, mut view) = setup(None);
+    world.resource_mut::<LauncherState>().screen = Screen::Playing;
+    esc(&mut view, &mut world, false);
+    let d = doc(&mut view, &mut world);
+    let Kind::Button { text: label, .. } = &d.find("launcher.play").unwrap().kind else {
+        panic!("knapp")
+    };
+    assert_eq!(label, "Fortsätt");
+}
