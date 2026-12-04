@@ -435,16 +435,19 @@ impl LauncherState {
 
 const BACKDROP: Color = Color::rgb(0.055, 0.063, 0.086);
 const CARD: Color = Color::rgb(0.105, 0.118, 0.155);
-const BUTTON: Color = Color::rgb(0.18, 0.22, 0.32);
-const ACCENT: Color = Color::rgb(0.25, 0.45, 0.85);
-const MUTED: Color = Color::rgb(0.6, 0.63, 0.72);
+// Byggstenarna är publika så att spelets egna skärmar (`Screen::Game`) ser ut som launchern.
+pub const BUTTON: Color = Color::rgb(0.18, 0.22, 0.32);
+pub const ACCENT: Color = Color::rgb(0.25, 0.45, 0.85);
+pub const MUTED: Color = Color::rgb(0.6, 0.63, 0.72);
 const WIDTH: f32 = 360.0;
 
-fn text(label: impl Into<String>, size: f32, color: Color) -> Node {
+/// En textrad.
+pub fn text(label: impl Into<String>, size: f32, color: Color) -> Node {
     Node::label(label).with_style(Style::default().with_color(color).with_font_size(size))
 }
 
-fn button(id: &str, label: &str, color: Color) -> Node {
+/// En knapp som fyller bredden.
+pub fn button(id: &str, label: &str, color: Color) -> Node {
     Node::button(id, label).with_style(
         Style::default()
             .with_size(Size::Fill, Size::Fixed(42.0))
@@ -455,7 +458,8 @@ fn button(id: &str, label: &str, color: Color) -> Node {
     )
 }
 
-fn field(label: &str, widget: Node) -> Node {
+/// En etikett ovanför ett reglage eller fält.
+pub fn field(label: &str, widget: Node) -> Node {
     Node::panel()
         .with_style(
             Style::column()
@@ -476,7 +480,8 @@ fn dropdown(id: &str, options: Vec<String>, selected: usize) -> Node {
     )
 }
 
-fn screen(title: &str, subtitle: Option<&str>, body: Vec<Node>) -> Document {
+/// En helskärmsmeny: titel, valfri undertitel och innehållet i ett kort mitt på skärmen.
+pub fn screen(title: &str, subtitle: Option<&str>, body: Vec<Node>) -> Document {
     let mut card = Node::panel()
         .with_style(
             Style::column()

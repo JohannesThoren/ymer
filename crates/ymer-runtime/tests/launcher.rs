@@ -622,3 +622,18 @@ fn resuming_from_pause_skips_the_game_screen() {
     assert_eq!(st.screen, Screen::Playing);
     assert!(!st.requests.play);
 }
+
+#[test]
+fn the_menu_building_blocks_are_public_for_game_screens() {
+    use ymer_runtime::launcher::{ACCENT, button, field, screen};
+    let doc = screen(
+        "Egen skärm",
+        Some("under"),
+        vec![
+            field("Namn", Node::text_input("namn", "")),
+            button("go", "Kör", ACCENT),
+        ],
+    );
+    assert!(doc.find("go").is_some());
+    assert!(doc.find("namn").is_some());
+}
