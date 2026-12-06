@@ -17,6 +17,46 @@ pub const STRIDE: usize = 10;
 
 pub use ymer_ts::{typescript_module, typescript_to_javascript};
 
+// ------------------------------------------------------------ gränssnitt
+
+/// Spelets gränssnitt, som data.
+///
+/// Bodde i `ymer-core` förr, bland `Input` och `Time`, eftersom det är
+/// delat tillstånd av samma slag. Men `ymer-ui` därifrån gjorde
+/// fontrasteriseraren till ett beroende för *allt* som rör motorns
+/// grundtyper, också en konsolbackend som aldrig ritar text med den.
+/// Här kostar den ingenting extra: skriptlagret läser dokumentet, och
+/// drar redan in `ymer-ui`.
+#[derive(bevy_ecs::prelude::Resource, Debug, Clone, Default)]
+pub struct UiDocument(pub ymer_ui::Document);
+
+impl std::ops::Deref for UiDocument {
+    type Target = ymer_ui::Document;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for UiDocument {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Vad som hände i gränssnittet den här framen.
+///
+/// Fylls av den som kör layouten och töms aldrig av sig själv – den som
+/// skriver den ersätter den varje frame.
+#[derive(bevy_ecs::prelude::Resource, Debug, Clone, Default)]
+pub struct UiEvents(pub ymer_ui::Events);
+
+impl std::ops::Deref for UiEvents {
+    type Target = ymer_ui::Events;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 /// En instans av QuickJS-i-wasm med ett laddat script.
 pub struct ScriptRuntime {
     store: Store<WasiP1Ctx>,
@@ -241,7 +281,7 @@ impl ScriptRuntime {
 /// som svarar tomt på allt, i stället för att krascha skript som råkar
 /// fråga.
 fn ui_payload(world: &mut World) -> Value {
-    let Some(document) = world.get_resource::<ymer_core::UiDocument>() else {
+    let Some(document) = world.get_resource::<UiDocument>() else {
         return Value::Null;
     };
 
@@ -259,7 +299,7 @@ fn ui_payload(world: &mut World) -> Value {
         values.insert(id.to_string(), json);
     }
 
-    let events = world.get_resource::<ymer_core::UiEvents>();
+    let events = world.get_resource::<UiEvents>();
     json!({
         "values": values,
         "clicked": events.map(|e| e.clicked.clone()).unwrap_or_default(),
@@ -560,7 +600,7 @@ fn execute_general(
                     let Some(id) = command.get("id").and_then(Value::as_str) else {
                         continue;
                     };
-                    let Some(mut document) = world.get_resource_mut::<ymer_core::UiDocument>()
+                    let Some(mut document) = world.get_resource_mut::<UiDocument>()
                     else {
                         log::warn!("{script}: ui.set utan något gränssnitt laddat");
                         continue;

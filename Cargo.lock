@@ -5928,7 +5928,6 @@ dependencies = [
  "log",
  "serde",
  "web-time",
- "ymer-ui",
 ]
 
 [[package]]

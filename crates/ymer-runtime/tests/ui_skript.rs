@@ -8,7 +8,8 @@
 //! hade kunnat vara grönt medan träffprövningen var trasig.
 
 use bevy_ecs::prelude::*;
-use ymer_core::{ConsoleLog, Input as MotorInput, Script, Time, UiDocument, UiEvents};
+use ymer_core::{ConsoleLog, Input as MotorInput, Script, Time};
+use ymer_script::{UiDocument, UiEvents};
 use ymer_runtime::ScriptHost;
 use ymer_scene::{TypeRegistry, register_builtin_types};
 use ymer_ui::prelude::*;
