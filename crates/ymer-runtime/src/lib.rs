@@ -26,6 +26,7 @@ pub mod demo;
 pub mod doc_host;
 pub mod launcher;
 pub mod mod_store;
+pub mod screenshot;
 #[cfg(feature = "scripting")]
 pub mod scripts;
 pub mod settings;
@@ -407,6 +408,27 @@ impl App {
     }
 }
 
+/// Sparar en begärd skärmdump som PNG (native); på webben finns ingen fil att skriva till.
+fn save_capture(renderer: &mut ymer_render::Renderer) {
+    let Some(shot) = renderer.take_capture() else {
+        return;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = std::env::var_os("YMER_SCREENSHOT_DIR")
+            .map_or_else(|| std::path::PathBuf::from("screenshots"), Into::into);
+        match screenshot::save(&dir, shot.width, shot.height, shot.pixels, shot.bgra) {
+            Ok(path) => log::info!("skärmdump sparad: {}", path.display()),
+            Err(err) => log::error!("kunde inte spara skärmdumpen: {err}"),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = shot;
+        log::warn!("skärmdumpar sparas inte på webben ännu");
+    }
+}
+
 impl ApplicationHandler<AppEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -484,6 +506,14 @@ impl ApplicationHandler<AppEvent> for App {
 
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
+                    // F12 tar en skärmdump av nästa bild (sparas i `screenshots/`).
+                    if code == winit::keyboard::KeyCode::F12
+                        && event.state == ElementState::Pressed
+                        && !event.repeat
+                        && let Some(renderer) = &mut self.renderer
+                    {
+                        renderer.request_capture();
+                    }
                     // KeyCode:s Debug-namn är samma som webbens KeyboardEvent.code.
                     let name = format!("{code:?}");
                     let mut input = self.world.resource_mut::<Input>();
@@ -593,6 +623,7 @@ impl ApplicationHandler<AppEvent> for App {
                     }
 
                     let render_result = renderer.render(&list);
+                    save_capture(renderer);
 
                     if let Err(err) = render_result {
                         // Milstolpe 2 återskapar inte surfacen ännu.

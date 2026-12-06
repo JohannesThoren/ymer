@@ -28,9 +28,9 @@ serde = { workspace = true }
 ron = { workspace = true }
 log = { workspace = true }
 env_logger = { workspace = true }
+image = { workspace = true }
 
 [dev-dependencies]
-image = { workspace = true }
 
 [[example]]
 name = "ui_gpu"

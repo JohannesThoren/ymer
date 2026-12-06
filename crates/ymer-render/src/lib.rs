@@ -284,6 +284,18 @@ pub struct Renderer {
     pub meshes: MeshRegistry,
     pub textures: TextureRegistry,
     stats: FrameStats,
+    capture_pending: bool,
+    captured: Option<Capture>,
+}
+
+/// En avläst bild: rå pixlar radvis utan padding.
+#[derive(Debug, Clone)]
+pub struct Capture {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+    /// Pixlarna ligger som BGRA (annars RGBA).
+    pub bgra: bool,
 }
 
 impl Renderer {
@@ -305,8 +317,13 @@ impl Renderer {
             .find(|f| f.is_srgb())
             .unwrap_or(caps.formats[0]);
 
+        // COPY_SRC gör att en skärmdump kan läsas tillbaka; alla mål stöder det inte.
+        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            usage |= wgpu::TextureUsages::COPY_SRC;
+        }
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width,
@@ -495,6 +512,8 @@ impl Renderer {
             meshes: MeshRegistry::default(),
             textures: TextureRegistry::default(),
             stats: FrameStats::default(),
+            capture_pending: false,
+            captured: None,
         };
 
         // TextureId(0): vit pixel för allt otexturerat.
@@ -938,10 +957,49 @@ impl Renderer {
         stats.submit = phase.elapsed();
         self.stats = stats;
 
+        if std::mem::take(&mut self.capture_pending) {
+            self.captured = self.read_current(frame.as_ref().map(|f| &f.texture));
+        }
         if let Some(frame) = frame {
             self.queue.present(frame);
         }
         Ok(())
+    }
+
+    /// Ber om en skärmdump av nästa ritade bild; hämta den med `take_capture`.
+    pub fn request_capture(&mut self) {
+        self.capture_pending = true;
+    }
+
+    /// Den senast begärda skärmdumpen, om den hunnit tas.
+    pub fn take_capture(&mut self) -> Option<Capture> {
+        self.captured.take()
+    }
+
+    /// Läser tillbaka bilden som just ritats (fönstrets bild eller offscreen-målet).
+    fn read_current(&self, frame: Option<&wgpu::Texture>) -> Option<Capture> {
+        let (texture, width, height) = match (&self.target, frame) {
+            (Target::Window { config, .. }, Some(t)) => {
+                if !config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+                    log::warn!("skärmdump stöds inte: ytan saknar COPY_SRC");
+                    return None;
+                }
+                (t, config.width, config.height)
+            }
+            (Target::Offscreen { texture, width, height, .. }, _) => (texture, *width, *height),
+            _ => return None,
+        };
+        let bgra = matches!(
+            self.output_format(),
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        match self.read_texture(texture, width, height) {
+            Ok(pixels) => Some(Capture { width, height, pixels, bgra }),
+            Err(err) => {
+                log::error!("skärmdump misslyckades: {err}");
+                None
+            }
+        }
     }
 
     /// Läser tillbaka offscreen-målet som rå RGBA (radvis, utan padding).
@@ -955,7 +1013,15 @@ impl Renderer {
         else {
             anyhow::bail!("capture_rgba kräver ett offscreen-mål");
         };
-        let (width, height) = (*width, *height);
+        self.read_texture(texture, *width, *height)
+    }
+
+    fn read_texture(
+        &self,
+        texture: &wgpu::Texture,
+        width: u32,
+        height: u32,
+    ) -> anyhow::Result<Vec<u8>> {
 
         // copy_texture_to_buffer kräver att bytes_per_row är multipel av 256.
         let unpadded = width * 4;
