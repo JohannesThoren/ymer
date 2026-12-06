@@ -14,6 +14,8 @@ pub struct Canvas {
     pixels: Vec<[f32; 4]>,
     /// Ytan nuvarande kommando får rita inom.
     clip: Rect,
+    /// Texturer att slå upp bilder i, efter namn. Saknas en rityts en platta i tintfärgen.
+    pub textures: std::collections::HashMap<String, image::RgbaImage>,
 }
 
 impl Canvas {
@@ -23,6 +25,7 @@ impl Canvas {
             height,
             pixels: vec![background.to_array(); (width * height) as usize],
             clip: Rect::EVERYTHING,
+            textures: Default::default(),
         }
     }
 
@@ -65,11 +68,15 @@ impl Canvas {
             self.clip = item.clip;
             match &item.command {
                 Command::Rect { rect, color, .. } => self.fill(*rect, *color),
-                Command::Image { rect, tint, .. } | Command::ImagePart { rect, tint, .. } => {
-                    // Ingen texturladdning i det här exemplet; en platta
-                    // i tintfärgen visar ändå att kommandot kom fram.
-                    self.fill(*rect, *tint)
+                Command::Image { rect, source, tint } => {
+                    self.image(*rect, source, [0.0, 0.0, 1.0, 1.0], *tint)
                 }
+                Command::ImagePart {
+                    rect,
+                    source,
+                    uv,
+                    tint,
+                } => self.image(*rect, source, *uv, *tint),
                 Command::Text {
                     rect,
                     text,
@@ -77,6 +84,30 @@ impl Canvas {
                     color,
                     ..
                 } => self.text(*rect, text, *size, *color, atlas),
+            }
+        }
+    }
+
+    /// Ritar en textur (eller delen `uv`) över `rect`, närmaste granne. Utan textur: en platta i tinten.
+    fn image(&mut self, rect: Rect, source: &str, uv: [f32; 4], tint: Color) {
+        let Some(img) = self.textures.get(source).cloned() else {
+            return self.fill(rect, tint);
+        };
+        let (iw, ih) = (img.width() as f32, img.height() as f32);
+        for y in rect.y.floor() as i64..rect.bottom().ceil() as i64 {
+            for x in rect.x.floor() as i64..rect.right().ceil() as i64 {
+                let u = ((x as f32 + 0.5 - rect.x) / rect.width).clamp(0.0, 0.9999);
+                let v = ((y as f32 + 0.5 - rect.y) / rect.height).clamp(0.0, 0.9999);
+                let tx = ((uv[0] + u * uv[2]) * iw) as u32;
+                let ty = ((uv[1] + v * uv[3]) * ih) as u32;
+                let p = img.get_pixel(tx.min(img.width() - 1), ty.min(img.height() - 1)).0;
+                let c = Color::rgba(
+                    p[0] as f32 / 255.0 * tint.r,
+                    p[1] as f32 / 255.0 * tint.g,
+                    p[2] as f32 / 255.0 * tint.b,
+                    p[3] as f32 / 255.0 * tint.a,
+                );
+                self.blend(x, y, c, 1.0);
             }
         }
     }
