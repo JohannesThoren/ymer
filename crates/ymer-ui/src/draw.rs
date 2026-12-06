@@ -38,6 +38,14 @@ pub enum Command {
         source: String,
         tint: Color,
     },
+    /// En del av en namngiven textur. `uv` är `[x, y, bredd, höjd]` i 0..1 av hela bilden.
+    /// Kommer ur en nio-delsbild ([`crate::NineSlice`]).
+    ImagePart {
+        rect: Rect,
+        source: String,
+        uv: [f32; 4],
+        tint: Color,
+    },
 }
 
 /// Ett ritkommando och den yta det får synas inom.
@@ -239,6 +247,10 @@ fn emit(
                 radius: node.style.radius,
             },
         );
+    }
+
+    if let Some(image) = &node.style.background_image {
+        nine_slice(rect, image, clip, list);
     }
 
     match &node.kind {
@@ -775,4 +787,86 @@ fn shade(color: Color, factor: f32) -> Color {
         (color.b * factor).clamp(0.0, 1.0),
         color.a,
     )
+}
+
+
+/// Delar en nio-delsbild i ritkommandon. Hörnen behåller sin storlek (krymper bara när noden är
+/// mindre än två hörn); kanter och mitt upprepas i bildens egen skala, sista biten kapas.
+fn nine_slice(rect: Rect, image: &crate::style::NineSlice, clip: Rect, list: &mut DrawList) {
+    let (sw, sh) = image.size;
+    let bd = image.border;
+    if rect.is_empty() || sw <= 0.0 || sh <= 0.0 || bd <= 0.0 {
+        return;
+    }
+    let bx = bd.min(rect.width / 2.0);
+    let by = bd.min(rect.height / 2.0);
+    let (fu, fv) = (bd / sw, bd / sh);
+    let (inner_sw, inner_sh) = ((sw - 2.0 * bd).max(0.0), (sh - 2.0 * bd).max(0.0));
+    let (iw, ih) = (rect.width - 2.0 * bx, rect.height - 2.0 * by);
+    let white = Color::rgb(1.0, 1.0, 1.0);
+    let mut part = |r: Rect, uv: [f32; 4]| {
+        if r.width > 0.0 && r.height > 0.0 {
+            list.push(
+                clip,
+                Command::ImagePart {
+                    rect: r,
+                    source: image.source.clone(),
+                    uv,
+                    tint: white,
+                },
+            );
+        }
+    };
+    // Hörn.
+    part(Rect::new(rect.x, rect.y, bx, by), [0.0, 0.0, fu * bx / bd, fv * by / bd]);
+    part(
+        Rect::new(rect.right() - bx, rect.y, bx, by),
+        [1.0 - fu * bx / bd, 0.0, fu * bx / bd, fv * by / bd],
+    );
+    part(
+        Rect::new(rect.x, rect.bottom() - by, bx, by),
+        [0.0, 1.0 - fv * by / bd, fu * bx / bd, fv * by / bd],
+    );
+    part(
+        Rect::new(rect.right() - bx, rect.bottom() - by, bx, by),
+        [1.0 - fu * bx / bd, 1.0 - fv * by / bd, fu * bx / bd, fv * by / bd],
+    );
+    if inner_sw <= 0.0 || inner_sh <= 0.0 {
+        return;
+    }
+    let tiles = |len: f32, tile: f32| {
+        let mut out = Vec::new();
+        let mut pos = 0.0;
+        while pos < len - 0.001 {
+            let l = tile.min(len - pos);
+            out.push((pos, l, l / tile));
+            pos += tile;
+        }
+        out
+    };
+    let xs = tiles(iw, inner_sw);
+    let ys = tiles(ih, inner_sh);
+    let (uw, vh) = (inner_sw / sw, inner_sh / sh);
+    for &(px, lw, frx) in &xs {
+        part(Rect::new(rect.x + bx + px, rect.y, lw, by), [fu, 0.0, uw * frx, fv * by / bd]);
+        part(
+            Rect::new(rect.x + bx + px, rect.bottom() - by, lw, by),
+            [fu, 1.0 - fv * by / bd, uw * frx, fv * by / bd],
+        );
+    }
+    for &(py, lh, fry) in &ys {
+        part(Rect::new(rect.x, rect.y + by + py, bx, lh), [0.0, fv, fu * bx / bd, vh * fry]);
+        part(
+            Rect::new(rect.right() - bx, rect.y + by + py, bx, lh),
+            [1.0 - fu * bx / bd, fv, fu * bx / bd, vh * fry],
+        );
+    }
+    for &(py, lh, fry) in &ys {
+        for &(px, lw, frx) in &xs {
+            part(
+                Rect::new(rect.x + bx + px, rect.y + by + py, lw, lh),
+                [fu, fv, uw * frx, vh * fry],
+            );
+        }
+    }
 }

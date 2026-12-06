@@ -155,7 +155,22 @@ impl UiBackend {
                 Command::Image { rect, source, tint } => {
                     let texture = assets.texture(source);
                     // Hela texturen, inte en ruta ur atlasen.
-                    items.extend(self.quad_item(*rect, texture, *tint, [0.0, 0.0, 1.0, 1.0], clip));
+                    items.extend(self.quad_item(
+                        scaled(*rect, scale),
+                        texture,
+                        *tint,
+                        [0.0, 0.0, 1.0, 1.0],
+                        clip,
+                    ));
+                }
+                Command::ImagePart {
+                    rect,
+                    source,
+                    uv,
+                    tint,
+                } => {
+                    let texture = assets.texture(source);
+                    items.extend(self.quad_item(scaled(*rect, scale), texture, *tint, *uv, clip));
                 }
                 Command::Text {
                     rect,

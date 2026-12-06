@@ -131,7 +131,7 @@ impl Canvas {
                     color,
                     align,
                 } => self.text(atlas, *rect, text, *size, *color, *align, item.clip),
-                Command::Image { .. } => {}
+                Command::Image { .. } | Command::ImagePart { .. } => {}
             }
         }
     }

@@ -477,3 +477,69 @@ fn text_align_travels_with_the_text_command_and_defaults_to_start() {
         vec![("Spela", TextAlign::Center), ("vanlig", TextAlign::Start)]
     );
 }
+
+#[test]
+fn nio_delsbild_tackar_hela_noden_med_horn_och_upprepade_kanter() {
+    let ram = NineSlice::new("ui/panel", (48.0, 48.0), 12.0);
+    let document = Document::new(
+        Node::panel()
+            .with_id("ram")
+            .with_style(
+                Style::default()
+                    .with_size(Size::Fixed(100.0), Size::Fixed(80.0))
+                    .with_background_image(ram),
+            ),
+    );
+    let laid_out = layout(&document, viewport(), &metrics());
+    let list = draw(&document, &laid_out, &State::default());
+    let delar: Vec<(Rect, [f32; 4], &str)> = list
+        .commands
+        .iter()
+        .filter_map(|c| match &c.command {
+            Command::ImagePart { rect, source, uv, .. } => Some((*rect, *uv, source.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert!(!delar.is_empty(), "en nio-delsbild ger bilddelar");
+    assert!(delar.iter().all(|(_, _, s)| *s == "ui/panel"));
+    let area: f32 = delar.iter().map(|(r, _, _)| r.width * r.height).sum();
+    assert!(
+        (area - 100.0 * 80.0).abs() < 0.01,
+        "delarna täcker noden exakt en gång, fick {area}"
+    );
+    // Övre vänstra hörnet: 12×12 px ur bildens övre vänstra 12/48 = 0.25.
+    let horn = delar
+        .iter()
+        .find(|(r, _, _)| r.x == 0.0 && r.y == 0.0 && r.width == 12.0 && r.height == 12.0)
+        .expect("övre vänstra hörnet");
+    assert_eq!(horn.1, [0.0, 0.0, 0.25, 0.25]);
+    // Kanten är kortare än noden och upprepas: fler än ett stycke längs överkanten.
+    let over = delar.iter().filter(|(r, _, _)| r.y == 0.0 && r.height == 12.0).count();
+    assert!(over >= 4, "två hörn och en upprepad kant, fick {over}");
+    for (r, _, _) in &delar {
+        assert!(r.x >= 0.0 && r.y >= 0.0 && r.right() <= 100.0 + 0.01 && r.bottom() <= 80.0 + 0.01);
+    }
+}
+
+#[test]
+fn nio_delsbild_mindre_an_hornen_krymper_hornen() {
+    let ram = NineSlice::new("ui/panel", (48.0, 48.0), 12.0);
+    let document = Document::new(
+        Node::panel().with_id("liten").with_style(
+            Style::default()
+                .with_size(Size::Fixed(16.0), Size::Fixed(16.0))
+                .with_background_image(ram),
+        ),
+    );
+    let laid_out = layout(&document, viewport(), &metrics());
+    let list = draw(&document, &laid_out, &State::default());
+    let area: f32 = list
+        .commands
+        .iter()
+        .filter_map(|c| match &c.command {
+            Command::ImagePart { rect, .. } => Some(rect.width * rect.height),
+            _ => None,
+        })
+        .sum();
+    assert!((area - 256.0).abs() < 0.01, "ingen del sticker utanför, area {area}");
+}

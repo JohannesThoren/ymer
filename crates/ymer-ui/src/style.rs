@@ -108,6 +108,28 @@ pub enum TextAlign {
     Middle,
 }
 
+/// En bild som bakgrund, delad i nio: hörnen ritas i bildens storlek, kanterna och mitten
+/// upprepas så att ornament (flätverk, plankor) behåller sin skala när noden växer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NineSlice {
+    /// Texturens namn (se `Kind::Image`).
+    pub source: String,
+    /// Bildens storlek i pixlar; behövs för att räkna ut UV.
+    pub size: (f32, f32),
+    /// Kantbredd i bildens pixlar, lika på alla sidor.
+    pub border: f32,
+}
+
+impl NineSlice {
+    pub fn new(source: impl Into<String>, size: (f32, f32), border: f32) -> Self {
+        Self {
+            source: source.into(),
+            size,
+            border,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Style {
     pub layout: Layout,
@@ -123,6 +145,9 @@ pub struct Style {
     /// Förskjutning från ankaret, i pixlar.
     pub offset: Vec2,
     pub background: Option<Color>,
+    /// Bild bakom noden, ritas ovanpå `background`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_image: Option<NineSlice>,
     /// Textfärg, ärvs inte – varje nod bär sin egen.
     pub color: Color,
     pub font_size: f32,
@@ -151,6 +176,7 @@ impl Default for Style {
             anchor: Anchor::TopLeft,
             offset: Vec2::ZERO,
             background: None,
+            background_image: None,
             color: Color::WHITE,
             font_size: 16.0,
             text_align: TextAlign::Start,
@@ -207,6 +233,11 @@ impl Style {
 
     pub fn with_background(mut self, color: Color) -> Self {
         self.background = Some(color);
+        self
+    }
+
+    pub fn with_background_image(mut self, image: NineSlice) -> Self {
+        self.background_image = Some(image);
         self
     }
 

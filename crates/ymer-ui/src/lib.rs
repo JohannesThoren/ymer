@@ -64,7 +64,7 @@ pub use geom::{Color, Edges, Rect, Vec2};
 pub use layout::{LaidOut, Placed, layout};
 pub use node::{Document, Kind, Node, NodeValue};
 pub use state::{Events, Input, Key, Pointer, State, hit_test};
-pub use style::{Align, Anchor, Justify, Layout, Size, Style, TextAlign};
+pub use style::{Align, Anchor, Justify, Layout, NineSlice, Size, Style, TextAlign};
 pub use text::{MonospaceMetrics, TextMeasure};
 
 #[cfg(feature = "text")]
@@ -76,6 +76,6 @@ pub mod prelude {
     pub use crate::layout::layout;
     pub use crate::node::{Document, Kind, Node, NodeValue};
     pub use crate::state::{Events, Input, Key, Pointer, State, hit_test};
-    pub use crate::style::{Align, Anchor, Justify, Layout, Size, Style, TextAlign};
+    pub use crate::style::{Align, Anchor, Justify, Layout, NineSlice, Size, Style, TextAlign};
     pub use crate::text::{MonospaceMetrics, TextMeasure};
 }

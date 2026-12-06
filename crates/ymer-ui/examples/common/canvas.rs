@@ -65,7 +65,7 @@ impl Canvas {
             self.clip = item.clip;
             match &item.command {
                 Command::Rect { rect, color, .. } => self.fill(*rect, *color),
-                Command::Image { rect, tint, .. } => {
+                Command::Image { rect, tint, .. } | Command::ImagePart { rect, tint, .. } => {
                     // Ingen texturladdning i det här exemplet; en platta
                     // i tintfärgen visar ändå att kommandot kom fram.
                     self.fill(*rect, *tint)
