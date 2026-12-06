@@ -36,6 +36,7 @@ fn main() {
 
     println!("Ymer 3DS");
     println!("START avslutar");
+    println!("L/R vrider skärmen ett kvarts varv");
 
     let (width, height) = Screen::Top.size();
     let mut renderer = match Citro3dBackend::new(width, height) {
@@ -50,20 +51,46 @@ fn main() {
     // Övre skärmen. Vi ritar bara vänster öga tills stereon är prövad.
     let top = TopScreen3D::from(&gfx.top_screen);
     let (mut left, _right) = top.split_mut();
-    let RawFrameBuffer { width: fb_w, height: fb_h, .. } = left.raw_framebuffer();
+    let RawFrameBuffer {
+        width: fb_w,
+        height: fb_h,
+        ..
+    } = left.raw_framebuffer();
     let mut target = renderer
         .instance_mut()
-        .render_target(fb_w, fb_h, left, Some(citro3d::render::DepthFormat::Depth24Stencil8))
+        .render_target(
+            fb_w,
+            fb_h,
+            left,
+            Some(citro3d::render::DepthFormat::Depth24Stencil8),
+        )
         .expect("inget rendermål");
 
     let (plane, cube, checker) = ladda(&mut renderer);
     let clear = ymer_pica::color_word(Color::rgb(0.05, 0.06, 0.09));
 
+    // Vilket kvartsvarv som rättar skärmens vridning är en enda bit
+    // information, och den står inte i citro3d:s källkod — bara att
+    // framebufferten är 240x400 och att dess (0, 0) är skärmens fysiska
+    // nedre vänstra hörn. Hur det faller ut mot NDC svarar hårdvaran på
+    // direkt, så L och R stegar mellan de fyra i stället för att jag
+    // gissar en och du bygger om vid fel.
+    let mut turns = 1u8;
     let mut vinkel = 0.0f32;
+
     while apt.main_loop() {
         hid.scan_input();
-        if hid.keys_down().contains(KeyPad::START) {
+        let pressed = hid.keys_down();
+        if pressed.contains(KeyPad::START) {
             break;
+        }
+        if pressed.contains(KeyPad::R) {
+            turns = (turns + 1) % 4;
+            println!("kvartsvarv: {turns}");
+        }
+        if pressed.contains(KeyPad::L) {
+            turns = (turns + 3) % 4;
+            println!("kvartsvarv: {turns}");
         }
 
         vinkel += 0.01;
@@ -73,18 +100,21 @@ fn main() {
         // håller instansen under hela framen.
         let (instance, scene) = renderer.split();
         instance.render_frame_with(|mut frame| {
+            // Djupet rensas till 0, inte 1. citro3d testar med
+            // `GPU_GREATER` och negerar djupet, så 0 *är* fjärran.
             target.clear(citro3d::render::ClearFlags::ALL, clear, 0);
             let _ = frame.select_render_target(&target);
-            scene.draw(&mut frame, &list, Screen::Top);
+            scene.draw(&mut frame, &list, Screen::Top, turns);
             frame
         });
     }
 }
 
 fn ladda(renderer: &mut Citro3dBackend) -> (MeshId, MeshId, TextureId) {
-    // Vit 1x1 duger inte: PICA vill ha minst 8x8.
-    let vit = vec![255u8; 8 * 8 * 4];
-    let _white = renderer.add_texture(&vit, 8, 8, "vit");
+    // Den vita reservtexturen laddas av backenden själv, först av alla,
+    // och får därför id 0 — samma som `TEXTURE_NONE`. Att den fanns
+    // berodde förr på att den här funktionen kom ihåg att ladda den.
+    debug_assert_eq!(renderer.white(), TEXTURE_NONE);
 
     let plane = renderer.add_mesh(&primitives::plane(20.0), "mark");
     let cube = renderer.add_mesh(&primitives::cube(1.0), "kub");

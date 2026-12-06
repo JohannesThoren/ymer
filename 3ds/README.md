@@ -39,7 +39,8 @@ För Citra/Azahar: öppna `target/armv6k-nintendo-3ds/release/ymer-3ds.3dsx`.
 
 Samma scen som skrivbordets `cargo run -p ymer-render-soft --example
 topscreen`: rutig mark, sex kuber i en trappa, en list i skärmrymd.
-Kameran svänger långsamt. START avslutar.
+Kameran svänger långsamt. START avslutar, L och R vrider skärmen ett
+kvarts varv i taget.
 
 Att det är *samma* scen är avsiktligt. Lägg bilderna bredvid varandra —
 håller sömmen ser de likadana ut, och skiljer de sig säger skillnaden var
@@ -67,31 +68,59 @@ laddas, med ett meddelande, i stället för att tyst tappa geometri.
 
 **Skärmen är roterad.** Framebufferten är 240x400, inte 400x240.
 
-## Oprövat
+## Vad som rättats genom att läsa citro3d
 
 Fortfarande inte kompilerat — devkitPro är blockerat från miljön koden
-skrevs i. Men API:t är sedan dess läst ur `rust3ds`-källkoden och inte
-bara ur dokumentationen, så listan är kortare än den var. Det som
-bekräftats: `Matrix4::from_rows` (tar `[FVec4; 4]`), `draw_elements`
-(kräver `Vec<I, LinearAllocator>`), `Info::add` (äger bufferten),
-`TextureParameters::new_2d`, `Face`, `texenv`-kedjan och
-`bind_vertex_uniform` (`From<&Matrix4>` finns).
+skrevs i. Men källkoden till `citro3d-rs` går att läsa därifrån, och den
+säger rakt ut saker som den här mappen hade fel om. Fem fel hittades så,
+utan en konsol, och tre av dem hade gett en svart skärm:
+
+- **Baksidesgallring var på.** citro3d startar med
+  `GPU_CULL_BACK_CCW`. Motorn ritar med `cull_mode: None` och
+  mjukvarurasteriseraren tar båda vridningarna, så marken — en enda quad
+  — hade försvunnit här och bara här. Samma fel som rasteriseraren hade.
+- **Djupet gick baklänges.** citro3d ställer in
+  `C3D_DepthMap(true, -1.0, 0.0)` och `C3D_DepthTest(true, GPU_GREATER,
+  GPU_WRITE_ALL)`. Hårdvaran vill alltså ha `z` i −1..0 med närplanet på
+  −1, medan motorn projicerar 0..1 med närplanet på 0. Utan rättning
+  ritas det som är längst bort över det som är närmast, och halva
+  djupintervallet hamnar utanför. `ymer_pica::clip_correction` gör om
+  det med `z' = z − w`, och den matematiken är testad på x86 — inklusive
+  ett test som faller om *motorn* byter djupkonvention.
+- **Gränssnittet hade aldrig ritats.** Den handbyggda ortomatrisen lät
+  `z` vara 0, vilket med `GREATER` mot en buffert rensad till 0 betyder
+  att inget fragment passerar. Inte skymt — borta.
+  `ymer_pica::ui_camera` sätter `z` till −1.
+- **En saknad textur tog ner programmet.** `Frame::draw_elements`
+  panikar om kombinatorn läser en texturenhet som inte bundits den här
+  framen. Backenden laddar nu en vit 8x8 själv, först av alla, och
+  binder den när ett id inte finns.
+- **`uv_transform` ignorerades.** Fältet finns i `DrawItem` sedan
+  spritesheets kom till, och shadern skickade `inuv` rakt igenom. Varje
+  sprite hade ritats med hela arket som textur — inte ett UV-fel att
+  känna igen, bara fel bild.
+
+Det som bekräftats mot källkoden: `Matrix4::from_rows` (tar
+`[FVec4; 4]`), `draw_elements` (kräver `Vec<I, LinearAllocator>` och
+returnerar `()`), `Info::add` (äger bufferten),
+`TextureParameters::new_2d`, `Face: Default`, `ColorFormat::Rgba8`,
+`texenv`-kedjan, `bind_vertex_uniform` och `set_cull_face`. Och en sak
+som *inte* behövde fixas: alfablandning är redan uppsatt av
+`C3D_Init`, med `GPU_SRC_ALPHA` / `GPU_ONE_MINUS_SRC_ALPHA`. Listen med
+alfa 0.85 ska bli genomskinlig av sig själv.
+
+## Oprövat
 
 | Vad | Var | Varför osäkert |
 |---|---|---|
-| Skärmrotationen | `Screen::projection` och `Screen::ortho` | Jag lägger på ett kvarts varv för hand. citro3d har `ScreenOrientation` och `AspectRatio` som kanske gör det åt en — då blir bilden vriden två gånger. Syns direkt: scenen ligger på högkant. |
-| Djuptestet | hela `draw` | citro3d:s standardläge används. Motorn vill ha tre lägen (testa+skriv, bara testa, strunta i). Genomskinligt och gränssnitt kan därför hamna fel i djupled. |
+| Skärmrotationen | `ymer_pica::quarter_turns` | Framebufferten är 240x400 och dess `(0, 0)` är skärmens fysiska nedre vänstra hörn — det står i citro3d. Hur det faller ut mot NDC gör det inte. Därför är varvet en parameter: **L och R stegar mellan de fyra under körning**, och det aktuella skrivs på undre skärmen. Skriv in rätt siffra som startvärde i `main.rs` när du sett vilken det är. |
 | UV:ns v-riktning | `ymer_pica::tile_rgba8` | Ingen vändning görs. Kommer texturerna upp och ner är det raden som skriver `out[to..]` som ska läsa `height - 1 - y`. |
 | Byteordningen ABGR | samma funktion | Dokumentationen säger `Rgba8`; hårdvaran lagrar ABGR. Är rött och blått utbytta är det de fyra raderna. |
-| Alfablandning | `draw` | Ingen blandning sätts upp. Listen i skärmrymd har alfa 0.85 och blir troligen ogenomskinlig. |
 
-Ordningen i tabellen är den jag skulle felsöka i. Skärmrotationen avgör
-om något ritas alls; resten avgör om det ritas *rätt*.
-
-En sak till som inte går att veta utan hårdvara: shadern i
-`assets/ymer.v.pica` är skriven men aldrig assemblerad. `picasso` är
-noggrann med swizzles och registerbredder, så räkna med ett par
-rättningar där första gången.
+Och shadern i `assets/ymer.v.pica` är skriven men aldrig assemblerad.
+`picasso` är noggrann med swizzles och registerbredder, så räkna med ett
+par rättningar där första gången — de tre nya UV-raderna är de färskaste
+och därmed de mest misstänkta.
 
 ## När det inte startar
 

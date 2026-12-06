@@ -32,7 +32,10 @@
 ; är, och det är precis den sortens detalj som går sönder tyst.
 .fvec mvp[4]            ; modell * vy * projektion
 .fvec model[4]          ; modellens rotation och skala; rad 3 oanvänd
-.fvec params[4]         ; rad 0 = riktning mot ljuset, rad 1 = materialfärg
+; rad 0 = riktning mot ljuset
+; rad 1 = materialfärg
+; rad 2 = spritesheet-rutan, (offset_u, offset_v, skala_u, skala_v)
+.fvec params[4]
 
 ; --- konstanter --------------------------------------------------------
 ;   x = 0.09  (himmelstermen)
@@ -81,6 +84,15 @@
     mul outclr, r3.xxxx, params[1]
     mov outclr.w, params[1].w
 
-    mov outuv, inuv
+    ; UV: rutan ur ett spritesheet. `uv * skala + offset`, alltså
+    ; params[2].zw gånger inuv plus params[2].xy. Hela texturen är
+    ; [0, 0, 1, 1], så 3D-fallet går oförändrat igenom.
+    ;
+    ; Utan de här tre raderna ritas varje sprite med hela arket som
+    ; textur. Det ser inte ut som ett UV-fel utan som fel bild.
+    mul r4.xy, params[2].zwzw, inuv
+    add outuv.xy, params[2].xyxy, r4
+    ; z = 0, w = 1 ur konstantvektorn, så texcoord0 är komplett.
+    mov outuv.zw, konstanter.zwzw
     end
 .end

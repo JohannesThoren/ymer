@@ -20,8 +20,14 @@
 //! laddas, inte när den ritas.
 //!
 //! **Skärmen är roterad.** Framebufferten är 240x400, inte 400x240.
-//! `citro3d::math::Projection` känner till det genom `AspectRatio` och
-//! `ScreenOrientation`.
+//! Kvartsvarvet läggs på i `ymer_pica::quarter_turns` och vilket av de
+//! fyra som är rätt är en parameter, inte en gissning — se `Screen`.
+//!
+//! **Djupet går baklänges.** citro3d ställer in `C3D_DepthMap(-1, 0)`
+//! och `GPU_GREATER`, alltså närplanet på 1 och fjärran på 0, medan
+//! motorn projicerar som wgpu: 0 nära, 1 bort.
+//! `ymer_pica::clip_correction` rättar det, och rättningen är testad på
+//! x86 i stället för gissad här.
 
 use std::collections::HashMap;
 
@@ -30,6 +36,7 @@ use citro3d::buffer;
 use citro3d::macros::include_shader;
 use citro3d::math::{FVec4, Matrix4};
 use citro3d::render::Target;
+use citro3d::render::effect::CullMode;
 use citro3d::texenv;
 use citro3d::texture;
 use citro3d::{Instance, shader};
@@ -84,6 +91,43 @@ fn matrix(rows: [[f32; 4]; 4]) -> Matrix4 {
 /// Skilt från `Instance` med flit. `render_frame_with` lånar instansen
 /// under hela framen, så en `draw` som satt på samma struct hade inte
 /// gått att anropa inifrån slingan. Med två fält lånas de var för sig.
+/// Hur en lista ska behandla djupbufferten.
+///
+/// Samma tre lägen som wgpu-backenden och mjukvarurasteriseraren har.
+/// De finns inte i citro3d:s säkra API, så de sätts med `C3D_DepthTest`
+/// direkt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Depth {
+    /// Ogenomskinlig geometri: testa och skriv.
+    TestWrite,
+    /// Genomskinligt: testa, men skriv inte — annars skymmer det första
+    /// genomskinliga objektet dem bakom sig.
+    TestOnly,
+    /// Gizmos och gränssnitt: syns alltid.
+    Ignore,
+}
+
+impl Depth {
+    /// Lägger om djuptestet.
+    ///
+    /// `GPU_GREATER` är citro3d:s eget val, satt i `C3D_Init` och
+    /// återställt efter varje frame. Det står här igen i stället för att
+    /// förlitas på, för raden blir läsbar och felet om citro3d byter
+    /// synligt i en diff.
+    fn apply(self) {
+        let (enable, mask) = match self {
+            Self::TestWrite => (true, ctru_sys::GPU_WRITE_ALL),
+            Self::TestOnly => (true, ctru_sys::GPU_WRITE_COLOR),
+            Self::Ignore => (false, ctru_sys::GPU_WRITE_COLOR),
+        };
+        // SÄKERHET: sätter bara global GPU-tillstånd, som
+        // `Frame::set_cull_face` gör med `C3D_CullFace`.
+        unsafe {
+            citro3d_sys::C3D_DepthTest(enable, ctru_sys::GPU_GREATER, mask);
+        }
+    }
+}
+
 pub struct Resources {
     program: shader::Program,
     uniforms: Uniforms,
@@ -91,6 +135,13 @@ pub struct Resources {
     meshes: Vec<Mesh>,
     textures: HashMap<u32, texture::Texture>,
     next_texture: u32,
+    /// En vit 8x8 att binda när ett ritobjekt saknar textur.
+    ///
+    /// Inte en bekvämlighet: `Frame::draw_elements` *panikar* om
+    /// kombinatorn läser en texturenhet som inte bundits den här framen.
+    /// Ett otexturerat objekt — eller ett med ett id som inte finns —
+    /// hade alltså tagit ner programmet, inte ritats fel.
+    white: TextureId,
 }
 
 /// Renderaren.
@@ -123,16 +174,22 @@ impl Citro3dBackend {
         attr_info.add_loader(attrib::Register::V1, attrib::Format::Float, 3)?;
         attr_info.add_loader(attrib::Register::V2, attrib::Format::Float, 2)?;
 
+        let mut resources = Resources {
+            program,
+            uniforms,
+            attr_info,
+            meshes: Vec::new(),
+            textures: HashMap::new(),
+            next_texture: 0,
+            // Fylls på nästa rad. Den vita texturen är det första som
+            // laddas, så den får id 0 — samma id som `TEXTURE_NONE`.
+            white: TextureId(0),
+        };
+        resources.white = resources.upload(&[255u8; 8 * 8 * 4], 8, 8, "vit");
+
         Ok(Self {
             instance,
-            resources: Resources {
-                program,
-                uniforms,
-                attr_info,
-                meshes: Vec::new(),
-                textures: HashMap::new(),
-                next_texture: 0,
-            },
+            resources,
             width,
             height,
         })
@@ -140,6 +197,11 @@ impl Citro3dBackend {
 
     pub fn instance_mut(&mut self) -> &mut Instance {
         &mut self.instance
+    }
+
+    /// Den vita reservtexturen, för ritobjekt utan egen.
+    pub fn white(&self) -> TextureId {
+        self.resources.white
     }
 
     /// Instansen och resurserna var för sig.
@@ -164,9 +226,21 @@ impl Resources {
     /// Skilt från [`Backend::render`], som inte får något mål: på en 3DS
     /// äger anroparen skärmarna, och samma lista ritas ofta till både
     /// övre och undre skärmen.
-    pub fn draw(&self, frame: &mut citro3d::render::Frame, list: &RenderList, screen: Screen) {
+    pub fn draw(
+        &self,
+        frame: &mut citro3d::render::Frame,
+        list: &RenderList,
+        screen: Screen,
+        turns: u8,
+    ) {
         frame.bind_program(&self.program);
         frame.set_attr_info(&self.attr_info);
+
+        // citro3d startar med `GPU_CULL_BACK_CCW`. Motorn ritar med
+        // `cull_mode: None` och mjukvarurasteriseraren tar båda
+        // vridningarna, så marken — en enda quad — hade försvunnit här
+        // och bara här. Exakt samma fel som rasteriseraren hade.
+        frame.set_cull_face(CullMode::None);
 
         // Kombinatorn ersätter fragment-shadern: textur gånger den färg
         // vertexshadern räknade fram. Otexturerade objekt binder den vita
@@ -185,21 +259,68 @@ impl Resources {
         // slipper göra det en gång per vertex.
         let light = (-list.light_dir).normalize_or_zero();
 
-        let projection = screen.projection(list.view_proj);
+        let camera = ymer_pica::camera(list.view_proj, turns);
 
-        for item in list.items.iter().chain(&list.sprite_items) {
-            self.draw_item(frame, item, projection, light);
+        // Ordningen är listans, och djupläget byter en gång per lista
+        // och inte en gång per objekt.
+        Depth::TestWrite.apply();
+        for item in &list.items {
+            self.draw_item(frame, item, camera, light);
         }
+
+        Depth::TestOnly.apply();
+        for item in &list.sprite_items {
+            self.draw_item(frame, item, camera, light);
+        }
+
+        Depth::Ignore.apply();
         for item in &list.overlay_items {
-            self.draw_item(frame, item, projection, light);
+            self.draw_item(frame, item, camera, light);
         }
 
         // Gränssnittet i skärmrymd: transformen är redan pixlar, så bara
-        // den ortografiska matrisen läggs på.
-        let ortho = screen.ortho();
+        // pixelmatrisen läggs på. Djupläget är kvar på `Ignore`.
+        let (width, height) = screen.size();
+        let ui = ymer_pica::ui_camera(width, height, turns);
         for item in &list.ui_items {
-            self.draw_item(frame, item, ortho, light);
+            self.draw_item(frame, item, ui, light);
         }
+    }
+
+    /// Laddar upp en textur och ger den ett id. Fel skrivs ut och ger
+    /// den vita texturens id, så ett ritobjekt alltid har något att
+    /// binda.
+    fn upload(&mut self, rgba: &[u8], width: u32, height: u32, label: &str) -> TextureId {
+        let tiled = match ymer_pica::tile_rgba8(rgba, width, height) {
+            Ok(tiled) => tiled,
+            Err(err) => {
+                eprintln!("texturen \"{label}\" duger inte åt PICA200: {err}");
+                return self.white;
+            }
+        };
+
+        let params = texture::TextureParameters::new_2d(
+            width as u16,
+            height as u16,
+            texture::ColorFormat::Rgba8,
+        );
+        let Ok(mut texture) = texture::Texture::new(params) else {
+            eprintln!("kunde inte skapa texturen \"{label}\"");
+            return self.white;
+        };
+        if let Err(err) = texture.load_image(&tiled, texture::Face::default()) {
+            eprintln!("kunde inte ladda texturen \"{label}\": {err}");
+            return self.white;
+        }
+        // Närmaste granne: samma som mjukvarurenderaren, så att de två
+        // går att jämföra. Linjär filtrering finns och är nästa steg.
+        texture.set_filter(texture::Filter::Nearest, texture::Filter::Nearest);
+        texture.set_wrap(texture::Wrap::Repeat, texture::Wrap::Repeat);
+
+        let id = self.next_texture;
+        self.next_texture += 1;
+        self.textures.insert(id, texture);
+        TextureId(id)
     }
 
     fn draw_item(
@@ -221,21 +342,31 @@ impl Resources {
             self.uniforms.model,
             &matrix([model[0], model[1], model[2], [0.0, 0.0, 0.0, 1.0]]),
         );
+        let [u_offset, v_offset, u_scale, v_scale] = item.uv_transform;
         frame.bind_vertex_uniform(
             self.uniforms.params,
             &matrix([
                 [light.x, light.y, light.z, 0.0],
                 [item.color.r, item.color.g, item.color.b, item.color.a],
-                [0.0; 4],
+                // Spritesheet-rutan. Shadern räknar `uv * zw + xy`, så
+                // `[0, 0, 1, 1]` betyder hela texturen.
+                [u_offset, v_offset, u_scale, v_scale],
                 [0.0; 4],
             ]),
         );
 
-        if let Some(texture) = self.textures.get(&item.texture.0) {
+        // Måste bindas varje objekt, och *något* måste bindas:
+        // `draw_elements` panikar om kombinatorn läser en enhet som
+        // inte fick en textur den här framen.
+        let texture = self
+            .textures
+            .get(&item.texture.0)
+            .or_else(|| self.textures.get(&self.white.0));
+        if let Some(texture) = texture {
             frame.bind_texture(texture::Index::Texture0, texture);
         }
 
-        let _ = frame.draw_elements(buffer::Primitive::Triangles, &mesh.info, &mesh.indices);
+        frame.draw_elements(buffer::Primitive::Triangles, &mesh.info, &mesh.indices);
     }
 }
 
@@ -257,35 +388,14 @@ impl Screen {
         }
     }
 
+    /// Skärmens proportioner, för en kamera som byggs här i stället för
+    /// av motorn. Oanvänd så länge `RenderList` kommer färdigprojicerad.
+    #[allow(dead_code)]
     fn aspect(self) -> citro3d::math::AspectRatio {
         match self {
             Self::Top => citro3d::math::AspectRatio::TopScreen,
             Self::Bottom => citro3d::math::AspectRatio::BottomScreen,
         }
-    }
-
-    /// Scenens kamera, med skärmens rotation pålagd.
-    ///
-    /// `RenderList::view_proj` är byggd för en vanlig skärm. Rotationen
-    /// läggs på här i stället för att smyga in i varje spel.
-    fn projection(self, view_proj: Mat4) -> Mat4 {
-        let rotation = Mat4::from_rotation_z(core::f32::consts::FRAC_PI_2);
-        let _ = self.aspect();
-        rotation * view_proj
-    }
-
-    /// Gränssnittets matris: pixlar in, klippkoordinater ut, roterad.
-    fn ortho(self) -> Mat4 {
-        let (width, height) = self.size();
-        // Samma handbyggda matris som motorns skärmrymdspass: x 0..bredd
-        // till -1..1, y 0..höjd till 1..-1. Sedan skärmens kvartsvarv.
-        let pixels = Mat4::from_cols_array_2d(&[
-            [2.0 / width as f32, 0.0, 0.0, 0.0],
-            [0.0, -2.0 / height as f32, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [-1.0, 1.0, 0.0, 1.0],
-        ]);
-        Mat4::from_rotation_z(core::f32::consts::FRAC_PI_2) * pixels
     }
 }
 
@@ -337,31 +447,7 @@ impl Backend for Citro3dBackend {
     }
 
     fn add_texture(&mut self, rgba: &[u8], width: u32, height: u32, label: &str) -> TextureId {
-        let id = self.resources.next_texture;
-        self.resources.next_texture += 1;
-
-        let tiled = match ymer_pica::tile_rgba8(rgba, width, height) {
-            Ok(tiled) => tiled,
-            Err(err) => {
-                eprintln!("texturen \"{label}\" duger inte åt PICA200: {err}");
-                return TextureId(id);
-            }
-        };
-
-        let params =
-            texture::TextureParameters::new_2d(width as u16, height as u16, texture::ColorFormat::Rgba8);
-        let Ok(mut texture) = texture::Texture::new(params) else {
-            eprintln!("kunde inte skapa texturen \"{label}\"");
-            return TextureId(id);
-        };
-        let _ = texture.load_image(&tiled, texture::Face::default());
-        // Närmaste granne: samma som mjukvarurenderaren, så att de två
-        // går att jämföra. Linjär filtrering finns och är nästa steg.
-        texture.set_filter(texture::Filter::Nearest, texture::Filter::Nearest);
-        texture.set_wrap(texture::Wrap::Repeat, texture::Wrap::Repeat);
-
-        self.resources.textures.insert(id, texture);
-        TextureId(id)
+        self.resources.upload(rgba, width, height, label)
     }
 
     fn update_texture(&mut self, id: TextureId, rgba: &[u8], width: u32, height: u32) -> bool {
