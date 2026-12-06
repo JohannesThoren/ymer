@@ -7,15 +7,19 @@ license-file.workspace = true
 description = "Mods och skriptvärd som API: trait, fel, gränser och modpaket (mapp eller .pak). Bygger för wasm32 och beror inte på någon skriptmotor."
 
 [features]
-default = ["pak"]
+default = ["pak", "art"]
 # Läs och skriv modpaket som .pak (ymer-pak).
 pak = ["dep:ymer-pak"]
+# Läs `art/*.png` ur modpaket som namngivna bilder.
+art = ["dep:image"]
 
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
 ymer-pak = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+image = { workspace = true }

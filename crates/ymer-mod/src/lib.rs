@@ -9,8 +9,12 @@
 
 use std::fmt;
 
+#[cfg(feature = "art")]
+mod art;
 mod pack;
 
+#[cfg(feature = "art")]
+pub use art::{ArtError, ArtImage, MAX_IMAGES, MAX_SIDE, load_art};
 pub use pack::{ModError, ModManifest, ModPack};
 
 /// Gränser för ett enskilt skriptanrop.
