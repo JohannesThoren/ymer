@@ -133,6 +133,85 @@ pub fn rows(matrix: Mat4) -> [[f32; 4]; 4] {
     out
 }
 
+// ------------------------------------------------------------- klipprymd
+
+/// Rättar motorns klipprymd till PICA200:s.
+///
+/// Motorn projicerar som Direct3D och wgpu gör: `z` i klipprymden går
+/// från 0 vid närplanet till 1 vid fjärran, och djuptestet är `Less` mot
+/// en buffert rensad till 1.
+///
+/// PICA200 gör tvärtom, och det är inte en smaksak utan vad citro3d
+/// ställer in vid start och återställer efter varje frame:
+///
+/// ```text
+/// C3D_DepthMap(true, -1.0, 0.0)                     // djup = -z
+/// C3D_DepthTest(true, GPU_GREATER, GPU_WRITE_ALL)   // störst vinner
+/// ```
+///
+/// Med `scale = -1` vill hårdvaran ha `z` i −1..0, och eftersom djupet
+/// negeras och testet är `GREATER` mot en buffert rensad till 0 är det
+/// *närmast* som har det största djupet. Alltså: närplanet −1, fjärran 0.
+///
+/// Omräkningen är `z' = z − w`, alltså z-raden minus w-raden. Den rör
+/// inte `x`, `y` eller `w`, så den går att lägga på en färdig
+/// `view_proj` utan att veta hur kameran såg ut.
+///
+/// Utan den här matrisen renderas scenen bakvänd i djupled: det som är
+/// längst bort ritas över det som är närmast, och halva djupintervallet
+/// ligger utanför det hårdvaran accepterar. Det ser inte ut som ett
+/// djupfel — det ser ut som att meshar är trasiga.
+pub fn clip_correction() -> Mat4 {
+    Mat4::from_cols(
+        ymer_core::Vec4::X,
+        ymer_core::Vec4::Y,
+        ymer_core::Vec4::Z,
+        ymer_core::Vec4::new(0.0, 0.0, -1.0, 1.0),
+    )
+}
+
+/// Skärmens kvartsvarv, `turns` steg moturs.
+///
+/// Båda skärmarna sitter vridna: framebufferten är 240x400 och dess
+/// `(0, 0)` är skärmens fysiska nedre vänstra hörn. Någonstans måste ett
+/// kvartsvarv läggas på, och citro3d gör det själv i `Mtx_PerspTilt` —
+/// men den vägen kräver att projektionen byggs av citro3d, och motorn
+/// lämnar ifrån sig en färdig `view_proj`.
+///
+/// Vilket av de fyra varven som är rätt beror på hur framebuffertens
+/// axlar faller ut mot NDC, och det är en enda bit information som en
+/// konsol svarar på direkt och som inte går att läsa ur citro3d:s
+/// källkod. Därför är den en parameter och inte en konstant: demon låter
+/// en knapp stega mellan de fyra, så frågan avgörs i en körning i
+/// stället för i ett bygge per gissning.
+pub fn quarter_turns(turns: u8) -> Mat4 {
+    Mat4::from_rotation_z(turns as f32 % 4.0 * core::f32::consts::FRAC_PI_2)
+}
+
+/// Kameramatris för PICA: motorns `view_proj`, rättad och vriden.
+pub fn camera(view_proj: Mat4, turns: u8) -> Mat4 {
+    quarter_turns(turns) * clip_correction() * view_proj
+}
+
+/// Gränssnittets matris: pixlar in, PICA:s klipprymd ut.
+///
+/// Origo uppe till vänster, `x` åt höger och `y` nedåt, precis som
+/// motorns skärmrymdspass. `z` sätts till −1 oavsett vad som kommer in,
+/// alltså närplanet, så att gränssnittet alltid vinner djuptestet.
+///
+/// Det sista är inte kosmetika. En handbyggd ortomatris som låter `z`
+/// vara 0 ger `GREATER` mot en buffert rensad till 0, och då ritas
+/// gränssnittet aldrig — inte skymt, utan borta.
+pub fn ui_camera(width: u32, height: u32, turns: u8) -> Mat4 {
+    let pixels = Mat4::from_cols(
+        ymer_core::Vec4::new(2.0 / width as f32, 0.0, 0.0, 0.0),
+        ymer_core::Vec4::new(0.0, -2.0 / height as f32, 0.0, 0.0),
+        ymer_core::Vec4::ZERO,
+        ymer_core::Vec4::new(-1.0, 1.0, -1.0, 1.0),
+    );
+    quarter_turns(turns) * pixels
+}
+
 /// Modellmatrisens övre 3x3, radvis, för normalen.
 pub fn normal_rows(matrix: Mat4) -> [[f32; 4]; 3] {
     let full = rows(matrix);
@@ -327,5 +406,117 @@ mod tests {
         let word = color_word(ymer_core::Color::rgba(0.5, 0.5, 0.5, 1.0));
         let red = (word >> 24) & 0xFF;
         assert!((186..=190).contains(&red), "blev {red}");
+    }
+}
+
+#[cfg(test)]
+mod klipprymd {
+    use super::*;
+    use ymer_core::{Vec3, Vec4};
+
+    /// Motorns projektion, som den byggs i `ymer-core` och i editorn.
+    fn engine_projection() -> Mat4 {
+        ymer_core::glam::camera::rh::proj::directx::perspective(
+            60f32.to_radians(),
+            400.0 / 240.0,
+            NEAR,
+            FAR,
+        )
+    }
+
+    const NEAR: f32 = 0.1;
+    const FAR: f32 = 100.0;
+
+    fn ndc(matrix: Mat4, point: Vec3) -> Vec4 {
+        let clip = matrix * point.extend(1.0);
+        clip / clip.w
+    }
+
+    /// Premissen för hela rättningen. Går motorn någon gång över till
+    /// omvänd Z eller OpenGL-intervall ska det här testet falla, inte
+    /// bilden på en konsol.
+    #[test]
+    fn the_engine_projects_depth_into_zero_to_one_with_the_near_plane_at_zero() {
+        let projection = engine_projection();
+        let near = ndc(projection, Vec3::new(0.0, 0.0, -NEAR));
+        let far = ndc(projection, Vec3::new(0.0, 0.0, -FAR));
+        assert!(near.z.abs() < 1e-4, "närplanet blev {}", near.z);
+        assert!((far.z - 1.0).abs() < 1e-4, "fjärran blev {}", far.z);
+    }
+
+    #[test]
+    fn the_correction_puts_the_near_plane_at_minus_one_and_the_far_plane_at_zero() {
+        let matrix = clip_correction() * engine_projection();
+        let near = ndc(matrix, Vec3::new(0.0, 0.0, -NEAR));
+        let far = ndc(matrix, Vec3::new(0.0, 0.0, -FAR));
+        assert!((near.z + 1.0).abs() < 1e-4, "närplanet blev {}", near.z);
+        assert!(far.z.abs() < 1e-4, "fjärran blev {}", far.z);
+    }
+
+    /// Djupet hårdvaran jämför är `-z`, och testet är `GREATER`. Alltså
+    /// måste det närmare av två punkter ge det större djupet — annars
+    /// ritas scenen bakvänd.
+    #[test]
+    fn nearer_geometry_gets_the_greater_hardware_depth() {
+        let matrix = clip_correction() * engine_projection();
+        let depth = |z: f32| -ndc(matrix, Vec3::new(0.0, 0.0, z)).z;
+        assert!(
+            depth(-2.0) > depth(-20.0),
+            "2 m gav {}, 20 m gav {}",
+            depth(-2.0),
+            depth(-20.0)
+        );
+        // Och allt ligger i 0..1, som en djupbuffert kan lagra.
+        for z in [-NEAR, -1.0, -10.0, -FAR] {
+            let value = depth(z);
+            assert!((0.0..=1.0).contains(&value), "z = {z} gav djup {value}");
+        }
+    }
+
+    /// Rättningen rör bara djupet. Gick den på `x` eller `w` skulle
+    /// perspektivet ändras, och det är inte vad den är till för.
+    #[test]
+    fn the_correction_leaves_the_picture_alone() {
+        let projection = engine_projection();
+        let corrected = clip_correction() * projection;
+        let point = Vec3::new(1.3, -0.7, -4.0);
+        let before = ndc(projection, point);
+        let after = ndc(corrected, point);
+        assert!((before.x - after.x).abs() < 1e-5);
+        assert!((before.y - after.y).abs() < 1e-5);
+    }
+
+    #[test]
+    fn four_quarter_turns_is_no_turn_at_all() {
+        for turns in [0u8, 4] {
+            let matrix = quarter_turns(turns);
+            assert!(
+                matrix.abs_diff_eq(Mat4::IDENTITY, 1e-5),
+                "{turns} varv blev {matrix:?}"
+            );
+        }
+        // Ett varv ska flytta +x till +y, inte spegla bilden.
+        let one = quarter_turns(1) * Vec4::new(1.0, 0.0, 0.0, 1.0);
+        assert!(one.y > 0.9, "ett varv gav {one:?}");
+        assert!(quarter_turns(1).determinant() > 0.0, "varvet speglar");
+    }
+
+    #[test]
+    fn the_ui_matrix_maps_pixels_to_corners_and_pins_depth_to_the_near_plane() {
+        let matrix = ui_camera(400, 240, 0);
+        let top_left = matrix * Vec4::new(0.0, 0.0, 0.0, 1.0);
+        let bottom_right = matrix * Vec4::new(400.0, 240.0, 0.0, 1.0);
+
+        assert!((top_left.x + 1.0).abs() < 1e-5, "{top_left:?}");
+        assert!((top_left.y - 1.0).abs() < 1e-5, "{top_left:?}");
+        assert!((bottom_right.x - 1.0).abs() < 1e-5, "{bottom_right:?}");
+        assert!((bottom_right.y + 1.0).abs() < 1e-5, "{bottom_right:?}");
+
+        // Närplanet, oavsett vilket z som kom in.
+        for z in [0.0, 5.0, -3.0] {
+            let point = matrix * Vec4::new(10.0, 10.0, z, 1.0);
+            assert!((point.z + 1.0).abs() < 1e-5, "z = {z} gav {point:?}");
+            assert!((point.w - 1.0).abs() < 1e-5, "z = {z} gav {point:?}");
+        }
     }
 }
