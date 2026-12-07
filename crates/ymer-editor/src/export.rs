@@ -1,6 +1,6 @@
 //! Export: turns a project into a release layout (runner + `game.pak`).
 
-use crate::project::Project;
+use crate::project::{PAK_FILE, Project, exe_file_name};
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -31,6 +31,7 @@ pub fn export_pak_with_scene(
     out_pak: &Path,
     scene: Option<(&str, Vec<u8>)>,
 ) -> Result<()> {
+    check_start_scene(project)?;
     let manifest = project.game_manifest();
     let module = std::fs::read(module_wasm)
         .with_context(|| format!("cannot read the game module {}", module_wasm.display()))?;
@@ -98,6 +99,26 @@ pub fn parse_wasm_artifact(output: &str, manifest: &Path) -> Option<PathBuf> {
         }
     }
     matching.or_else(|| if cdylibs.len() == 1 { cdylibs.pop() } else { None })
+}
+
+fn path_parts(path: &str) -> Vec<&str> {
+    path.split('/').filter(|p| !p.is_empty() && *p != ".").collect()
+}
+
+/// The start scene must lie in a directory the pak includes, or the exported
+/// game could not find it.
+fn check_start_scene(project: &Project) -> Result<()> {
+    let scene = path_parts(&project.start_scene);
+    let inside = [&project.scenes_dir, &project.textures_dir, &project.prefabs_dir].iter().any(|dir| {
+        let dir = path_parts(dir);
+        scene.len() > dir.len() && scene.starts_with(&dir)
+    });
+    ensure!(
+        inside,
+        "start_scene {:?} is not inside the scenes, textures or prefabs directory, so it would not be in the exported game",
+        project.start_scene
+    );
+    Ok(())
 }
 
 /// Builds the project's cargo package for wasm32 and returns the `.wasm`.
@@ -197,18 +218,15 @@ pub fn export_game_with_scene(
         "runner executable not found: {} (pass one with --runner)",
         runner_exe.display()
     );
+    check_start_scene(project)?;
     let module = match &options.module {
         Some(path) => path.clone(),
         None => build_module(project)?,
     };
     std::fs::create_dir_all(out_dir)
         .with_context(|| format!("cannot create {}", out_dir.display()))?;
-    export_pak_with_scene(project, &module, &out_dir.join("game.pak"), scene)?;
-    let file_name: String = project
-        .name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') { c } else { '_' })
-        .collect();
+    export_pak_with_scene(project, &module, &out_dir.join(PAK_FILE), scene)?;
+    let file_name = exe_file_name(&project.name);
     let exe = out_dir.join(if cfg!(windows) { format!("{file_name}.exe") } else { file_name });
     // `fs::copy` keeps the permission bits, so the executable bit survives.
     std::fs::copy(runner_exe, &exe)

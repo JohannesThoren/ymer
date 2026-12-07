@@ -339,3 +339,64 @@ mod f11 {
         assert_eq!(near[0].missing, ["a module component"]);
     }
 }
+
+// ------------------------------------------------------------------ F12
+
+mod f12 {
+    use std::path::Path;
+    use ymer_editor::export::{ExportOptions, export_game, export_pak};
+    use ymer_editor::project::Project;
+
+    fn edit(root: &Path, from: &str, to: &str) {
+        let file = root.join("project.ymer");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(&file, text.replace(from, to)).unwrap();
+    }
+
+    #[test]
+    fn a_dot_directory_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        Project::create(&dir.path().join("p"), "p").unwrap();
+        for bad in [".", "./", "scenes/.."] {
+            let root = dir.path().join("p");
+            let text = std::fs::read_to_string(root.join("project.ymer")).unwrap();
+            edit(&root, "textures_dir: \"textures\"", &format!("textures_dir: {bad:?}"));
+            let err = Project::open(&root).unwrap_err();
+            assert!(format!("{err:#}").contains("textures_dir"), "{bad}: {err:#}");
+            std::fs::write(root.join("project.ymer"), text).unwrap();
+        }
+    }
+
+    #[test]
+    fn names_that_collide_with_the_pak_or_leave_the_directory_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, bad) in ["game.pak", "Game.Pak", ".", "..", " .. "].into_iter().enumerate() {
+            let err = Project::create(&dir.path().join(format!("p{i}")), bad).unwrap_err();
+            assert!(format!("{err:#}").contains("name"), "{bad}: {err:#}");
+        }
+        // A name that sanitizes to a collision is caught as well.
+        assert!(Project::create(&dir.path().join("q"), "game.pak").is_err());
+        assert!(Project::create(&dir.path().join("ok"), "game.pak2").is_ok());
+    }
+
+    #[test]
+    fn export_refuses_a_start_scene_outside_the_exported_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        Project::create(&root, "p").unwrap();
+        std::fs::create_dir_all(root.join("levels")).unwrap();
+        std::fs::write(root.join("levels/one.scene"), "Scene(entities: [])").unwrap();
+        edit(&root, "scenes/main.scene", "levels/one.scene");
+        let project = Project::open(&root).unwrap();
+        let wasm = dir.path().join("m.wasm");
+        std::fs::write(&wasm, b"\0asm\x01\0\0\0").unwrap();
+        let err = export_pak(&project, &wasm, &dir.path().join("game.pak")).unwrap_err();
+        assert!(format!("{err:#}").contains("start_scene"), "{err:#}");
+        let runner = dir.path().join("runner");
+        std::fs::write(&runner, b"r").unwrap();
+        let opts = ExportOptions { module: Some(wasm) };
+        let err = export_game(&project, &runner, &dir.path().join("out"), &opts).unwrap_err();
+        assert!(format!("{err:#}").contains("start_scene"), "{err:#}");
+    }
+}

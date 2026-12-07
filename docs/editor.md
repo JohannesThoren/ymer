@@ -77,6 +77,11 @@ Run the commands from the project directory (`new` from its parent).
    space replaced by `_`. The runner is the `ymer-runner` binary next to the
    `ymer` executable unless `--runner` is given.
 
+`project.ymer` is rejected when a directory path is the project root itself
+(`.`), when the project name makes the executable name `.`, `..` or `game.pak`
+(case-insensitive), and export fails with a clear error when `start_scene` is
+not inside the scenes, textures or prefabs directory.
+
 A release is therefore two files: the runner and `game.pak`. Updating the engine
 of a released game means replacing the runner.
 

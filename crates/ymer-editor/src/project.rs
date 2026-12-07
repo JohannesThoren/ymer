@@ -12,6 +12,8 @@ pub const PROJECT_FILE: &str = "project.ymer";
 /// The `project.ymer` format version this editor understands.
 pub const FORMAT: u32 = 1;
 pub const DEFAULT_START_SCENE: &str = "scenes/main.scene";
+/// The pak file export writes next to the executable.
+pub const PAK_FILE: &str = "game.pak";
 pub const DEFAULT_GAME_MODULE: &str = "build/game.wasm";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,6 +147,17 @@ impl Project {
 
     fn validate(&self) -> Result<()> {
         ensure!(!self.name.trim().is_empty(), "name must not be empty");
+        let file_name = exe_file_name(&self.name);
+        ensure!(
+            file_name != "." && file_name != "..",
+            "name {:?} cannot name the exported executable",
+            self.name
+        );
+        ensure!(
+            !file_name.eq_ignore_ascii_case(PAK_FILE),
+            "name {:?} would make the exported executable collide with {PAK_FILE}",
+            self.name
+        );
         let mut paths = vec![
             ("start_scene", &self.start_scene),
             ("scenes_dir", &self.scenes_dir),
@@ -189,6 +202,16 @@ impl Project {
     }
 }
 
+/// The file name export gives the runner copy (without `.exe`): the project
+/// name with characters other than letters, digits, `-`, `_`, `.` and space
+/// replaced by `_`.
+pub fn exe_file_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') { c } else { '_' })
+        .collect()
+}
+
 /// Paths in the file are relative, use '/' and stay inside the project.
 fn check_relative(field: &str, value: &str) -> Result<()> {
     ensure!(!value.trim().is_empty(), "{field} must not be empty");
@@ -196,6 +219,10 @@ fn check_relative(field: &str, value: &str) -> Result<()> {
     ensure!(
         !value.starts_with('/') && !value.contains(':'),
         "{field} must be a relative path (got {value:?})"
+    );
+    ensure!(
+        value.split('/').any(|part| !part.is_empty() && part != "."),
+        "{field} must name a path inside the project, not the project root itself (got {value:?})"
     );
     ensure!(
         !value.split('/').any(|part| part == ".."),
