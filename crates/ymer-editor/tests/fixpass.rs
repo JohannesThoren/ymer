@@ -113,3 +113,24 @@ fn f5_a_failed_save_stops_play_and_is_reported() {
     assert!(gui.state().status().contains("cannot write"), "{}", gui.state().status());
 }
 
+// ------------------------------------------------------------------ F6
+
+#[test]
+fn f6_export_ships_the_edited_scene_not_the_saved_one() {
+    let fx = Fixture::new();
+    let mut state = fx.state().with_runner(fx.runner());
+    state.add_entity().unwrap();
+    assert!(state.is_dirty());
+    let mut gui = EditorGui::new(state);
+    clicked(&mut gui, "export");
+    assert!(gui.state().status().starts_with("Exported"), "{}", gui.state().status());
+    let pak = PakArchive::open(&fx.root().join("export/game.pak")).unwrap();
+    let text = String::from_utf8(pak.read("scenes/main.scene").unwrap()).unwrap();
+    let scene = Scene::from_ron(&text).unwrap();
+    assert_eq!(scene.entities.len(), 1, "the unsaved entity must be in the pak");
+    // The file on disk is still the saved scene.
+    assert_eq!(Scene::load(fx.root().join("scenes/main.scene")).unwrap().entities.len(), 0);
+}
+
+#[allow(dead_code)]
+fn _unused(_: &Path) {}

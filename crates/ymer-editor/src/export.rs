@@ -107,6 +107,19 @@ pub fn export_game(
     out_dir: &Path,
     options: &ExportOptions,
 ) -> Result<()> {
+    export_game_with_scene(project, runner_exe, out_dir, options, None)
+}
+
+/// Like [`export_game`], with `scene` (path relative to the project root and
+/// its RON text) replacing that file's content in the pak: the editor exports
+/// the edited, possibly unsaved, scene like Play runs it.
+pub fn export_game_with_scene(
+    project: &Project,
+    runner_exe: &Path,
+    out_dir: &Path,
+    options: &ExportOptions,
+    scene: Option<(&str, Vec<u8>)>,
+) -> Result<()> {
     ensure!(
         runner_exe.is_file(),
         "runner executable not found: {} (pass one with --runner)",
@@ -118,7 +131,7 @@ pub fn export_game(
     };
     std::fs::create_dir_all(out_dir)
         .with_context(|| format!("cannot create {}", out_dir.display()))?;
-    export_pak(project, &module, &out_dir.join("game.pak"))?;
+    export_pak_with_scene(project, &module, &out_dir.join("game.pak"), scene)?;
     let file_name: String = project
         .name
         .chars()

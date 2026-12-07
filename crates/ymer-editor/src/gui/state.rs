@@ -16,7 +16,7 @@ use ymer_script::{ComponentDesc, Description, FieldType, GameModule, Scalar};
 use super::code::{self, SystemMatch};
 use super::edit::{self, InspectorItem};
 use super::viewport::{self, Bounds, Pickable};
-use crate::export::{ExportOptions, build_module, export_game, export_pak_with_scene};
+use crate::export::{ExportOptions, build_module, export_game_with_scene, export_pak_with_scene};
 use crate::project::Project;
 
 /// The runner binary `export` looks for next to the editor executable.
@@ -394,7 +394,16 @@ impl EditorState {
         };
         let out = self.project.root().join("export");
         let options = ExportOptions { module: self.module_override.clone() };
-        self.status = match export_game(&self.project, &runner, &out, &options) {
+        // The edited scene replaces the start scene's file, saved or not, as in Play.
+        let scene = match self.scene.to_ron() {
+            Ok(text) => (self.project.start_scene.clone(), text.into_bytes()),
+            Err(err) => {
+                self.status = format!("Export failed: {err:#}");
+                return;
+            }
+        };
+        let result = export_game_with_scene(&self.project, &runner, &out, &options, Some((&scene.0, scene.1)));
+        self.status = match result {
             Ok(()) => format!("Exported to {}", out.display()),
             Err(err) => format!("Export failed: {err:#}"),
         };
