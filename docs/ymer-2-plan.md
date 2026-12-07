@@ -268,7 +268,7 @@ paketering för 3DS och webben. `.pak`-formatet ska inte hindra dem.
 
 ## Plattformar och mods
 
-- **Mods är datapaket** (`ModPack`, mapp eller `.pak`): data, scener, tillgångar.
+- **Mods är i första steget datapaket** (`ModPack`, mapp eller `.pak`): data, scener, tillgångar. Mods med kod som egen wasm-modul är öppet (beslut 6 återöppnat).
   Samma bytes fungerar på alla plattformar, och paketläsningen finns redan för
   webben (`from_pak_bytes`).
 - **Spelmodulen är en `.wasm`-fil** och är plattformsoberoende som fil, men varje
@@ -305,7 +305,7 @@ mitt-spel/
 - Mods lagras ovanpå spelets filer: det som spelet läser via värdens filfunktioner
   ger modens fil om den finns, annars spelets. Vad filerna betyder bestämmer
   spelmodulen, inte motorn.
-- Mods byter data, scener och tillgångar, inte modulen (beslut 6).
+- Mods byter data, scener och tillgångar i första steget; mods med egen wasm-modul är öppet (beslut 6).
 - Var installerade mods ligger på disk, och hur de aktiveras, avgörs i fas 1
   utifrån `mod_store.rs` (`launcher.rs` tas bort), som jag inte har läst noga.
 
@@ -375,7 +375,7 @@ Totalt ca 58 h utan Fas 0, med stor osäkerhet.
 4. Inget pushas utan att Johannes skriver "pusha".
 5. Spelmodulen ligger inne i `game.pak`, inte som en separat fil. Kostnad om
    fel: liten, bara sökvägen i `game.ron`.
-6. Mods kan i 2.0 bara byta data, scener och tillgångar, inte spelmodulen.
+6. (Mitt beslut, inte Johannes. Återöppnat 2026-12-07: Johannes har inte sagt att mods bara ska vara data.) Mods byter i första steget data, scener och tillgångar. Mods med kod är öppet: en mod kan leverera en egen wasm-modul med samma ABI och sandlåda (egna komponenter och system, körs efter spelets), vilket ersätter Ymer 1:s JS-hooks. Se Öppna frågor.
    Kostnad om fel: moddare kan inte ändra spelets logik förrän senare.
 7. Wasm-motorn är `wasmtime` (finns redan) bakom ett litet gränssnitt; `wasmi`
    provas senare för plattformar utan JIT. Kostnad om fel: motorbyte senare,
@@ -500,6 +500,7 @@ Johannes (jämför "Det som saknas i motorn" och öppna fråga 7).
    övriga plattformar?
 5. Måste 2.0-spel köra på webben eller 3DS, eller bara desktop?
 6. Vilka tre funktioner ska den nya editorn kunna först?
+6b. Ska mods kunna innehålla kod (egen wasm-modul med samma ABI, laddad efter spelets modul), så att Askrs JS-hooks (`pickMonster`, `think`, `onHit`) får en ersättare? Kräver: laddning av flera moduler, namnrymd för komponenter, ordning mellan system, och att digest/kompatibilitet jämförs vid nätanslutning.
 7. Vilka av ljud, spelkontroller och ångra/gör om måste in i 2.0?
 8. Vad menade du med "osv" i listan över scener?
 9. Ska `game.ron` heta så och ha de fälten?
