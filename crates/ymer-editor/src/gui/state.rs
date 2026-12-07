@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use bevy_ecs::prelude::{Entity, World};
 use image::RgbaImage;
 use ron::value::RawValue;
@@ -271,7 +271,9 @@ impl EditorState {
             .with_context(|| format!("cannot read the game module {}", path.display()))?;
         let module = GameModule::load(&bytes)
             .with_context(|| format!("cannot load the game module {}", path.display()))?;
-        Ok(module.description().clone())
+        let schema = module.description().clone();
+        check_schema_names(&schema)?;
+        Ok(schema)
     }
 
     /// Play and export use this prebuilt module instead of building the
@@ -1089,6 +1091,28 @@ impl EditorState {
 /// Spawns the scene's engine components into a fresh world, and returns the
 /// entity of each scene entity by position. Components from the game module
 /// are skipped: they need the module's schema, which only play loads.
+/// Component and field names end up as keys in scene files and in the
+/// inspector's dotted field paths, so they are limited to `[A-Za-z0-9_]`.
+fn check_schema_names(schema: &Description) -> Result<()> {
+    let valid = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    for component in &schema.components {
+        ensure!(
+            valid(&component.name),
+            "the module's component name {:?} is invalid; use only A-Z, a-z, 0-9 and _",
+            component.name
+        );
+        for field in &component.fields {
+            ensure!(
+                valid(&field.name),
+                "the module's field name {:?} in component {} is invalid; use only A-Z, a-z, 0-9 and _",
+                field.name,
+                component.name
+            );
+        }
+    }
+    Ok(())
+}
+
 fn edit_world(scene: &mut Scene) -> Result<(World, Vec<Entity>)> {
     let mut registry = TypeRegistry::new();
     register_builtin_types(&mut registry);

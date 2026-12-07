@@ -435,3 +435,43 @@ fn f19_a_symlink_loop_in_src_is_not_followed() {
     let editor = CodeEditor::open(dir.path());
     assert_eq!(editor.files(), ["src/lib.rs", "src/sub/inner.rs"]);
 }
+
+// ------------------------------------------------------------------ F16
+
+fn module_with(fx: &Fixture, from: &str, to: &str, file: &str) -> EditorState {
+    assert_eq!(from.len(), to.len());
+    let wat = counter_module().replace(&common::esc(from.as_bytes()), &common::esc(to.as_bytes()));
+    let path = fx.dir.path().join(file);
+    std::fs::write(&path, wat).unwrap();
+    EditorState::open(Project::open(&fx.root()).unwrap()).unwrap().with_module_override(path)
+}
+
+#[test]
+fn f16_a_component_name_with_a_dot_is_rejected_when_loading_the_module() {
+    let fx = Fixture::new();
+    let mut state = module_with(&fx, "Counter", "Coun.er", "dot.wat");
+    state.reload_module();
+    assert!(state.module_schema().is_none());
+    let error = state.module_error().expect("an error");
+    assert!(error.contains("Coun.er") && error.contains("A-Z"), "{error}");
+    assert!(state.status().starts_with("Code: "), "{}", state.status());
+}
+
+#[test]
+fn f16_a_field_name_outside_the_allowed_characters_is_rejected() {
+    let fx = Fixture::new();
+    // The field is `"v"` in the module's JSON; `"."` keeps the length.
+    let mut state = module_with(&fx, "\"v\"", "\".\"", "field.wat");
+    state.reload_module();
+    assert!(state.module_schema().is_none());
+    let error = state.module_error().expect("an error");
+    assert!(error.contains("Counter") && error.contains("field"), "{error}");
+}
+
+#[test]
+fn f16_valid_names_still_load() {
+    let fx = Fixture::new();
+    let mut state = fx.state();
+    state.reload_module();
+    assert!(state.module_schema().is_some(), "{}", state.status());
+}

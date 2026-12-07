@@ -116,7 +116,10 @@ components a system reads or writes (see [abi.md](abi.md)). The editor shows thi
   It is never run by `open`, only by the "Reload code" button or an explicit
   call. `module_schema()` returns the `Description`, `module_error()` the last
   failure; failures also show in the status bar as `Code: ...` and never
-  panic. A failed reload clears the schema.
+  panic. A module whose component or field names contain anything but
+  `A-Z`, `a-z`, `0-9` and `_` (for example a `.`) is rejected with an error
+  naming the offender. The source file list (`src/**/*.rs`) does not follow
+  symlinks. A failed reload clears the schema.
 - `add_component(entity, name)` / `remove_component(entity, name)`: `Transform`
   and `Sprite` get their engine defaults, a module component the default from
   the schema. Both are undoable, mark the scene dirty and are refused while
