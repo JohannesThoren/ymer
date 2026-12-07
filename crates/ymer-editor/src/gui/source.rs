@@ -48,7 +48,7 @@ struct Edit {
 }
 
 /// The position after `text` has been written starting at `start`.
-fn advance(start: Pos, text: &str) -> Pos {
+pub(crate) fn advance(start: Pos, text: &str) -> Pos {
     let mut pos = start;
     for ch in text.chars() {
         if ch == '\n' {
@@ -615,6 +615,11 @@ impl SourceFile {
         }
     }
 
+    /// Scrolls so the cursor line sits about a third from the top.
+    pub fn center_cursor(&mut self, rows: usize) {
+        self.scroll_line = self.cursor.line.saturating_sub(rows.max(1) / 3);
+    }
+
     /// Scrolls by `lines` (negative is up), keeping the window inside the text.
     pub fn scroll_by(&mut self, lines: isize, rows: usize) {
         let max = self.lines.len().saturating_sub(rows.max(1));
@@ -633,6 +638,7 @@ pub struct CodeEditor {
     active: Option<usize>,
     clipboard: String,
     diagnostics: Vec<Diagnostic>,
+    build_status: String,
     rows: usize,
     cols: usize,
 }
@@ -661,6 +667,7 @@ impl CodeEditor {
             active: None,
             clipboard: String::new(),
             diagnostics: Vec::new(),
+            build_status: String::new(),
             rows: 30,
             cols: 80,
         };
@@ -735,6 +742,7 @@ impl CodeEditor {
         let (rows, cols) = (self.rows, self.cols);
         if let Some(file) = self.active_mut() {
             file.set_cursor(Pos { line: line.saturating_sub(1), col: column.saturating_sub(1) }, false);
+            file.center_cursor(rows);
             file.ensure_visible(rows, cols);
         }
         Ok(())
@@ -833,6 +841,15 @@ impl CodeEditor {
         &self.diagnostics
     }
 
+    /// A short line about the last build ("Build succeeded"), empty before the first.
+    pub fn build_status(&self) -> &str {
+        &self.build_status
+    }
+
+    pub fn set_build_status(&mut self, text: &str) {
+        self.build_status = text.to_string();
+    }
+
     pub fn set_diagnostics(&mut self, diagnostics: Vec<Diagnostic>) {
         self.diagnostics = diagnostics;
     }
@@ -861,7 +878,7 @@ impl CodeEditor {
                 if let Some(at) = line.find(&quoted) {
                     let near = lines[i.saturating_sub(2)..=i].iter().any(|l| l.contains(".system("));
                     if near {
-                        return Some((path.clone(), i + 1, char_len(&line[..at]) + 2));
+                        return Some((path.clone(), i + 1, char_len(&line[..at]) + 1));
                     }
                 }
                 if fallback.is_none()

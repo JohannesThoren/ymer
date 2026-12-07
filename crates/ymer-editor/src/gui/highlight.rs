@@ -292,9 +292,8 @@ fn scan_number(chars: &[char], i: usize) -> usize {
             && matches!(c, '+' | '-')
             && matches!(chars[j - 1], 'e' | 'E')
             && chars.get(j + 1).is_some_and(char::is_ascii_digit);
-        if c.is_alphanumeric() || c == '_' || exponent_sign {
-            j += 1;
-        } else if c == '.' && chars.get(j + 1).is_some_and(char::is_ascii_digit) && !hex {
+        let decimal_point = c == '.' && !hex && chars.get(j + 1).is_some_and(char::is_ascii_digit);
+        if c.is_alphanumeric() || c == '_' || exponent_sign || decimal_point {
             j += 1;
         } else {
             break;

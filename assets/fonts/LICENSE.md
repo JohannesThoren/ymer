@@ -9,3 +9,8 @@ DejaVu-ändringarna är public domain. Licensen tillåter användning,
 kopiering och vidaredistribution, även i kommersiella sammanhang.
 
 Fullständig licenstext: https://dejavu-fonts.github.io/License.html
+
+# DejaVuSansMono.ttf
+
+DejaVu Sans Mono, samma familj och samma licens som ovan. Används för
+källkoden i editorns kodläge, där varje tecken måste vara lika brett.

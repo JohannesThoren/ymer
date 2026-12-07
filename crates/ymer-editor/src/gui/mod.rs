@@ -4,20 +4,24 @@
 
 mod build;
 mod code;
+mod code_ui;
 mod edit;
 mod highlight;
 mod render;
+mod scaffold;
 mod source;
 mod state;
 mod ui;
 mod viewport;
 
-pub use render::{DEFAULT_FONT, render_gui, render_image, render_png};
+pub use render::{DEFAULT_FONT, MONO_FONT, render_gui, render_image, render_png};
 pub use code::{SystemMatch, component_is_used, describe_system, systems_for_entity, systems_needing_one};
 pub use edit::{EditKind, EditWidget, InspectorItem};
 pub use viewport::{Bounds, Pickable, pick, sprite_corners, view_to_world, world_to_view};
 pub use state::{EditorState, RUNNER_NAME, EntityInfo, InspectorRow, PlayState};
-pub use ui::{EditorGui, build_document};
+pub use ui::{EditorGui, Mode, build_document};
+pub use code_ui::{CHAR_W, CODE_FONT_SIZE, GUTTER_W, LINE_H, TEXT_PAD, token_color};
+pub use scaffold::{Scaffold, component_template, system_template};
 pub use build::{BuildOutcome, BuildRunner, CargoRunner, Diagnostic, Level, parse_cargo_json};
 pub use highlight::{LexState, TokenKind, highlight, highlight_with};
 pub use source::{CodeEditor, INDENT, Move, Pos, SourceFile};

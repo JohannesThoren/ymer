@@ -12,15 +12,28 @@ use std::collections::HashMap;
 use ymer_ui::prelude::*;
 use ymer_ui::{Input, Key};
 
+use super::build::{BuildRunner, CargoRunner};
 use super::code::describe_system;
+use super::code_ui::{CHAR_W, GUTTER_W, LINE_H, TEXT_PAD, code_center};
 use super::edit::{EditKind, EditWidget, InspectorItem};
+use super::source::{CodeEditor, Move, Pos};
 use super::state::{EditorState, InspectorRow, PlayState};
+
+/// What the centre of the editor shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// The hierarchy and the scene viewport.
+    #[default]
+    Scene,
+    /// The module's Rust source: files, text editor, problems.
+    Code,
+}
 
 /// Text typed into an inspector text field and not yet committed (by Enter or
 /// by leaving the field), keyed by widget id.
 type Drafts = HashMap<String, String>;
 
-mod theme {
+pub(super) mod theme {
     use ymer_ui::Color;
 
     pub const BORDER: Color = Color::rgb(0.215, 0.230, 0.270);
@@ -46,11 +59,11 @@ const RIGHT_PANEL: f32 = 320.0;
 const HEADER_HEIGHT: f32 = 30.0;
 const ROW_HEIGHT: f32 = 24.0;
 
-fn text(size: f32, color: Color) -> Style {
+pub(super) fn text(size: f32, color: Color) -> Style {
     Style::default().with_font_size(size).with_color(color)
 }
 
-fn panel_header(title: &str) -> Node {
+pub(super) fn panel_header(title: &str) -> Node {
     Node::panel()
         .with_style(
             Style::row()
@@ -62,7 +75,7 @@ fn panel_header(title: &str) -> Node {
         .with_child(Node::label(title).with_style(text(13.0, theme::DIM)))
 }
 
-fn small_button(id: &str, label: &str, width: f32) -> Node {
+pub(super) fn small_button(id: &str, label: &str, width: f32) -> Node {
     Node::button(id, label).with_style(
         Style::default()
             .with_size(Size::Fixed(width), Size::Fixed(20.0))
@@ -243,10 +256,21 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
 /// The "Code" section: the module systems that run on the entity, those one
 /// component short, or why there is nothing to show.
 fn code_section(mut body: Node, state: &EditorState, selected: usize) -> Node {
+    // Clickable: a system's line opens its source.
     let line = |id: String, content: String, color: Color| {
-        Node::label(content)
-            .with_id(id)
-            .with_style(text(12.0, color).with_padding(Edges::new(12.0, 12.0, 3.0, 3.0)))
+        if id.starts_with("code:") || id.starts_with("code_near:") {
+            Node::button(id, content).with_style(
+                text(12.0, color)
+                    .with_size(Size::Fill, Size::Fixed(22.0))
+                    .with_padding(Edges::new(12.0, 12.0, 0.0, 0.0))
+                    .with_text_align(TextAlign::Middle)
+                    .with_clip(true),
+            )
+        } else {
+            Node::label(content)
+                .with_id(id)
+                .with_style(text(12.0, color).with_padding(Edges::new(12.0, 12.0, 3.0, 3.0)))
+        }
     };
     body = body.with_child(section_header("code_header", "Code", "systems that run on this entity"));
     match state.module_schema() {
@@ -415,7 +439,7 @@ fn field_row(component: &str, name: &str, value: &str) -> Node {
         .with_child(Node::label(value).with_style(text(13.0, theme::TEXT)))
 }
 
-fn top_bar(state: &EditorState) -> Node {
+fn top_bar(state: &EditorState, mode: Mode) -> Node {
     let title = if state.is_dirty() {
         format!("{} *", state.project().name)
     } else {
@@ -449,9 +473,12 @@ fn top_bar(state: &EditorState) -> Node {
                 .with_id("project_name")
                 .with_style(text(15.0, theme::TEXT).with_padding(Edges::new(10.0, 0.0, 0.0, 0.0))),
         )
+        .with_child(mode_button("mode_scene", "Scene", mode == Mode::Scene))
+        .with_child(mode_button("mode_code", "Code", mode == Mode::Code))
         .with_child(
             Node::spacer().with_style(Style::default().with_size(Size::Fill, Size::Fixed(1.0))),
         )
+        .with_child(button("build", "Build", theme::BUTTON))
         .with_child(button("reload_code", "Reload code", theme::BUTTON))
         .with_child(button("save", "Save", theme::BUTTON))
         .with_child(button(
@@ -460,6 +487,19 @@ fn top_bar(state: &EditorState) -> Node {
             if playing { theme::STOP } else { theme::PLAY },
         ))
         .with_child(button("export", "Export", theme::BUTTON))
+}
+
+/// One half of the Scene | Code switch.
+fn mode_button(id: &str, label: &str, active: bool) -> Node {
+    Node::button(id, label).with_style(
+        Style::default()
+            .with_size(Size::Fixed(64.0), Size::Fixed(26.0))
+            .with_text_align(TextAlign::Center)
+            .with_font_size(13.0)
+            .with_color(if active { Color::WHITE } else { theme::DIM })
+            .with_background(if active { theme::SELECTED } else { theme::BUTTON })
+            .with_radius(3.0),
+    )
 }
 
 fn status_bar(state: &EditorState) -> Node {
@@ -481,10 +521,11 @@ fn status_bar(state: &EditorState) -> Node {
 
 /// Builds the whole editor UI for the current state.
 pub fn build_document(state: &EditorState) -> Document {
-    build_document_with(state, &Drafts::new())
+    let code = CodeEditor::open(state.project().root());
+    build_document_with(state, &Drafts::new(), Mode::Scene, &code)
 }
 
-fn build_document_with(state: &EditorState, drafts: &Drafts) -> Document {
+fn build_document_with(state: &EditorState, drafts: &Drafts, mode: Mode, code: &CodeEditor) -> Document {
     // The root is the border colour and the panels sit 1 px apart, which gives
     // thin separators without a border on every node.
     Document::new(
@@ -495,18 +536,29 @@ fn build_document_with(state: &EditorState, drafts: &Drafts) -> Document {
                     .with_gap(1.0)
                     .with_background(theme::BORDER),
             )
-            .with_child(top_bar(state))
+            .with_child(top_bar(state, mode))
             .with_child(
-                Node::panel()
-                    .with_style(
-                        Style::row()
-                            .with_size(Size::Fill, Size::Fill)
-                            .with_gap(1.0)
-                            .with_background(theme::BORDER),
-                    )
-                    .with_child(hierarchy(state))
-                    .with_child(viewport())
-                    .with_child(inspector(state, drafts)),
+                match mode {
+                    Mode::Scene => Node::panel()
+                        .with_style(
+                            Style::row()
+                                .with_size(Size::Fill, Size::Fill)
+                                .with_gap(1.0)
+                                .with_background(theme::BORDER),
+                        )
+                        .with_child(hierarchy(state))
+                        .with_child(viewport()),
+                    // The hierarchy gives its room to the text; the inspector stays for its Code section.
+                    Mode::Code => Node::panel()
+                        .with_style(
+                            Style::row()
+                                .with_size(Size::Fill, Size::Fill)
+                                .with_gap(1.0)
+                                .with_background(theme::BORDER),
+                        )
+                        .with_child(code_center(state, code)),
+                }
+                .with_child(inspector(state, drafts)),
             )
             .with_child(status_bar(state)),
     )
@@ -518,17 +570,53 @@ pub struct EditorGui {
     document: Document,
     ui: State,
     drafts: Drafts,
+    mode: Mode,
+    code: CodeEditor,
+    runner: Box<dyn BuildRunner>,
 }
 
 impl EditorGui {
     pub fn new(state: EditorState) -> Self {
-        let document = build_document(&state);
+        let code = CodeEditor::open(state.project().root());
+        let document = build_document_with(&state, &Drafts::new(), Mode::Scene, &code);
         Self {
             state,
             document,
             ui: State::default(),
             drafts: Drafts::new(),
+            mode: Mode::Scene,
+            code,
+            runner: Box::new(CargoRunner),
         }
+    }
+
+    /// Builds with `runner` instead of cargo (tests, examples).
+    pub fn with_runner(mut self, runner: impl BuildRunner + 'static) -> Self {
+        self.runner = Box::new(runner);
+        self
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        if mode == Mode::Code {
+            self.code.refresh_files();
+        }
+        self.drafts.clear();
+        self.ui.focused = None;
+        self.rebuild();
+    }
+
+    pub fn code(&self) -> &CodeEditor {
+        &self.code
+    }
+
+    /// Mutable access to the source editor; call [`rebuild`](Self::rebuild) afterwards.
+    pub fn code_mut(&mut self) -> &mut CodeEditor {
+        &mut self.code
     }
 
     pub fn state(&self) -> &EditorState {
@@ -553,7 +641,7 @@ impl EditorGui {
 
     /// Rebuilds the document from the state, keeping view state (scroll etc.).
     pub fn rebuild(&mut self) {
-        let mut next = build_document_with(&self.state, &self.drafts);
+        let mut next = build_document_with(&self.state, &self.drafts, self.mode, &self.code);
         next.carry_view_state_from(&self.document);
         self.document = next;
     }
@@ -568,6 +656,10 @@ impl EditorGui {
 
     /// Feeds one frame of input and applies what it did to the editor state.
     fn feed(&mut self, input: Input, size: Vec2, text: &dyn TextMeasure) -> Events {
+        if self.sync_view(size, text) {
+            self.code_changed();
+        }
+        self.wheel_over_code(&input, size, text);
         let laid_out = self.layout(size, text);
         let before = self.ui.focused.clone();
         let events = self.ui.update_with(&mut self.document, &laid_out, &input);
@@ -650,6 +742,13 @@ impl EditorGui {
         self.feed(Input::from_pointer(press), size, text);
         let release = Pointer { position, released: true, ..Default::default() };
         let events = self.feed(Input::from_pointer(release), size, text);
+        if let Some(pos) = self.code_pos_at(position, size, text) {
+            self.ui.focused = None;
+            if let Some(file) = self.code.active_mut() {
+                file.set_cursor(pos, false);
+            }
+            self.code_changed();
+        }
         self.pick_in_viewport(position, size, text);
         self.state.end_edit_group();
         self.rebuild();
@@ -675,6 +774,20 @@ impl EditorGui {
 
     /// Presses at `from`, moves to `to` in a few steps and releases there.
     pub fn drag(&mut self, from: Vec2, to: Vec2, size: Vec2, text: &dyn TextMeasure) {
+        // A drag in the text view selects text.
+        if let Some(start) = self.code_pos_at(from, size, text) {
+            self.ui.focused = None;
+            if let Some(file) = self.code.active_mut() {
+                file.set_cursor(start, false);
+            }
+            // The end may lie outside the view; the nearest text position is used.
+            let end = self.code_pos_clamped(to, size, text);
+            if let (Some(end), Some(file)) = (end, self.code.active_mut()) {
+                file.set_cursor(end, true);
+            }
+            self.code_changed();
+            return;
+        }
         let press = Pointer { position: from, down: true, pressed: true, ..Default::default() };
         self.feed(Input::from_pointer(press), size, text);
         const STEPS: u32 = 8;
@@ -694,6 +807,13 @@ impl EditorGui {
 
     /// Types characters into the focused field.
     pub fn type_text(&mut self, text: &str, size: Vec2, measure: &dyn TextMeasure) {
+        if self.code_active() {
+            if let Some(file) = self.code.active_mut() {
+                file.insert(text);
+            }
+            self.code_changed();
+            return;
+        }
         let mut input = self.pointer_input();
         input.text = text.to_string();
         self.feed(input, size, measure);
@@ -702,6 +822,10 @@ impl EditorGui {
     /// Presses an editing key. With no field focused, Delete removes the
     /// selected entity.
     pub fn press_key(&mut self, key: Key, size: Vec2, measure: &dyn TextMeasure) {
+        if self.code_active() {
+            self.press_code_key(key, false, false);
+            return;
+        }
         if key == Key::Delete && self.ui.focused.is_none() {
             if let Some(selected) = self.state.selected() {
                 let _ = self.state.delete_entity(selected);
@@ -715,23 +839,43 @@ impl EditorGui {
         self.state.end_edit_group();
     }
 
-    /// Handles Ctrl+Z (undo), Ctrl+Y and Ctrl+Shift+Z (redo), Ctrl+S (save)
-    /// and Ctrl+D (duplicate). Returns whether the combination is one of these.
+    /// Handles Ctrl+Z (undo), Ctrl+Y and Ctrl+Shift+Z (redo), Ctrl+S (save the
+    /// source files, then the scene), Ctrl+B (build) and Ctrl+D (duplicate).
+    /// In Code mode undo and redo act on the text, and Ctrl+C, X, V and A copy,
+    /// cut, paste and select all. Returns whether the combination is one of these.
     pub fn shortcut(&mut self, key: char, ctrl: bool, shift: bool) -> bool {
         if !ctrl {
             return false;
         }
+        let code = self.mode == Mode::Code;
         match (key.to_ascii_lowercase(), shift) {
+            ('z', false) if code => {
+                if let Some(file) = self.code.active_mut() {
+                    file.undo();
+                }
+            }
+            ('y', _) | ('z', true) if code => {
+                if let Some(file) = self.code.active_mut() {
+                    file.redo();
+                }
+            }
             ('z', false) => {
                 self.state.undo();
             }
             ('y', _) | ('z', true) => {
                 self.state.redo();
             }
-            ('s', _) => {
-                let _ = self.state.save();
+            ('s', _) => self.save_all(),
+            ('b', _) => self.build(),
+            ('c', _) if code => self.code.copy(),
+            ('x', _) if code => self.code.cut(),
+            ('v', _) if code => self.code.paste(),
+            ('a', _) if code => {
+                if let Some(file) = self.code.active_mut() {
+                    file.select_all();
+                }
             }
-            ('d', _) => {
+            ('d', _) if !code => {
                 if let Some(selected) = self.state.selected() {
                     let _ = self.state.duplicate_entity(selected);
                 }
@@ -739,13 +883,226 @@ impl EditorGui {
             _ => return false,
         }
         self.drafts.clear();
-        self.rebuild();
+        self.code_changed();
         true
+    }
+
+    // ------------------------------------------------------------ code mode
+
+    /// True when keys and typed text go to the source editor.
+    fn code_active(&self) -> bool {
+        self.mode == Mode::Code && self.ui.focused.is_none() && self.code.active().is_some()
+    }
+
+    /// Tells the source editor how many lines and columns the text view shows.
+    /// Returns whether that changed.
+    fn sync_view(&mut self, size: Vec2, text: &dyn TextMeasure) -> bool {
+        if self.mode != Mode::Code {
+            return false;
+        }
+        let Some(rect) = self.rect_of("code_view", size, text) else { return false };
+        let rows = (rect.height / LINE_H).floor().max(1.0) as usize;
+        let cols = ((rect.width - GUTTER_W - TEXT_PAD) / CHAR_W).floor().max(1.0) as usize;
+        if rows == self.code.view_rows() && cols == self.code.view_cols() {
+            return false;
+        }
+        self.code.set_view(rows, cols);
+        true
+    }
+
+    /// Keeps the cursor in view and refreshes the document after a text change.
+    fn code_changed(&mut self) {
+        let (rows, cols) = (self.code.view_rows(), self.code.view_cols());
+        if let Some(file) = self.code.active_mut() {
+            file.ensure_visible(rows, cols);
+        }
+        self.rebuild();
+    }
+
+    /// The text position under `position`, if it is inside the text view.
+    pub fn code_pos_at(&self, position: Vec2, size: Vec2, text: &dyn TextMeasure) -> Option<Pos> {
+        let rect = self.rect_of("code_view", size, text)?;
+        if !rect.contains(position) {
+            return None;
+        }
+        self.code_pos_clamped(position, size, text)
+    }
+
+    /// Like [`code_pos_at`](Self::code_pos_at), but a position outside the view
+    /// maps to the nearest line and column.
+    fn code_pos_clamped(&self, position: Vec2, size: Vec2, text: &dyn TextMeasure) -> Option<Pos> {
+        let rect = self.rect_of("code_view", size, text)?;
+        let file = self.code.active()?;
+        let row = ((position.y - rect.y) / LINE_H).floor().max(0.0) as usize;
+        let col = ((position.x - rect.x - GUTTER_W - TEXT_PAD) / CHAR_W + 0.5).floor().max(0.0) as usize;
+        Some(Pos { line: file.scroll_line() + row, col: file.scroll_col() + col })
+    }
+
+    /// Scrolls the text when the wheel turns over it.
+    fn wheel_over_code(&mut self, input: &Input, size: Vec2, text: &dyn TextMeasure) {
+        let wheel = input.pointer.scroll.y;
+        if wheel == 0.0 || self.code_pos_at(input.pointer.position, size, text).is_none() {
+            return;
+        }
+        let lines = (wheel / LINE_H).round() as isize;
+        let lines = if lines == 0 { wheel.signum() as isize } else { lines };
+        self.scroll_code(lines);
+    }
+
+    /// Scrolls the text view by `lines` (negative is up).
+    pub fn scroll_code(&mut self, lines: isize) {
+        let rows = self.code.view_rows();
+        if let Some(file) = self.code.active_mut() {
+            file.scroll_by(lines, rows);
+        }
+        self.rebuild();
+    }
+
+    /// Presses an editing key in the source editor; `shift` extends the
+    /// selection (Shift+Tab dedents), `ctrl` moves by word or to the document ends.
+    pub fn press_code_key(&mut self, key: Key, shift: bool, ctrl: bool) {
+        let Some(file) = self.code.active_mut() else { return };
+        let (word_left, word_right) = if ctrl { (Move::WordLeft, Move::WordRight) } else { (Move::Left, Move::Right) };
+        match key {
+            Key::Backspace => file.backspace(),
+            Key::Delete => file.delete(),
+            Key::Enter => file.newline(),
+            Key::Tab if shift => file.dedent(),
+            Key::Tab => file.tab(),
+            Key::Left => file.move_cursor(word_left, shift),
+            Key::Right => file.move_cursor(word_right, shift),
+            Key::Up => file.move_cursor(Move::Up, shift),
+            Key::Down => file.move_cursor(Move::Down, shift),
+            Key::Home => file.move_cursor(if ctrl { Move::DocStart } else { Move::Home }, shift),
+            Key::End => file.move_cursor(if ctrl { Move::DocEnd } else { Move::End }, shift),
+            Key::Escape => {
+                let at = file.cursor();
+                file.set_cursor(at, false);
+            }
+        }
+        self.code_changed();
+    }
+
+    /// A cursor movement the editing keys do not cover (PageUp, PageDown).
+    pub fn code_move(&mut self, movement: Move, extend: bool) {
+        if let Some(file) = self.code.active_mut() {
+            file.move_cursor(movement, extend);
+        }
+        self.code_changed();
+    }
+
+    /// Saves the dirty source files, then the scene.
+    pub fn save_all(&mut self) {
+        let saved = match self.code.save_all() {
+            Ok(n) => n,
+            Err(err) => {
+                self.state.set_status(err);
+                return;
+            }
+        };
+        let scene = self.state.save();
+        if saved > 0 && scene.is_ok() {
+            let files = if saved == 1 { "1 source file".to_string() } else { format!("{saved} source files") };
+            self.state.set_status(format!("Saved {files} and the scene"));
+        }
+    }
+
+    /// Saves the dirty source files, builds the module and collects the
+    /// compiler's messages into the Problems panel. A successful build reloads
+    /// the module's components and systems.
+    pub fn build(&mut self) {
+        if self.state.play_state() == PlayState::Playing {
+            self.state.set_status("Stop the game before building");
+            return;
+        }
+        if let Err(err) = self.code.save_all() {
+            self.state.set_status(err);
+            return;
+        }
+        let outcome = self.runner.build(self.state.project());
+        self.code.refresh_files();
+        let (errors, warnings) = (outcome.error_count(), outcome.warning_count());
+        let success = outcome.success;
+        self.code.set_diagnostics(outcome.diagnostics);
+        if success {
+            self.state.reload_module();
+            let loaded = self.state.status().to_string();
+            self.code.set_build_status("Build succeeded");
+            self.state.set_status(format!("Build succeeded ({warnings} warnings) - {loaded}"));
+        } else {
+            self.code.set_build_status("Build failed");
+            self.state.set_status(format!("Build failed: {errors} errors, {warnings} warnings"));
+        }
+        self.rebuild();
+    }
+
+    /// Opens the source of the system `name` in Code mode, the cursor on its registration.
+    pub fn jump_to_system(&mut self, name: &str) {
+        let Some((path, line, column)) = self.code.find_system(name) else {
+            self.state.set_status(format!("No source found for system {name}"));
+            return;
+        };
+        self.set_mode(Mode::Code);
+        match self.code.open_at(&path, line, column) {
+            Ok(()) => self.state.set_status(format!("{path}:{line}")),
+            Err(err) => self.state.set_status(err),
+        }
+        self.code_changed();
+    }
+
+    /// Opens the file of problem `index` at its line.
+    pub fn open_problem(&mut self, index: usize) {
+        let Some(problem) = self.code.diagnostics().get(index).cloned() else { return };
+        let Some(file) = problem.file else {
+            self.state.set_status(problem.message);
+            return;
+        };
+        match self.code.open_at(&file, problem.line.max(1), problem.column.max(1)) {
+            Ok(()) => self.state.set_status(format!("{}:{}", file, problem.line)),
+            Err(err) => self.state.set_status(err),
+        }
+        self.code_changed();
+    }
+
+    /// Inserts a new component or system declaration at the cursor.
+    fn scaffold(&mut self, component: bool) {
+        let schema = self.state.module_schema().cloned();
+        let result = if component { self.code.new_component(schema.as_ref()) } else { self.code.new_system(schema.as_ref()) };
+        match result {
+            Ok(done) => self.state.set_status(format!("Added {} in {}; build to load it", done.name, done.path)),
+            Err(err) => self.state.set_status(err),
+        }
+        self.code_changed();
     }
 
     fn apply_click(&mut self, id: &str) {
         if let Some(index) = id.strip_prefix("entity:").and_then(|n| n.parse().ok()) {
             self.state.select(index);
+        } else if id == "mode_scene" {
+            self.set_mode(Mode::Scene);
+        } else if id == "mode_code" {
+            self.set_mode(Mode::Code);
+        } else if id == "build" {
+            self.build();
+        } else if id == "new_component" {
+            self.scaffold(true);
+        } else if id == "new_system" {
+            self.scaffold(false);
+        } else if let Some(path) = id.strip_prefix("file:") {
+            if let Err(err) = self.code.open_file(path) {
+                self.state.set_status(err);
+            }
+        } else if let Some(index) = id.strip_prefix("tab:").and_then(|n| n.parse().ok()) {
+            self.code.activate(index);
+        } else if let Some(index) = id.strip_prefix("tab_close:").and_then(|n| n.parse().ok()) {
+            if let Err(err) = self.code.close(index) {
+                self.state.set_status(format!("{err}; save it first (Ctrl+S)"));
+            }
+        } else if let Some(index) = id.strip_prefix("problem:").and_then(|n| n.parse::<usize>().ok()) {
+            self.open_problem(index);
+        } else if let Some(name) = id.strip_prefix("code:").or_else(|| id.strip_prefix("code_near:")) {
+            let name = name.to_string();
+            self.jump_to_system(&name);
         } else if id == "play" {
             self.state.toggle_play();
         } else if id == "reload_code" {
@@ -757,7 +1114,7 @@ impl EditorGui {
         } else if id == "export" {
             self.state.export();
         } else if id == "save" {
-            let _ = self.state.save();
+            self.save_all();
         } else if id == "entity_add" {
             let _ = self.state.add_entity();
         } else if id == "entity_duplicate" {
@@ -773,6 +1130,9 @@ impl EditorGui {
 
     /// The draw list for the current state, hover taken from `pointer`.
     pub fn draw(&mut self, size: Vec2, text: &dyn TextMeasure, pointer: Vec2) -> DrawList {
+        if self.sync_view(size, text) {
+            self.code_changed();
+        }
         let laid_out = self.layout(size, text);
         self.ui.update(
             &mut self.document,

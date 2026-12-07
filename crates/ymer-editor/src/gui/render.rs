@@ -12,6 +12,9 @@ use super::ui::EditorGui;
 /// The font bundled with the repository (DejaVu Sans, see `assets/fonts/LICENSE.md`).
 pub const DEFAULT_FONT: &[u8] = include_bytes!("../../../../assets/fonts/DejaVuSans.ttf");
 
+/// The monospace font for source code (DejaVu Sans Mono, same licence).
+pub const MONO_FONT: &[u8] = include_bytes!("../../../../assets/fonts/DejaVuSansMono.ttf");
+
 /// The frame drawn around the selected entity in the viewport.
 const SELECTION: Color = Color::rgb(0.95, 0.72, 0.25);
 
@@ -145,7 +148,7 @@ impl Canvas {
         }
     }
 
-    fn run(&mut self, list: &DrawList, atlas: &mut FontAtlas) {
+    fn run(&mut self, list: &DrawList, atlas: &mut FontAtlas, mono: &mut Option<FontAtlas>) {
         for item in &list.commands {
             self.clip = item.clip;
             match &item.command {
@@ -160,7 +163,13 @@ impl Canvas {
                     size,
                     color,
                     align,
-                } => self.text(*rect, text, *size, *color, *align, atlas),
+                } => match mono {
+                    // Source code text is drawn in the monospace font so columns line up.
+                    Some(mono) if (*size - super::code_ui::CODE_FONT_SIZE).abs() < 0.01 => {
+                        self.text(*rect, text, *size, *color, *align, mono)
+                    }
+                    _ => self.text(*rect, text, *size, *color, *align, atlas),
+                },
                 // The editor uses no textures yet.
                 Command::Image { rect, tint, .. } | Command::ImagePart { rect, tint, .. } => {
                     self.fill(*rect, *tint, 0.0)
@@ -193,6 +202,7 @@ pub fn render_gui(
 ) -> Result<(EditorGui, RgbaImage)> {
     let mut atlas = FontAtlas::from_font_bytes(DEFAULT_FONT.to_vec(), 1024, 1024)
         .map_err(|e| anyhow!("could not load the font: {e}"))?;
+    let mut mono = FontAtlas::from_font_bytes(MONO_FONT.to_vec(), 512, 512).ok();
     let size = Vec2::new(width as f32, height as f32);
     // The caller may have changed the state through `state_mut`.
     gui.rebuild();
@@ -215,7 +225,7 @@ pub fn render_gui(
 
     let list = gui.draw(size, &atlas, Vec2::new(-1.0, -1.0));
     let mut canvas = Canvas::new(width, height, Color::rgb(0.1, 0.1, 0.12));
-    canvas.run(&list, &mut atlas);
+    canvas.run(&list, &mut atlas, &mut mono);
 
     // The scene goes into the viewport node, with a small tag on top of it.
     if let (Some(view), Some(scene)) = (view, scene) {
