@@ -150,6 +150,9 @@ mod tests {
         assert_eq!(write("../x", b"1"), Err(StorageError::InvalidKey));
         assert_eq!(remove("a/b"), Err(StorageError::InvalidKey));
         assert_eq!(read("a/b"), None);
-        assert_eq!(write("k", &vec![0; 1024 * 1024 + 1]), Err(StorageError::ValueTooLarge));
+        assert_eq!(
+            write("k", &vec![0; 1024 * 1024 + 1]),
+            Err(StorageError::ValueTooLarge)
+        );
     }
 }

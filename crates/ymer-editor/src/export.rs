@@ -36,7 +36,11 @@ pub fn export_pak_with_scene(
     let module = std::fs::read(module_wasm)
         .with_context(|| format!("cannot read the game module {}", module_wasm.display()))?;
     let mut pak = PakWriter::new();
-    for dir in [&project.scenes_dir, &project.textures_dir, &project.prefabs_dir] {
+    for dir in [
+        &project.scenes_dir,
+        &project.textures_dir,
+        &project.prefabs_dir,
+    ] {
         pak.add_dir(project.root(), &project.root().join(dir))
             .with_context(|| format!("cannot read assets in {dir}"))?;
     }
@@ -56,7 +60,13 @@ pub fn export_pak_with_scene(
 pub fn run_cargo_build(root: &Path) -> std::io::Result<Output> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     Command::new(&cargo)
-        .args(["build", "--release", "--target", WASM_TARGET, "--message-format=json"])
+        .args([
+            "build",
+            "--release",
+            "--target",
+            WASM_TARGET,
+            "--message-format=json",
+        ])
         .current_dir(root)
         .output()
 }
@@ -73,43 +83,75 @@ pub fn parse_wasm_artifact(output: &str, manifest: &Path) -> Option<PathBuf> {
     let mut matching = None;
     let mut cdylibs: Vec<PathBuf> = Vec::new();
     for line in output.lines() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         if value["reason"] != "compiler-artifact" {
             continue;
         }
         // Prefer the copy cargo links into `release/` over the one in `deps/`.
         let wasms: Vec<PathBuf> = value["filenames"]
             .as_array()
-            .map(|names| names.iter().filter_map(|n| n.as_str()).filter(|n| n.ends_with(".wasm")).map(PathBuf::from).collect())
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|n| n.as_str())
+                    .filter(|n| n.ends_with(".wasm"))
+                    .map(PathBuf::from)
+                    .collect()
+            })
             .unwrap_or_default();
         let Some(wasm) = wasms
             .iter()
-            .find(|p| p.parent().and_then(Path::file_name).is_none_or(|d| d != "deps"))
+            .find(|p| {
+                p.parent()
+                    .and_then(Path::file_name)
+                    .is_none_or(|d| d != "deps")
+            })
             .or(wasms.first())
             .cloned()
         else {
             continue;
         };
-        if value["manifest_path"].as_str().is_some_and(|m| norm(Path::new(m)) == manifest) {
+        if value["manifest_path"]
+            .as_str()
+            .is_some_and(|m| norm(Path::new(m)) == manifest)
+        {
             matching = Some(wasm);
-        } else if value["target"]["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "cdylib"))
+        } else if value["target"]["kind"]
+            .as_array()
+            .is_some_and(|k| k.iter().any(|k| k == "cdylib"))
             && !cdylibs.contains(&wasm)
         {
             cdylibs.push(wasm);
         }
     }
-    matching.or_else(|| if cdylibs.len() == 1 { cdylibs.pop() } else { None })
+    matching.or_else(|| {
+        if cdylibs.len() == 1 {
+            cdylibs.pop()
+        } else {
+            None
+        }
+    })
 }
 
 fn path_parts(path: &str) -> Vec<&str> {
-    path.split('/').filter(|p| !p.is_empty() && *p != ".").collect()
+    path.split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect()
 }
 
 /// The start scene must lie in a directory the pak includes, or the exported
 /// game could not find it.
 fn check_start_scene(project: &Project) -> Result<()> {
     let scene = path_parts(&project.start_scene);
-    let inside = [&project.scenes_dir, &project.textures_dir, &project.prefabs_dir].iter().any(|dir| {
+    let inside = [
+        &project.scenes_dir,
+        &project.textures_dir,
+        &project.prefabs_dir,
+    ]
+    .iter()
+    .any(|dir| {
         let dir = path_parts(dir);
         scene.len() > dir.len() && scene.starts_with(&dir)
     });
@@ -159,9 +201,9 @@ pub fn build_module_with(
         );
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_wasm_artifact(&stdout, &root.join("Cargo.toml")).with_context(|| {
-        "cargo built no .wasm module for this package; is its crate-type \"cdylib\"?"
-    })
+    parse_wasm_artifact(&stdout, &root.join("Cargo.toml")).with_context(
+        || "cargo built no .wasm module for this package; is its crate-type \"cdylib\"?",
+    )
 }
 
 /// Finds the single `.wasm` directly in `<root>/target/wasm32-unknown-unknown/release`.
@@ -183,12 +225,19 @@ pub fn find_module(root: &Path) -> Result<PathBuf> {
         .unwrap_or_default();
     found.sort();
     match found.len() {
-        0 => bail!("no .wasm module found in {}; did the build produce a cdylib?", dir.display()),
+        0 => bail!(
+            "no .wasm module found in {}; did the build produce a cdylib?",
+            dir.display()
+        ),
         1 => Ok(found.remove(0)),
         _ => bail!(
             "found more than one .wasm module in {} ({}); remove the stale ones",
             dir.display(),
-            found.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+            found
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
     }
 }
@@ -227,7 +276,11 @@ pub fn export_game_with_scene(
         .with_context(|| format!("cannot create {}", out_dir.display()))?;
     export_pak_with_scene(project, &module, &out_dir.join(PAK_FILE), scene)?;
     let file_name = exe_file_name(&project.name);
-    let exe = out_dir.join(if cfg!(windows) { format!("{file_name}.exe") } else { file_name });
+    let exe = out_dir.join(if cfg!(windows) {
+        format!("{file_name}.exe")
+    } else {
+        file_name
+    });
     // `fs::copy` keeps the permission bits, so the executable bit survives.
     std::fs::copy(runner_exe, &exe)
         .with_context(|| format!("cannot copy the runner to {}", exe.display()))?;

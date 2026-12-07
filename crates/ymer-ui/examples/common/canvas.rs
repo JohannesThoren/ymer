@@ -100,7 +100,9 @@ impl Canvas {
                 let v = ((y as f32 + 0.5 - rect.y) / rect.height).clamp(0.0, 0.9999);
                 let tx = ((uv[0] + u * uv[2]) * iw) as u32;
                 let ty = ((uv[1] + v * uv[3]) * ih) as u32;
-                let p = img.get_pixel(tx.min(img.width() - 1), ty.min(img.height() - 1)).0;
+                let p = img
+                    .get_pixel(tx.min(img.width() - 1), ty.min(img.height() - 1))
+                    .0;
                 let c = Color::rgba(
                     p[0] as f32 / 255.0 * tint.r,
                     p[1] as f32 / 255.0 * tint.g,

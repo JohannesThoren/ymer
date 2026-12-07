@@ -99,7 +99,11 @@ impl Canvas {
         for i in 0..=steps {
             let t = i as f32 / steps as f32;
             let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
-            self.fill(Rect::new(x - half, y - half, thickness, thickness), color, 0.0);
+            self.fill(
+                Rect::new(x - half, y - half, thickness, thickness),
+                color,
+                0.0,
+            );
         }
     }
 
@@ -195,11 +199,7 @@ pub fn render_image(state: EditorState, width: u32, height: u32) -> Result<(Edit
 }
 
 /// Renders an existing GUI (keeping its state, e.g. a running game).
-pub fn render_gui(
-    mut gui: EditorGui,
-    width: u32,
-    height: u32,
-) -> Result<(EditorGui, RgbaImage)> {
+pub fn render_gui(mut gui: EditorGui, width: u32, height: u32) -> Result<(EditorGui, RgbaImage)> {
     let mut atlas = FontAtlas::from_font_bytes(DEFAULT_FONT.to_vec(), 1024, 1024)
         .map_err(|e| anyhow!("could not load the font: {e}"))?;
     let mut mono = FontAtlas::from_font_bytes(MONO_FONT.to_vec(), 512, 512).ok();

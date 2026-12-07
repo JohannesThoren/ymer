@@ -1,8 +1,8 @@
 use bevy_ecs::prelude::*;
 use serde_json::json;
 use ymer_scene::{
-    register_builtin_types, DynamicComponent, DynamicSchema, DynamicValue, FieldType, Scene,
-    TypeRegistry,
+    DynamicComponent, DynamicSchema, DynamicValue, FieldType, Scene, TypeRegistry,
+    register_builtin_types,
 };
 
 fn health_schema() -> DynamicSchema {
@@ -17,12 +17,21 @@ fn registry() -> TypeRegistry {
     let mut registry = TypeRegistry::new();
     register_builtin_types(&mut registry);
     registry
-        .register_dynamic("Health", health_schema(), json!({ "hp": 10.0, "max": 10.0 }))
+        .register_dynamic(
+            "Health",
+            health_schema(),
+            json!({ "hp": 10.0, "max": 10.0 }),
+        )
         .unwrap();
     registry
 }
 
-fn spawn_with(world: &mut World, registry: &TypeRegistry, name: &str, value: serde_json::Value) -> Entity {
+fn spawn_with(
+    world: &mut World,
+    registry: &TypeRegistry,
+    name: &str,
+    value: serde_json::Value,
+) -> Entity {
     let entity = world.spawn_empty().id();
     registry
         .get(name)
@@ -36,7 +45,12 @@ fn spawn_with(world: &mut World, registry: &TypeRegistry, name: &str, value: ser
 fn round_trips_through_ron_file() {
     let reg = registry();
     let mut world = World::new();
-    spawn_with(&mut world, &reg, "Health", json!({ "hp": 3.5, "max": 12.0 }));
+    spawn_with(
+        &mut world,
+        &reg,
+        "Health",
+        json!({ "hp": 3.5, "max": 12.0 }),
+    );
     let scene = Scene::from_world(&mut world, &reg);
 
     let path = std::env::temp_dir().join("ymer_dynamic_roundtrip.ron");
@@ -71,9 +85,11 @@ fn all_field_types_round_trip() {
         { "name": "g", "type": "u32x4" }
     ]))
     .unwrap();
-    let default = json!({"a":0.5,"b":-4,"c":7,"d":true,"e":[1.0,2.5,-3.0],"f":[-1,2],"g":[1,2,3,4]});
+    let default =
+        json!({"a":0.5,"b":-4,"c":7,"d":true,"e":[1.0,2.5,-3.0],"f":[-1,2],"g":[1,2,3,4]});
     let mut reg = TypeRegistry::new();
-    reg.register_dynamic("All", schema, default.clone()).unwrap();
+    reg.register_dynamic("All", schema, default.clone())
+        .unwrap();
 
     let mut world = World::new();
     let e = world.spawn_empty().id();
@@ -81,9 +97,15 @@ fn all_field_types_round_trip() {
     let scene = Scene::from_world(&mut world, &reg);
     let text = scene.to_ron().unwrap();
     let mut world2 = World::new();
-    let map = Scene::from_ron(&text).unwrap().spawn_into(&mut world2, &reg).unwrap();
+    let map = Scene::from_ron(&text)
+        .unwrap()
+        .spawn_into(&mut world2, &reg)
+        .unwrap();
     let e2 = *map.values().next().unwrap();
-    assert_eq!(reg.get("All").unwrap().read_json(&world2, e2).unwrap(), default);
+    assert_eq!(
+        reg.get("All").unwrap().read_json(&world2, e2).unwrap(),
+        default
+    );
 }
 
 #[test]
@@ -133,13 +155,20 @@ fn out_of_range_and_bad_array_length_are_errors() {
         { "name": "v", "type": "f32x3" }
     ]))
     .unwrap();
-    reg.register_dynamic("P", schema, json!({ "n": 0, "v": [0.0, 0.0, 0.0] })).unwrap();
+    reg.register_dynamic("P", schema, json!({ "n": 0, "v": [0.0, 0.0, 0.0] }))
+        .unwrap();
     let mut world = World::new();
     let e = world.spawn_empty().id();
     let t = reg.get("P").unwrap();
-    let err = t.write_json(&mut world, e, json!({ "n": -1 })).unwrap_err().to_string();
+    let err = t
+        .write_json(&mut world, e, json!({ "n": -1 }))
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("P") && err.contains('n'), "{err}");
-    let err = t.write_json(&mut world, e, json!({ "v": [1.0, 2.0] })).unwrap_err().to_string();
+    let err = t
+        .write_json(&mut world, e, json!({ "v": [1.0, 2.0] }))
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("P") && err.contains('v'), "{err}");
 }
 
@@ -148,15 +177,26 @@ fn missing_fields_come_from_default() {
     let reg = registry();
     let mut world = World::new();
     let e = spawn_with(&mut world, &reg, "Health", json!({ "hp": 2.0 }));
-    let h = world.get::<DynamicComponent>(e).unwrap().get("Health").unwrap();
+    let h = world
+        .get::<DynamicComponent>(e)
+        .unwrap()
+        .get("Health")
+        .unwrap();
     assert_eq!(h.get("hp"), Some(&DynamicValue::F32(2.0)));
     assert_eq!(h.get("max"), Some(&DynamicValue::F32(10.0)));
 
     // Also from a scene file.
     let text = r#"(entities: [(id: 0, components: {}, dynamic: {"Health": {}})])"#;
     let mut world2 = World::new();
-    let map = Scene::from_ron(text).unwrap().spawn_into(&mut world2, &reg).unwrap();
-    let h = world2.get::<DynamicComponent>(map[&0]).unwrap().get("Health").unwrap();
+    let map = Scene::from_ron(text)
+        .unwrap()
+        .spawn_into(&mut world2, &reg)
+        .unwrap();
+    let h = world2
+        .get::<DynamicComponent>(map[&0])
+        .unwrap()
+        .get("Health")
+        .unwrap();
     assert_eq!(h.get("hp"), Some(&DynamicValue::F32(10.0)));
 }
 
@@ -171,15 +211,24 @@ fn two_dynamic_components_on_one_entity() {
     .unwrap();
     let mut world = World::new();
     let e = spawn_with(&mut world, &reg, "Health", json!({ "hp": 1.0 }));
-    reg.get("Mana").unwrap().write_json(&mut world, e, json!({ "mp": 9 })).unwrap();
+    reg.get("Mana")
+        .unwrap()
+        .write_json(&mut world, e, json!({ "mp": 9 }))
+        .unwrap();
     assert!(reg.get("Health").unwrap().read_json(&world, e).is_some());
-    assert_eq!(reg.get("Mana").unwrap().read_json(&world, e).unwrap(), json!({ "mp": 9 }));
+    assert_eq!(
+        reg.get("Mana").unwrap().read_json(&world, e).unwrap(),
+        json!({ "mp": 9 })
+    );
 
     let scene = Scene::from_world(&mut world, &reg);
     let mut world2 = World::new();
     let map = scene.spawn_into(&mut world2, &reg).unwrap();
     let e2 = *map.values().next().unwrap();
-    assert_eq!(reg.get("Mana").unwrap().read_json(&world2, e2).unwrap(), json!({ "mp": 9 }));
+    assert_eq!(
+        reg.get("Mana").unwrap().read_json(&world2, e2).unwrap(),
+        json!({ "mp": 9 })
+    );
     assert_eq!(
         reg.get("Health").unwrap().read_json(&world2, e2).unwrap(),
         json!({ "hp": 1.0, "max": 10.0 })
@@ -216,7 +265,10 @@ fn legacy_script_component_is_skipped_and_others_load() {
     let mut world = World::new();
     let map = scene.spawn_into(&mut world, &reg).unwrap();
     let entity = map[&0];
-    assert_eq!(world.get::<ymer_core::EntityName>(entity).unwrap().0, "spinnare");
+    assert_eq!(
+        world.get::<ymer_core::EntityName>(entity).unwrap().0,
+        "spinnare"
+    );
     let transform = world.get::<ymer_core::Transform>(entity).unwrap();
     assert_eq!(transform.translation.to_array(), [1.0, 2.0, 3.0]);
 }
@@ -234,14 +286,23 @@ fn builtin_scenes_do_not_gain_a_dynamic_key() {
 fn registration_validation() {
     let mut reg = registry();
     // a default of the wrong type is still refused
-    assert!(reg
-        .register_dynamic("Bad", health_schema(), json!({ "hp": "x" }))
-        .is_err());
-    assert!(reg.register_dynamic("Bad", health_schema(), json!(5)).is_err());
+    assert!(
+        reg.register_dynamic("Bad", health_schema(), json!({ "hp": "x" }))
+            .is_err()
+    );
+    assert!(
+        reg.register_dynamic("Bad", health_schema(), json!(5))
+            .is_err()
+    );
     // collides with built-in
-    assert!(reg
-        .register_dynamic("Transform", health_schema(), json!({ "hp": 1.0, "max": 1.0 }))
-        .is_err());
+    assert!(
+        reg.register_dynamic(
+            "Transform",
+            health_schema(),
+            json!({ "hp": 1.0, "max": 1.0 })
+        )
+        .is_err()
+    );
     // type strings
     assert_eq!(FieldType::parse("f32x3").unwrap(), FieldType::F32s(3));
     assert!(FieldType::parse("f32x0").is_err());
@@ -275,20 +336,30 @@ fn a_missing_null_or_partial_default_is_filled_with_zeros() {
     let mut reg = TypeRegistry::new();
     reg.register_dynamic("Null", schema(), json!(null)).unwrap();
     reg.register_dynamic("Empty", schema(), json!({})).unwrap();
-    reg.register_dynamic("Partial", schema(), json!({ "hp": 2.5 })).unwrap();
-    // `default` left out of the description entirely.
-    reg.register_dynamic_json(&json!({ "name": "Absent", "fields": [{ "name": "hp", "type": "f32" }] }))
+    reg.register_dynamic("Partial", schema(), json!({ "hp": 2.5 }))
         .unwrap();
+    // `default` left out of the description entirely.
+    reg.register_dynamic_json(
+        &json!({ "name": "Absent", "fields": [{ "name": "hp", "type": "f32" }] }),
+    )
+    .unwrap();
 
     let mut world = World::new();
     for (name, expected) in [
         ("Null", zeros.clone()),
         ("Empty", zeros.clone()),
-        ("Partial", json!({ "hp": 2.5, "n": 0, "on": false, "v": [0.0, 0.0, 0.0], "i": [0, 0] })),
+        (
+            "Partial",
+            json!({ "hp": 2.5, "n": 0, "on": false, "v": [0.0, 0.0, 0.0], "i": [0, 0] }),
+        ),
         ("Absent", json!({ "hp": 0.0 })),
     ] {
         let e = world.spawn_empty().id();
         reg.get(name).unwrap().insert_default(&mut world, e);
-        assert_eq!(reg.get(name).unwrap().read_json(&world, e).unwrap(), expected, "{name}");
+        assert_eq!(
+            reg.get(name).unwrap().read_json(&world, e).unwrap(),
+            expected,
+            "{name}"
+        );
     }
 }

@@ -14,7 +14,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use ymer_editor::gui::{
-    BuildOutcome, BuildRunner, Diagnostic, EditorGui, EditorState, Level, Mode, Pos, render_gui, render_png,
+    BuildOutcome, BuildRunner, Diagnostic, EditorGui, EditorState, Level, Mode, Pos, render_gui,
+    render_png,
 };
 use ymer_editor::project::Project;
 
@@ -66,7 +67,10 @@ fn main() -> Result<()> {
         image.save(&path)?;
         println!("wrote {}", path.display());
     } else {
-        println!("no game module at {}; skipping the play shots", wasm.display());
+        println!(
+            "no game module at {}; skipping the play shots",
+            wasm.display()
+        );
     }
     Ok(())
 }
@@ -89,10 +93,16 @@ fn edit_shot(root: &std::path::Path, out: &std::path::Path) -> Result<()> {
         .map_err(anyhow::Error::msg)?;
     gui.rebuild();
     // Select the marker (entity 2) by clicking its sprite.
-    let view = gui.rect_of("viewport_view", size, &metrics).expect("viewport");
+    let view = gui
+        .rect_of("viewport_view", size, &metrics)
+        .expect("viewport");
     let (w, h) = (view.width.round() as u32, view.height.round() as u32);
     let (x, y) = gui.state_mut().entity_pixel(2, w, h).expect("sprite");
-    gui.click_at(Vec2::new(view.x.round() + x, view.y.round() + y), size, &metrics);
+    gui.click_at(
+        Vec2::new(view.x.round() + x, view.y.round() + y),
+        size,
+        &metrics,
+    );
     let (_, image) = render_gui(gui, 1280, 720)?;
     let path = out.join("editor_edit.png");
     image.save(&path)?;
@@ -118,7 +128,9 @@ fn code_shots(root: &std::path::Path, wasm: &std::path::Path, out: &std::path::P
     state.reload_module();
     let mut gui = EditorGui::new(state);
     gui.select(2);
-    gui.state_mut().add_component(2, "Velocity").map_err(anyhow::Error::msg)?;
+    gui.state_mut()
+        .add_component(2, "Velocity")
+        .map_err(anyhow::Error::msg)?;
     gui.rebuild();
     let (_, image) = render_gui(gui, 1280, 720)?;
     let path = out.join("editor_code_added.png");
@@ -132,7 +144,10 @@ struct FakeBuild(Vec<Diagnostic>);
 
 impl BuildRunner for FakeBuild {
     fn build(&mut self, _project: &Project) -> BuildOutcome {
-        BuildOutcome { success: false, diagnostics: self.0.clone() }
+        BuildOutcome {
+            success: false,
+            diagnostics: self.0.clone(),
+        }
     }
 }
 
@@ -143,7 +158,12 @@ fn source_shot(root: &std::path::Path, out: &std::path::Path) -> Result<()> {
     use ymer_ui::{MonospaceMetrics, Vec2};
 
     let source = std::fs::read_to_string(root.join("src/lib.rs"))?;
-    let line_of = |needle: &str| source.lines().position(|l| l.contains(needle)).expect(needle);
+    let line_of = |needle: &str| {
+        source
+            .lines()
+            .position(|l| l.contains(needle))
+            .expect(needle)
+    };
     let diagnostics = vec![
         Diagnostic {
             level: Level::Error,
@@ -181,7 +201,16 @@ fn source_shot(root: &std::path::Path, out: &std::path::Path) -> Result<()> {
     // The movement system's loop, selected.
     let start = line_of("for r in 0..rows.len() {");
     let file = gui.code_mut().active_mut().expect("src/lib.rs is open");
-    file.select_range(Pos { line: start, col: 8 }, Pos { line: start + 5, col: 9 });
+    file.select_range(
+        Pos {
+            line: start,
+            col: 8,
+        },
+        Pos {
+            line: start + 5,
+            col: 9,
+        },
+    );
     gui.rebuild();
     gui.draw(size, &metrics, Vec2::new(-1.0, -1.0));
     let (_, image) = render_gui(gui, 1280, 720)?;

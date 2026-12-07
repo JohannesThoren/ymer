@@ -1,8 +1,8 @@
 //! Command logic for the `ymer` binary, kept here so it can be tested
 //! without spawning processes.
 
-use crate::project::Project;
 use crate::export::{ExportOptions, export_game};
+use crate::project::Project;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -32,11 +32,7 @@ pub fn run(args: &[String], cwd: &Path) -> Result<String> {
                 bail!("missing project name\n\nUsage: ymer new <name>");
             };
             no_more(&rest[1..])?;
-            if name.trim().is_empty()
-                || name.contains(['/', '\\'])
-                || name == "."
-                || name == ".."
-            {
+            if name.trim().is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
                 bail!("invalid project name {name:?}: use a plain directory name");
             }
             let root = cwd.join(name);
@@ -46,7 +42,11 @@ pub fn run(args: &[String], cwd: &Path) -> Result<String> {
         "init" => {
             no_more(rest)?;
             let project = Project::init(cwd)?;
-            Ok(format!("Initialized project '{}' in {}\n", project.name, cwd.display()))
+            Ok(format!(
+                "Initialized project '{}' in {}\n",
+                project.name,
+                cwd.display()
+            ))
         }
         "export" => export(rest, cwd),
         other => bail!("unknown command '{other}'\n\n{HELP}"),
@@ -82,12 +82,18 @@ fn export(rest: &[String], cwd: &Path) -> Result<String> {
     };
     let out = out.unwrap_or_else(|| cwd.join("export"));
     export_game(&project, &runner, &out, &ExportOptions { module })?;
-    Ok(format!("Exported '{}' to {}\n", project.name, out.display()))
+    Ok(format!(
+        "Exported '{}' to {}\n",
+        project.name,
+        out.display()
+    ))
 }
 
 /// The runner binary next to the `ymer` executable.
 fn default_runner() -> Result<PathBuf> {
-    let dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
     if let Some(dir) = &dir {
         for name in ["ymer-runner"] {
             for file in [name.to_string(), format!("{name}.exe")] {

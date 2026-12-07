@@ -59,85 +59,128 @@ fn keywords_are_found_whole_words_only() {
     );
     // `format` and `letter` contain keywords but are not.
     assert_eq!(kinds("letter format_x"), []);
-    assert_eq!(kinds("self Self true"), [
-        t("self", TokenKind::Keyword),
-        t("Self", TokenKind::Keyword),
-        t("true", TokenKind::Keyword),
-    ]);
+    assert_eq!(
+        kinds("self Self true"),
+        [
+            t("self", TokenKind::Keyword),
+            t("Self", TokenKind::Keyword),
+            t("true", TokenKind::Keyword),
+        ]
+    );
 }
 
 #[test]
 fn strings_include_escapes_and_hide_comment_markers() {
     assert_eq!(
         kinds(r#"let a = "x \" // y";"#),
-        [t("let", TokenKind::Keyword), t(r#""x \" // y""#, TokenKind::String)]
+        [
+            t("let", TokenKind::Keyword),
+            t(r#""x \" // y""#, TokenKind::String)
+        ]
     );
 }
 
 #[test]
 fn raw_strings_and_chars() {
-    assert_eq!(kinds(r##"r#"{"a":1}"#"##), [t(r##"r#"{"a":1}"#"##, TokenKind::String)]);
-    assert_eq!(kinds("let c = 'x'; let q = '\\'';"), [
-        t("let", TokenKind::Keyword),
-        t("'x'", TokenKind::String),
-        t("let", TokenKind::Keyword),
-        t("'\\''", TokenKind::String),
-    ]);
+    assert_eq!(
+        kinds(r##"r#"{"a":1}"#"##),
+        [t(r##"r#"{"a":1}"#"##, TokenKind::String)]
+    );
+    assert_eq!(
+        kinds("let c = 'x'; let q = '\\'';"),
+        [
+            t("let", TokenKind::Keyword),
+            t("'x'", TokenKind::String),
+            t("let", TokenKind::Keyword),
+            t("'\\''", TokenKind::String),
+        ]
+    );
 }
 
 #[test]
 fn lifetimes_are_not_chars() {
-    assert_eq!(kinds("fn f<'a>(x: &'a str)"), [
-        t("fn", TokenKind::Keyword),
-        t("f", TokenKind::Function),
-        t("'a", TokenKind::Lifetime),
-        t("'a", TokenKind::Lifetime),
-        t("str", TokenKind::Type),
-    ]);
+    assert_eq!(
+        kinds("fn f<'a>(x: &'a str)"),
+        [
+            t("fn", TokenKind::Keyword),
+            t("f", TokenKind::Function),
+            t("'a", TokenKind::Lifetime),
+            t("'a", TokenKind::Lifetime),
+            t("str", TokenKind::Type),
+        ]
+    );
 }
 
 #[test]
 fn line_comments_run_to_the_end() {
-    assert_eq!(kinds("let x = 1; // fn \"not\" 2"), [
-        t("let", TokenKind::Keyword),
-        t("1", TokenKind::Number),
-        t("// fn \"not\" 2", TokenKind::Comment),
-    ]);
+    assert_eq!(
+        kinds("let x = 1; // fn \"not\" 2"),
+        [
+            t("let", TokenKind::Keyword),
+            t("1", TokenKind::Number),
+            t("// fn \"not\" 2", TokenKind::Comment),
+        ]
+    );
     assert_eq!(kinds("/// docs"), [t("/// docs", TokenKind::Comment)]);
 }
 
 #[test]
 fn numbers_in_several_notations() {
-    assert_eq!(kinds("0xFF 1_000 3.14 2e10 1.5f32 7u8"), [
-        t("0xFF", TokenKind::Number),
-        t("1_000", TokenKind::Number),
-        t("3.14", TokenKind::Number),
-        t("2e10", TokenKind::Number),
-        t("1.5f32", TokenKind::Number),
-        t("7u8", TokenKind::Number),
-    ]);
+    assert_eq!(
+        kinds("0xFF 1_000 3.14 2e10 1.5f32 7u8"),
+        [
+            t("0xFF", TokenKind::Number),
+            t("1_000", TokenKind::Number),
+            t("3.14", TokenKind::Number),
+            t("2e10", TokenKind::Number),
+            t("1.5f32", TokenKind::Number),
+            t("7u8", TokenKind::Number),
+        ]
+    );
     // A digit inside an identifier is not a number; a range's dots are not decimals.
-    assert_eq!(kinds("x1 0..3"), [t("0", TokenKind::Number), t("3", TokenKind::Number)]);
+    assert_eq!(
+        kinds("x1 0..3"),
+        [t("0", TokenKind::Number), t("3", TokenKind::Number)]
+    );
 }
 
 #[test]
 fn capitalised_identifiers_are_types_and_calls_are_functions() {
-    assert_eq!(kinds("ModuleBuilder::new(x)"), [
-        t("ModuleBuilder", TokenKind::Type),
-        t("new", TokenKind::Function),
-    ]);
-    assert_eq!(kinds("Vec<f32>"), [t("Vec", TokenKind::Type), t("f32", TokenKind::Type)]);
+    assert_eq!(
+        kinds("ModuleBuilder::new(x)"),
+        [
+            t("ModuleBuilder", TokenKind::Type),
+            t("new", TokenKind::Function),
+        ]
+    );
+    assert_eq!(
+        kinds("Vec<f32>"),
+        [t("Vec", TokenKind::Type), t("f32", TokenKind::Type)]
+    );
     // A capitalised call (a tuple struct) stays a type.
-    assert_eq!(kinds("Some(1)"), [t("Some", TokenKind::Type), t("1", TokenKind::Number)]);
+    assert_eq!(
+        kinds("Some(1)"),
+        [t("Some", TokenKind::Type), t("1", TokenKind::Number)]
+    );
 }
 
 #[test]
 fn macros_and_attributes() {
-    assert_eq!(kinds("println!(\"hi\")"), [t("println!", TokenKind::Macro), t("\"hi\"", TokenKind::String)]);
-    assert_eq!(kinds("ymer_core::declare_module!(init, ui);"), [
-        t("declare_module!", TokenKind::Macro),
-    ]);
-    assert_eq!(kinds("#[derive(Debug)]"), [t("#[derive(Debug)]", TokenKind::Attribute)]);
+    assert_eq!(
+        kinds("println!(\"hi\")"),
+        [
+            t("println!", TokenKind::Macro),
+            t("\"hi\"", TokenKind::String)
+        ]
+    );
+    assert_eq!(
+        kinds("ymer_core::declare_module!(init, ui);"),
+        [t("declare_module!", TokenKind::Macro),]
+    );
+    assert_eq!(
+        kinds("#[derive(Debug)]"),
+        [t("#[derive(Debug)]", TokenKind::Attribute)]
+    );
 }
 
 #[test]
@@ -150,7 +193,10 @@ fn block_comments_continue_over_lines() {
     assert_eq!(middle, vec![(0..20, TokenKind::Comment)]);
     let end = highlight_with("end */ let b = 2;", &mut state);
     assert_eq!(end[0], (0..6, TokenKind::Comment));
-    assert!(end.iter().any(|(r, k)| *k == TokenKind::Keyword && *r == (7..10)));
+    assert!(
+        end.iter()
+            .any(|(r, k)| *k == TokenKind::Keyword && *r == (7..10))
+    );
     assert_eq!(state, LexState::default());
 }
 

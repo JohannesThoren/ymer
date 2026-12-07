@@ -35,10 +35,8 @@ fn pak_contains_manifest_module_scenes_and_assets_but_not_project_file() {
     export_pak(&project, &module, &out).unwrap();
 
     let pak = PakArchive::open(&out).unwrap();
-    let manifest = GameManifest::from_ron(
-        &String::from_utf8(pak.read("game.ron").unwrap()).unwrap(),
-    )
-    .unwrap();
+    let manifest =
+        GameManifest::from_ron(&String::from_utf8(pak.read("game.ron").unwrap()).unwrap()).unwrap();
     assert_eq!(manifest, project.game_manifest());
     assert_eq!(pak.read(&manifest.module).unwrap(), WASM);
     assert!(pak.exists("scenes/main.scene"));
@@ -63,9 +61,13 @@ fn pak_output_is_deterministic() {
 #[test]
 fn pak_fails_clearly_when_module_missing() {
     let (dir, project, _) = setup();
-    let err = export_pak(&project, &dir.path().join("nope.wasm"), &dir.path().join("o.pak"))
-        .unwrap_err()
-        .to_string();
+    let err = export_pak(
+        &project,
+        &dir.path().join("nope.wasm"),
+        &dir.path().join("o.pak"),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(err.contains("nope.wasm"), "{err}");
 }
 
@@ -80,7 +82,15 @@ fn export_game_writes_runner_copy_and_pak_without_mods_dir() {
         fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let out = dir.path().join("out");
-    export_game(&project, &runner, &out, &ExportOptions { module: Some(module) }).unwrap();
+    export_game(
+        &project,
+        &runner,
+        &out,
+        &ExportOptions {
+            module: Some(module),
+        },
+    )
+    .unwrap();
     let exe = out.join(if cfg!(windows) { "Demo.exe" } else { "Demo" });
     assert_eq!(fs::read(&exe).unwrap(), b"#!runner");
     #[cfg(unix)]
@@ -99,7 +109,9 @@ fn export_game_rejects_missing_runner() {
         &project,
         &dir.path().join("none"),
         &dir.path().join("out"),
-        &ExportOptions { module: Some(module) },
+        &ExportOptions {
+            module: Some(module),
+        },
     )
     .unwrap_err()
     .to_string();
@@ -118,13 +130,23 @@ fn find_module_picks_the_wasm_outside_deps() {
     let dir = tempfile::tempdir().unwrap();
     let release = dir.path().join("target/wasm32-unknown-unknown/release");
     fs::create_dir_all(release.join("deps")).unwrap();
-    assert!(find_module(dir.path()).unwrap_err().to_string().contains("no .wasm"));
+    assert!(
+        find_module(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("no .wasm")
+    );
     fs::write(release.join("deps/game-abc.wasm"), WASM).unwrap();
     assert!(find_module(dir.path()).is_err());
     fs::write(release.join("game.wasm"), WASM).unwrap();
     assert_eq!(find_module(dir.path()).unwrap(), release.join("game.wasm"));
     fs::write(release.join("other.wasm"), WASM).unwrap();
-    assert!(find_module(dir.path()).unwrap_err().to_string().contains("more than one"));
+    assert!(
+        find_module(dir.path())
+            .unwrap_err()
+            .to_string()
+            .contains("more than one")
+    );
 }
 
 #[test]
@@ -135,28 +157,44 @@ fn cli_export_errors() {
     let err = cli::run(&args(&["export"]), root).unwrap_err().to_string();
     assert!(err.contains("--runner"), "{err}");
     // Missing runner file.
-    let err = cli::run(&args(&["export", "--runner", "nope"]), root).unwrap_err().to_string();
+    let err = cli::run(&args(&["export", "--runner", "nope"]), root)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("nope"), "{err}");
     // Missing flag value / unknown flag.
-    let err = cli::run(&args(&["export", "--out"]), root).unwrap_err().to_string();
+    let err = cli::run(&args(&["export", "--out"]), root)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("--out"), "{err}");
-    let err = cli::run(&args(&["export", "--bogus"]), root).unwrap_err().to_string();
+    let err = cli::run(&args(&["export", "--bogus"]), root)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("--bogus"), "{err}");
     // Build step fails without Cargo.toml.
     let runner = dir.path().join("r");
     fs::write(&runner, b"r").unwrap();
-    let err = cli::run(&args(&["export", "--runner", runner.to_str().unwrap()]), root)
-        .unwrap_err()
-        .to_string();
+    let err = cli::run(
+        &args(&["export", "--runner", runner.to_str().unwrap()]),
+        root,
+    )
+    .unwrap_err()
+    .to_string();
     assert!(err.contains("Cargo.toml"), "{err}");
     // Outside a project.
-    let err = cli::run(&args(&["export"]), dir.path()).unwrap_err().to_string();
+    let err = cli::run(&args(&["export"]), dir.path())
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("project.ymer"), "{err}");
     // Success with a prebuilt module.
     let out = cli::run(
         &args(&[
-            "export", "--runner", runner.to_str().unwrap(), "--module",
-            module.to_str().unwrap(), "--out", "dist",
+            "export",
+            "--runner",
+            runner.to_str().unwrap(),
+            "--module",
+            module.to_str().unwrap(),
+            "--out",
+            "dist",
         ]),
         root,
     )

@@ -41,7 +41,10 @@ pub fn sprite_bounds(world: &mut World) -> Option<Bounds> {
         let hi = Vec2::new(centre.x, centre.y) + half;
         bounds = Some(match bounds {
             None => Bounds { min: lo, max: hi },
-            Some(b) => Bounds { min: b.min.min(lo), max: b.max.max(hi) },
+            Some(b) => Bounds {
+                min: b.min.min(lo),
+                max: b.max.max(hi),
+            },
         });
     }
     bounds
@@ -66,7 +69,10 @@ pub fn view_for(bounds: Option<Bounds>, aspect: f32) -> (Mat4, Vec3) {
     let (centre, height) = view_frame(bounds, aspect);
     let eye = Vec3::new(centre.x, centre.y, 10.0);
     let camera = Camera::orthographic_2d(height);
-    (camera.projection(aspect) * Mat4::from_translation(eye).inverse(), eye)
+    (
+        camera.projection(aspect) * Mat4::from_translation(eye).inverse(),
+        eye,
+    )
 }
 
 /// The world XY position under pixel `pixel` (origin top left, y down) of a
@@ -107,7 +113,10 @@ pub fn pick(items: &[Pickable], point: Vec2) -> Option<usize> {
             continue;
         }
         let z = item.world.w_axis.z;
-        let local = item.world.inverse().transform_point3(Vec3::new(point.x, point.y, z));
+        let local = item
+            .world
+            .inverse()
+            .transform_point3(Vec3::new(point.x, point.y, z));
         if local.x.abs() <= item.size.x * 0.5 && local.y.abs() <= item.size.y * 0.5 {
             match best {
                 Some((best_z, _)) if best_z > z => {}
@@ -151,8 +160,12 @@ pub fn render_world(
     assets.register_mesh(BUILTIN_QUAD, quad);
     for name in source.list(texture_prefix, "png") {
         // A texture that fails to load falls back to white, like an unknown name.
-        let Ok(bytes) = source.read(&name) else { continue };
-        let Ok(png) = image::load_from_memory(&bytes) else { continue };
+        let Ok(bytes) = source.read(&name) else {
+            continue;
+        };
+        let Ok(png) = image::load_from_memory(&bytes) else {
+            continue;
+        };
         let png = png.to_rgba8();
         let id = renderer.add_texture(png.as_raw(), png.width(), png.height(), &name);
         assets.register_texture(name, id);

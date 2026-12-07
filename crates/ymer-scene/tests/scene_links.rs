@@ -3,7 +3,7 @@
 
 use bevy_ecs::prelude::*;
 use ymer_core::Transform;
-use ymer_scene::{register_builtin_types, Scene, TypeRegistry};
+use ymer_scene::{Scene, TypeRegistry, register_builtin_types};
 
 fn registry() -> TypeRegistry {
     let mut registry = TypeRegistry::new();
@@ -11,17 +11,24 @@ fn registry() -> TypeRegistry {
     registry
 }
 
-const T: &str = "(translation: (1.0, 2.0, 3.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0))";
+const T: &str =
+    "(translation: (1.0, 2.0, 3.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0))";
 
 #[test]
 fn a_dangling_parent_id_is_an_error_naming_the_id() {
-    let text = format!(r#"(entities: [(id: 0, parent: Some(99), components: {{"Transform": {T}}}, dynamic: {{}})])"#);
+    let text = format!(
+        r#"(entities: [(id: 0, parent: Some(99), components: {{"Transform": {T}}}, dynamic: {{}})])"#
+    );
     let scene = Scene::from_ron(&text).unwrap();
     let mut world = World::new();
     let before = world.iter_entities().count();
     let err = scene.spawn_into(&mut world, &registry()).unwrap_err();
     assert!(err.to_string().contains("99"), "{err:#}");
-    assert_eq!(world.iter_entities().count(), before, "nothing is spawned for a refused scene");
+    assert_eq!(
+        world.iter_entities().count(),
+        before,
+        "nothing is spawned for a refused scene"
+    );
 }
 
 #[test]
@@ -57,7 +64,10 @@ fn saving_a_child_of_an_unregistered_parent_links_to_the_nearest_saved_ancestor(
             assert!(ids.contains(&p), "parent {p} not in {ids:?}");
         }
     }
-    assert_eq!(scene.entities.iter().filter(|e| e.parent.is_some()).count(), 1);
+    assert_eq!(
+        scene.entities.iter().filter(|e| e.parent.is_some()).count(),
+        1
+    );
     let mut world2 = World::new();
     scene.spawn_into(&mut world2, &reg).unwrap();
 }

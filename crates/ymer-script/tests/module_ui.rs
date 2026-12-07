@@ -56,7 +56,9 @@ fn ui_export_returns_the_blob_it_points_at() {
     let json = br#"{"version":1,"nodes":[{"kind":"label","text":"hi"}]}"#;
     let mut m = fixed(json);
     assert!(m.has_ui());
-    let out = m.run_ui(0.016, &encode_ui_input(&UiInput::default())).unwrap();
+    let out = m
+        .run_ui(0.016, &encode_ui_input(&UiInput::default()))
+        .unwrap();
     assert_eq!(out.as_deref(), Some(&json[..]));
 }
 
@@ -80,7 +82,11 @@ fn input_blob_layout_reaches_the_module() {
                         (i64.extend_i32_u (local.get $len)))";
     let mut m = GameModule::load(&guest(Some(body), &[])).unwrap();
     let clicked = vec!["reset".to_string(), "ok".to_string()];
-    let input = encode_ui_input(&UiInput { viewport: [800.0, 600.0], scale: 2.0, clicked: &clicked });
+    let input = encode_ui_input(&UiInput {
+        viewport: [800.0, 600.0],
+        scale: 2.0,
+        clicked: &clicked,
+    });
     let echoed = m.run_ui(0.5, &input).unwrap().unwrap();
     assert_eq!(echoed, input);
 

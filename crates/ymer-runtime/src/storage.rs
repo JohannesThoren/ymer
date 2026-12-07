@@ -72,7 +72,11 @@ pub fn validate_key(key: &str) -> Result<(), StorageError> {
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if ok { Ok(()) } else { Err(StorageError::InvalidKey) }
+    if ok {
+        Ok(())
+    } else {
+        Err(StorageError::InvalidKey)
+    }
 }
 
 /// The host side of the storage imports. Implementations validate keys and limits
@@ -186,7 +190,13 @@ fn io(err: std::io::Error) -> StorageError {
 fn sanitize_dir_name(name: &str) -> String {
     let mut out: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if out.is_empty() || out.starts_with('.') {
         out.insert(0, '_');
@@ -213,7 +223,8 @@ impl Storage for FileStorage {
         }
         std::fs::create_dir_all(&self.root).map_err(io)?;
         let tmp = self.root.join(format!(".tmp-{key}"));
-        let result = std::fs::write(&tmp, value).and_then(|()| std::fs::rename(&tmp, self.root.join(key)));
+        let result =
+            std::fs::write(&tmp, value).and_then(|()| std::fs::rename(&tmp, self.root.join(key)));
         if let Err(err) = result {
             let _ = std::fs::remove_file(&tmp);
             return Err(io(err));

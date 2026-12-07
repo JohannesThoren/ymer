@@ -35,7 +35,8 @@ const GAME_RON: &str = r#"GameManifest(
     start_scene: "scenes/main.scene",
 )"#;
 
-const T: &str = "(translation: (1.0, 2.0, 3.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0))";
+const T: &str =
+    "(translation: (1.0, 2.0, 3.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0))";
 
 fn scene_text() -> String {
     format!(
@@ -147,7 +148,11 @@ fn save_then_load_restores_dynamic_components_in_the_same_runtime() {
     rt.load_scene(saved).unwrap();
     assert_eq!(counters(&mut rt), [2.5, 3.5]);
     assert_eq!(others(&mut rt), [5]);
-    assert_eq!(entity_count(&mut rt), entities_then, "no entity leaked or lost");
+    assert_eq!(
+        entity_count(&mut rt),
+        entities_then,
+        "no entity leaked or lost"
+    );
     // The game goes on from the loaded state.
     rt.step(0.5).unwrap();
     assert_eq!(counters(&mut rt), [3.0, 4.0]);
@@ -187,10 +192,16 @@ fn engine_components_and_parent_links_survive() {
     let mut q = rt.world_mut().query::<(&Transform, &Sprite, &ChildOf)>();
     let (t, s, parent) = q.iter(rt.world()).next().expect("the child with a sprite");
     assert_eq!(t.translation.to_array(), [1.0, 2.0, 3.0]);
-    assert_eq!((s.texture.as_str(), s.columns, s.rows, s.index, s.flip_x), ("a.png", 4, 2, 3, true));
+    assert_eq!(
+        (s.texture.as_str(), s.columns, s.rows, s.index, s.flip_x),
+        ("a.png", 4, 2, 3, true)
+    );
     let parent = parent.0;
     assert!(
-        rt.world().get::<DynamicComponent>(parent).and_then(|d| d.get("Counter")).is_some(),
+        rt.world()
+            .get::<DynamicComponent>(parent)
+            .and_then(|d| d.get("Counter"))
+            .is_some(),
         "the parent is the entity with Counter 2.0"
     );
 }
@@ -211,7 +222,11 @@ fn a_scene_with_an_unknown_dynamic_component_is_refused_and_the_world_is_untouch
     let err = rt.load_scene(bad).unwrap_err();
     assert!(format!("{err:#}").contains("Nope"), "{err:#}");
     assert_eq!(counters(&mut rt), before);
-    assert_eq!(entity_count(&mut rt), entities, "half-spawned entities are removed again");
+    assert_eq!(
+        entity_count(&mut rt),
+        entities,
+        "half-spawned entities are removed again"
+    );
 }
 
 #[test]

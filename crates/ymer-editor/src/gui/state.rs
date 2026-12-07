@@ -237,7 +237,8 @@ impl EditorState {
         }
         match self.load_schema(built) {
             Ok(schema) => {
-                let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+                let plural =
+                    |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
                 self.status = format!(
                     "Code loaded: {}, {}",
                     plural(schema.components.len(), "component"),
@@ -260,10 +261,9 @@ impl EditorState {
             (Some(path), _) => path.clone(),
             (None, Some(built)) => built.to_path_buf(),
             (None, None) => {
-                self.project
-                    .game
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("the project has no game module; add `game` to project.ymer"))?;
+                self.project.game.as_ref().ok_or_else(|| {
+                    anyhow!("the project has no game module; add `game` to project.ymer")
+                })?;
                 build_module(&self.project)?
             }
         };
@@ -345,10 +345,9 @@ impl EditorState {
         let module = match &self.module_override {
             Some(path) => path.clone(),
             None => {
-                self.project
-                    .game
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("the project has no game module; add `game` to project.ymer"))?;
+                self.project.game.as_ref().ok_or_else(|| {
+                    anyhow!("the project has no game module; add `game` to project.ymer")
+                })?;
                 build_module(&self.project)?
             }
         };
@@ -357,11 +356,21 @@ impl EditorState {
         // The edited scene replaces the start scene's file, saved or not.
         let scene_path = self.project.start_scene.clone();
         let scene_text = self.scene.to_ron()?;
-        export_pak_with_scene(&self.project, &module, &pak, Some((&scene_path, scene_text.into_bytes())))?;
+        export_pak_with_scene(
+            &self.project,
+            &module,
+            &pak,
+            Some((&scene_path, scene_text.into_bytes())),
+        )?;
         let source: Arc<dyn AssetSource> = Arc::new(PakArchive::open(&pak)?);
         let runtime = GameRuntime::load(source)?;
         let entities = match_runtime_entities(&runtime, self.scene.entities.len());
-        Ok(Playing { runtime, entities, steps: 0, _dir: dir })
+        Ok(Playing {
+            runtime,
+            entities,
+            steps: 0,
+            _dir: dir,
+        })
     }
 
     /// Discards the running game and returns to the edited scene.
@@ -375,7 +384,9 @@ impl EditorState {
     /// Advances the running game by `dt` seconds; does nothing when stopped.
     /// A failing system stops the game and reports in the status text.
     pub fn step(&mut self, dt: f32) {
-        let Some(playing) = self.playing.as_mut() else { return };
+        let Some(playing) = self.playing.as_mut() else {
+            return;
+        };
         match playing.runtime.step(dt) {
             Ok(()) => playing.steps += 1,
             Err(err) => {
@@ -407,7 +418,9 @@ impl EditorState {
             return;
         };
         let out = self.project.root().join("export");
-        let options = ExportOptions { module: self.module_override.clone() };
+        let options = ExportOptions {
+            module: self.module_override.clone(),
+        };
         // The edited scene replaces the start scene's file, saved or not, as in Play.
         let scene = match self.scene.to_ron() {
             Ok(text) => (self.project.start_scene.clone(), text.into_bytes()),
@@ -416,7 +429,13 @@ impl EditorState {
                 return;
             }
         };
-        let result = export_game_with_scene(&self.project, &runner, &out, &options, Some((&scene.0, scene.1)));
+        let result = export_game_with_scene(
+            &self.project,
+            &runner,
+            &out,
+            &options,
+            Some((&scene.0, scene.1)),
+        );
         self.status = match result {
             Ok(()) => format!("Exported to {}", out.display()),
             Err(err) => format!("Export failed: {err:#}"),
@@ -442,7 +461,14 @@ impl EditorState {
             }
             None => {
                 let source = LooseFiles::new(self.project.root());
-                viewport::render_world(&mut self.edit_world, &source, &prefix, bounds, width, height)
+                viewport::render_world(
+                    &mut self.edit_world,
+                    &source,
+                    &prefix,
+                    bounds,
+                    width,
+                    height,
+                )
             }
         }
     }
@@ -479,7 +505,10 @@ impl EditorState {
         let mut rows = Vec::new();
         for (dynamic, map) in [(false, &entity.components), (true, &entity.dynamic)] {
             for (name, raw) in map {
-                rows.push(InspectorRow::Component { name: name.clone(), dynamic });
+                rows.push(InspectorRow::Component {
+                    name: name.clone(),
+                    dynamic,
+                });
                 rows.extend(raw_fields(dynamic, raw.get_ron()));
             }
         }
@@ -488,7 +517,9 @@ impl EditorState {
 
     /// The selected entity's values in the running world, in the same shape.
     fn live_rows(&self) -> Vec<InspectorRow> {
-        let Some(playing) = &self.playing else { return Vec::new() };
+        let Some(playing) = &self.playing else {
+            return Vec::new();
+        };
         let Some(entity) = self
             .selected
             .and_then(|i| playing.entities.as_ref()?.get(i).copied())
@@ -507,8 +538,13 @@ impl EditorState {
                 .collect();
             types.sort_by_key(|t| t.name);
             for ty in types {
-                let Some(raw) = ty.read(world, entity) else { continue };
-                rows.push(InspectorRow::Component { name: ty.name.to_string(), dynamic });
+                let Some(raw) = ty.read(world, entity) else {
+                    continue;
+                };
+                rows.push(InspectorRow::Component {
+                    name: ty.name.to_string(),
+                    dynamic,
+                });
                 rows.extend(raw_fields(dynamic, raw.get_ron()));
             }
         }
@@ -526,19 +562,27 @@ impl EditorState {
         };
         let mut items = Vec::new();
         for (name, raw) in &entity.components {
-            items.push(InspectorItem::Component { name: name.clone(), dynamic: false });
+            items.push(InspectorItem::Component {
+                name: name.clone(),
+                dynamic: false,
+            });
             match edit::engine_items(name, raw) {
                 Some(fields) => items.extend(fields),
                 None => items.extend(raw_fields(false, raw.get_ron()).into_iter().filter_map(
                     |row| match row {
-                        InspectorRow::Field { name, value } => Some(InspectorItem::Static { name, value }),
+                        InspectorRow::Field { name, value } => {
+                            Some(InspectorItem::Static { name, value })
+                        }
                         _ => None,
                     },
                 )),
             }
         }
         for (name, raw) in &entity.dynamic {
-            items.push(InspectorItem::Component { name: name.clone(), dynamic: true });
+            items.push(InspectorItem::Component {
+                name: name.clone(),
+                dynamic: true,
+            });
             items.extend(edit::dynamic_items(raw));
         }
         items
@@ -598,11 +642,16 @@ impl EditorState {
             return self.fail(format!("there is no entity {entity_index}"));
         };
         let id = entity.id;
-        let (dynamic, after) = match edit::edited_component(entity, component, field, value, self.schema.as_ref()) {
-            Ok(edited) => edited,
-            Err(err) => return self.fail(err),
+        let (dynamic, after) =
+            match edit::edited_component(entity, component, field, value, self.schema.as_ref()) {
+                Ok(edited) => edited,
+                Err(err) => return self.fail(err),
+            };
+        let map = if dynamic {
+            &entity.dynamic
+        } else {
+            &entity.components
         };
-        let map = if dynamic { &entity.dynamic } else { &entity.components };
         let before = map[component].clone();
         if same_value(&before, &after) {
             return Ok(());
@@ -628,7 +677,11 @@ impl EditorState {
         }
         self.group_open = coalesce;
         let entity = &mut self.scene.entities[entity_index];
-        let map = if dynamic { &mut entity.dynamic } else { &mut entity.components };
+        let map = if dynamic {
+            &mut entity.dynamic
+        } else {
+            &mut entity.components
+        };
         map.insert(component.to_string(), after);
         self.refresh();
         Ok(())
@@ -666,7 +719,12 @@ impl EditorState {
     }
 
     fn next_id(&self) -> u32 {
-        self.scene.entities.iter().map(|e| e.id).max().map_or(1, |m| m + 1)
+        self.scene
+            .entities
+            .iter()
+            .map(|e| e.id)
+            .max()
+            .map_or(1, |m| m + 1)
     }
 
     /// Adds an entity named `Entity <position>` with a default Transform, and selects it.
@@ -780,7 +838,9 @@ impl EditorState {
 
     fn insert_items(&mut self, items: Vec<(usize, SceneEntity)>) {
         for (i, e) in clone_items(&items) {
-            self.scene.entities.insert(i.min(self.scene.entities.len()), e);
+            self.scene
+                .entities
+                .insert(i.min(self.scene.entities.len()), e);
         }
         self.push(Command::Insert(items));
         self.group_open = false;
@@ -799,39 +859,58 @@ impl EditorState {
 
     /// The names of the entity's components: engine ones, then the module's.
     pub fn entity_component_names(&self, entity_index: usize) -> Vec<String> {
-        self.scene.entities.get(entity_index).map_or_else(Vec::new, |e| {
-            e.components.keys().chain(e.dynamic.keys()).cloned().collect()
-        })
+        self.scene
+            .entities
+            .get(entity_index)
+            .map_or_else(Vec::new, |e| {
+                e.components
+                    .keys()
+                    .chain(e.dynamic.keys())
+                    .cloned()
+                    .collect()
+            })
     }
 
     /// The module systems that run on the entity (empty without a schema).
     pub fn entity_systems(&self, entity_index: usize) -> Vec<SystemMatch> {
         let names = self.entity_component_names(entity_index);
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.schema.as_ref().map_or_else(Vec::new, |s| code::systems_for_entity(s, &names))
+        self.schema
+            .as_ref()
+            .map_or_else(Vec::new, |s| code::systems_for_entity(s, &names))
     }
 
     /// The module systems that would run on the entity with one more component.
     pub fn entity_systems_nearly(&self, entity_index: usize) -> Vec<SystemMatch> {
         let names = self.entity_component_names(entity_index);
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.schema.as_ref().map_or_else(Vec::new, |s| code::systems_needing_one(s, &names))
+        self.schema
+            .as_ref()
+            .map_or_else(Vec::new, |s| code::systems_needing_one(s, &names))
     }
 
     /// True for a module component that no system reads or writes. False for
     /// engine components and when no schema is loaded.
     pub fn component_is_unused(&self, component: &str) -> bool {
-        self.schema
-            .as_ref()
-            .is_some_and(|s| s.component_index(component).is_some() && !code::component_is_used(s, component))
+        self.schema.as_ref().is_some_and(|s| {
+            s.component_index(component).is_some() && !code::component_is_used(s, component)
+        })
     }
 
     /// The components the entity lacks and could get: `Transform` and `Sprite`,
     /// then the module's, in schema order.
     pub fn addable_components(&self, entity_index: usize) -> Vec<String> {
-        let Some(entity) = self.scene.entities.get(entity_index) else { return Vec::new() };
-        let lacks = |name: &str| !entity.components.contains_key(name) && !entity.dynamic.contains_key(name);
-        let engine = ENGINE_ADDABLE.iter().copied().filter(|n| lacks(n)).map(String::from);
+        let Some(entity) = self.scene.entities.get(entity_index) else {
+            return Vec::new();
+        };
+        let lacks = |name: &str| {
+            !entity.components.contains_key(name) && !entity.dynamic.contains_key(name)
+        };
+        let engine = ENGINE_ADDABLE
+            .iter()
+            .copied()
+            .filter(|n| lacks(n))
+            .map(String::from);
         let module = self
             .schema
             .iter()
@@ -858,8 +937,14 @@ impl EditorState {
         }
         let id = entity.id;
         let (dynamic, value) = match name {
-            "Transform" => (false, RawValue::from_rust(&Transform::IDENTITY).map_err(|e| e.to_string())?),
-            "Sprite" => (false, RawValue::from_rust(&Sprite::default()).map_err(|e| e.to_string())?),
+            "Transform" => (
+                false,
+                RawValue::from_rust(&Transform::IDENTITY).map_err(|e| e.to_string())?,
+            ),
+            "Sprite" => (
+                false,
+                RawValue::from_rust(&Sprite::default()).map_err(|e| e.to_string())?,
+            ),
             _ => {
                 let Some(schema) = &self.schema else {
                     return self.fail(format!(
@@ -914,12 +999,22 @@ impl EditorState {
         after: Option<Box<RawValue>>,
     ) {
         let entity = &mut self.scene.entities[entity_index];
-        let map = if dynamic { &mut entity.dynamic } else { &mut entity.components };
+        let map = if dynamic {
+            &mut entity.dynamic
+        } else {
+            &mut entity.components
+        };
         match &after {
             Some(value) => map.insert(name.to_string(), value.clone()),
             None => map.remove(name),
         };
-        self.push(Command::Presence { id, component: name.to_string(), dynamic, before, after });
+        self.push(Command::Presence {
+            id,
+            component: name.to_string(),
+            dynamic,
+            before,
+            after,
+        });
         self.group_open = false;
         self.refresh();
     }
@@ -964,18 +1059,39 @@ impl EditorState {
     /// Applies `command` forwards or backwards.
     fn run(&mut self, command: &Command, forward: bool) {
         match command {
-            Command::Edit { id, component, dynamic, before, after, .. } => {
+            Command::Edit {
+                id,
+                component,
+                dynamic,
+                before,
+                after,
+                ..
+            } => {
                 let value = if forward { after } else { before }.clone();
                 if let Some(entity) = self.scene.entities.iter_mut().find(|e| e.id == *id) {
-                    let map = if *dynamic { &mut entity.dynamic } else { &mut entity.components };
+                    let map = if *dynamic {
+                        &mut entity.dynamic
+                    } else {
+                        &mut entity.components
+                    };
                     map.insert(component.clone(), value);
                 }
                 self.refresh();
             }
-            Command::Presence { id, component, dynamic, before, after } => {
+            Command::Presence {
+                id,
+                component,
+                dynamic,
+                before,
+                after,
+            } => {
                 let value = if forward { after } else { before }.clone();
                 if let Some(entity) = self.scene.entities.iter_mut().find(|e| e.id == *id) {
-                    let map = if *dynamic { &mut entity.dynamic } else { &mut entity.components };
+                    let map = if *dynamic {
+                        &mut entity.dynamic
+                    } else {
+                        &mut entity.components
+                    };
                     match value {
                         Some(value) => map.insert(component.clone(), value),
                         None => map.remove(component),
@@ -987,7 +1103,9 @@ impl EditorState {
                 let insert = matches!(command, Command::Insert(_)) == forward;
                 if insert {
                     for (i, e) in clone_items(items) {
-                        self.scene.entities.insert(i.min(self.scene.entities.len()), e);
+                        self.scene
+                            .entities
+                            .insert(i.min(self.scene.entities.len()), e);
                     }
                     self.refresh();
                     self.selected = items.first().map(|(i, _)| *i);
@@ -1028,7 +1146,11 @@ impl EditorState {
         for (index, entity) in self.edit_entities.iter().enumerate() {
             let e = self.edit_world.entity(*entity);
             if let (Some(sprite), Some(global)) = (e.get::<Sprite>(), e.get::<GlobalTransform>()) {
-                items.push(Pickable { index, size: sprite.size, world: global.0 });
+                items.push(Pickable {
+                    index,
+                    size: sprite.size,
+                    world: global.0,
+                });
             }
         }
         items
@@ -1042,7 +1164,10 @@ impl EditorState {
         }
         let items = self.pickables();
         let bounds = self.view_bounds();
-        viewport::pick(&items, viewport::view_to_world(bounds, width, height, Vec2::new(x, y)))
+        viewport::pick(
+            &items,
+            viewport::view_to_world(bounds, width, height, Vec2::new(x, y)),
+        )
     }
 
     /// Where the entity's sprite centre is in the viewport image, in pixels.
@@ -1094,7 +1219,9 @@ impl EditorState {
 /// Component and field names end up as keys in scene files and in the
 /// inspector's dotted field paths, so they are limited to `[A-Za-z0-9_]`.
 fn check_schema_names(schema: &Description) -> Result<()> {
-    let valid = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let valid = |name: &str| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
     for component in &schema.components {
         ensure!(
             valid(&component.name),
@@ -1181,14 +1308,23 @@ fn match_runtime_entities(runtime: &GameRuntime, expected: usize) -> Option<Vec<
     let mut found: Vec<Entity> = world
         .iter_entities()
         .map(|e| e.id())
-        .filter(|e| runtime.registry().iter().any(|t| t.read(world, *e).is_some()))
+        .filter(|e| {
+            runtime
+                .registry()
+                .iter()
+                .any(|t| t.read(world, *e).is_some())
+        })
         .collect();
     found.sort_by_key(|e| e.to_bits());
     (found.len() == expected).then_some(found)
 }
 
 fn raw_fields(dynamic: bool, text: &str) -> Vec<InspectorRow> {
-    let fields = if dynamic { json_fields(text) } else { ron_fields(text) };
+    let fields = if dynamic {
+        json_fields(text)
+    } else {
+        ron_fields(text)
+    };
     fields
         .into_iter()
         .map(|(name, value)| InspectorRow::Field { name, value })

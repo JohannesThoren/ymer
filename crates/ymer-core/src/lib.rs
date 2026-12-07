@@ -8,12 +8,12 @@
 //! Då dras varken bevy_ecs eller wasm-bindgen in i modulen, och den får bara
 //! importerna i `ymer` (docs/abi.md).
 
-pub mod keys;
 #[cfg(feature = "engine")]
 mod engine;
+pub mod keys;
 #[cfg(feature = "engine")]
 pub use engine::*;
-#[cfg(feature = "engine")]
-pub mod physics;
 #[cfg(feature = "guest")]
 pub mod guest;
+#[cfg(feature = "engine")]
+pub mod physics;

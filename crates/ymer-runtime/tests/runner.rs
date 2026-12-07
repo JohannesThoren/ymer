@@ -48,7 +48,10 @@ fn directory_with_game_ron_is_loose_files() {
 #[test]
 fn directory_without_game_ron_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
-    let err = resolve_source(Some(dir.path()), dir.path()).err().unwrap().to_string();
+    let err = resolve_source(Some(dir.path()), dir.path())
+        .err()
+        .unwrap()
+        .to_string();
     assert!(err.contains("game.ron"), "{err}");
 }
 
@@ -56,11 +59,17 @@ fn directory_without_game_ron_is_an_error() {
 fn missing_path_and_corrupt_pak_are_errors() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("nope.pak");
-    let err = resolve_source(Some(&missing), dir.path()).err().unwrap().to_string();
+    let err = resolve_source(Some(&missing), dir.path())
+        .err()
+        .unwrap()
+        .to_string();
     assert!(err.contains("nope.pak"), "{err}");
 
     let bad = dir.path().join("bad.pak");
     std::fs::write(&bad, b"not a pak").unwrap();
-    let err = format!("{:#}", resolve_source(Some(&bad), dir.path()).err().unwrap());
+    let err = format!(
+        "{:#}",
+        resolve_source(Some(&bad), dir.path()).err().unwrap()
+    );
     assert!(err.contains("bad.pak"), "{err}");
 }

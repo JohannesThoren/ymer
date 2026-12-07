@@ -159,9 +159,8 @@ impl Description {
     /// Komponent-id för ett namn: modulens index, eller `ENGINE_COMPONENT_FLAG | index`
     /// för en motorkomponent (`Transform`, `Sprite`).
     pub fn component_id(&self, name: &str) -> Option<usize> {
-        self.component_index(name).or_else(|| {
-            engine_component_index(name).map(|i| (ENGINE_COMPONENT_FLAG as usize) | i)
-        })
+        self.component_index(name)
+            .or_else(|| engine_component_index(name).map(|i| (ENGINE_COMPONENT_FLAG as usize) | i))
     }
 
     /// Schemat för ett komponent-id från [`Description::component_id`].

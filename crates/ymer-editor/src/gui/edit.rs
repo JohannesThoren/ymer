@@ -122,7 +122,12 @@ fn edit_engine(
             let mut t: Transform = ron::from_str(raw.get_ron()).map_err(bad)?;
             match name {
                 "translation" => {
-                    let v = merge(t.translation.to_array().map(f64::from), index, text, "translation")?;
+                    let v = merge(
+                        t.translation.to_array().map(f64::from),
+                        index,
+                        text,
+                        "translation",
+                    )?;
                     t.translation = Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32);
                 }
                 "scale" => {
@@ -133,7 +138,12 @@ fn edit_engine(
                     t.scale = Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32);
                 }
                 "rotation" => {
-                    let v = merge(t.rotation.to_array().map(f64::from), index, text, "rotation")?;
+                    let v = merge(
+                        t.rotation.to_array().map(f64::from),
+                        index,
+                        text,
+                        "rotation",
+                    )?;
                     let q = Quat::from_xyzw(v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32);
                     if q.length() < 1e-6 {
                         return Err("rotation must not be zero".to_string());
@@ -176,14 +186,23 @@ fn edit_engine(
                     if v.iter().any(|x| *x < 0.0) {
                         return Err("color must not be negative".to_string());
                     }
-                    s.color = ymer_core::Color { r: v[0] as f32, g: v[1] as f32, b: v[2] as f32, a: v[3] as f32 };
+                    s.color = ymer_core::Color {
+                        r: v[0] as f32,
+                        g: v[1] as f32,
+                        b: v[2] as f32,
+                        a: v[3] as f32,
+                    };
                 }
                 "columns" | "rows" if index.is_none() => {
                     let n = whole_number(text, name)?;
                     if n < 1 {
                         return Err(format!("{name} must be at least 1"));
                     }
-                    if name == "columns" { s.columns = n } else { s.rows = n }
+                    if name == "columns" {
+                        s.columns = n
+                    } else {
+                        s.rows = n
+                    }
                 }
                 "index" if index.is_none() => s.index = whole_number(text, "index")?,
                 _ => return Err(no_field()),
@@ -207,8 +226,8 @@ fn edit_dynamic(
     text: &str,
     schema: Option<&Description>,
 ) -> Result<Box<RawValue>, String> {
-    let mut root: Value = serde_json::from_str(raw.get_ron())
-        .map_err(|e| format!("cannot read {component}: {e}"))?;
+    let mut root: Value =
+        serde_json::from_str(raw.get_ron()).map_err(|e| format!("cannot read {component}: {e}"))?;
     let (name, index) = split_field(field)?;
     let declared = schema
         .and_then(|s| s.component_index(component).map(|i| &s.components[i]))
@@ -217,7 +236,9 @@ fn edit_dynamic(
         && matches!(&root, Value::Object(map) if map.contains_key(name))
     {
         // In the scene but not in the schema: the module changed since the scene was saved.
-        return Err(format!("{component} has no field {name} in the game module"));
+        return Err(format!(
+            "{component} has no field {name} in the game module"
+        ));
     }
     let slot = match &mut root {
         Value::Object(map) => map
@@ -298,7 +319,10 @@ fn parse_typed(
         (FieldType::Array(scalar, n), Some(i)) => {
             let n = n as usize;
             if i >= n {
-                return Err(format!("{} has no element {i}", field.split('.').next().unwrap_or(field)));
+                return Err(format!(
+                    "{} has no element {i}",
+                    field.split('.').next().unwrap_or(field)
+                ));
             }
             let mut items = match current {
                 Value::Array(items) if items.len() == n => items.clone(),
@@ -308,7 +332,9 @@ fn parse_typed(
             Ok(Value::Array(items))
         }
         (FieldType::Array(scalar, n), None) => {
-            let inner = text.trim().trim_matches(|c| matches!(c, '[' | ']' | '(' | ')'));
+            let inner = text
+                .trim()
+                .trim_matches(|c| matches!(c, '[' | ']' | '(' | ')'));
             let parts: Vec<&str> = inner
                 .split(|c: char| c == ',' || c.is_whitespace())
                 .filter(|p| !p.is_empty())
@@ -368,7 +394,8 @@ fn parse_like(like: &Value, text: &str, what: &str) -> Result<Value, String> {
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::Array)
         }
-        _ => serde_json::from_str(text).map_err(|e| format!("'{}' is not valid JSON: {e}", text.trim())),
+        _ => serde_json::from_str(text)
+            .map_err(|e| format!("'{}' is not valid JSON: {e}", text.trim())),
     }
 }
 
@@ -377,7 +404,10 @@ fn parse_like(like: &Value, text: &str, what: &str) -> Result<Value, String> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditKind {
     /// A draggable number; `integer` fields are stepped by whole numbers.
-    Number { value: f64, integer: bool },
+    Number {
+        value: f64,
+        integer: bool,
+    },
     Text(String),
     Bool(bool),
 }
@@ -394,15 +424,28 @@ pub struct EditWidget {
 /// One inspector line, with input widgets where the field is editable.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InspectorItem {
-    Component { name: String, dynamic: bool },
+    Component {
+        name: String,
+        dynamic: bool,
+    },
     /// An editable field: one widget per element.
-    Field { name: String, widgets: Vec<EditWidget> },
+    Field {
+        name: String,
+        widgets: Vec<EditWidget>,
+    },
     /// A field shown as text only.
-    Static { name: String, value: String },
+    Static {
+        name: String,
+        value: String,
+    },
 }
 
 fn number(path: String, label: &str, value: f64, integer: bool) -> EditWidget {
-    EditWidget { path, label: label.to_string(), kind: EditKind::Number { value, integer } }
+    EditWidget {
+        path,
+        label: label.to_string(),
+        kind: EditKind::Number { value, integer },
+    }
 }
 
 fn numbers(name: &str, labels: &[&str], values: &[f64]) -> InspectorItem {
@@ -424,7 +467,11 @@ pub(crate) fn engine_items(component: &str, raw: &RawValue) -> Option<Vec<Inspec
             let name: EntityName = ron::from_str(raw.get_ron()).ok()?;
             Some(vec![InspectorItem::Field {
                 name: "value".into(),
-                widgets: vec![EditWidget { path: "value".into(), label: String::new(), kind: EditKind::Text(name.0) }],
+                widgets: vec![EditWidget {
+                    path: "value".into(),
+                    label: String::new(),
+                    kind: EditKind::Text(name.0),
+                }],
             }])
         }
         "Transform" => {
@@ -435,9 +482,17 @@ pub(crate) fn engine_items(component: &str, raw: &RawValue) -> Option<Vec<Inspec
                 *name = "rotation".into();
             }
             Some(vec![
-                numbers("translation", &["x", "y", "z"], &t.translation.to_array().map(f64::from)),
+                numbers(
+                    "translation",
+                    &["x", "y", "z"],
+                    &t.translation.to_array().map(f64::from),
+                ),
                 rotation,
-                numbers("scale", &["x", "y", "z"], &t.scale.to_array().map(f64::from)),
+                numbers(
+                    "scale",
+                    &["x", "y", "z"],
+                    &t.scale.to_array().map(f64::from),
+                ),
             ])
         }
         "Sprite" => {
@@ -450,10 +505,18 @@ pub(crate) fn engine_items(component: &str, raw: &RawValue) -> Option<Vec<Inspec
             Some(vec![
                 InspectorItem::Field {
                     name: "texture".into(),
-                    widgets: vec![EditWidget { path: "texture".into(), label: String::new(), kind: EditKind::Text(s.texture.clone()) }],
+                    widgets: vec![EditWidget {
+                        path: "texture".into(),
+                        label: String::new(),
+                        kind: EditKind::Text(s.texture.clone()),
+                    }],
                 },
                 numbers("size", &["w", "h"], &[s.size.x as f64, s.size.y as f64]),
-                numbers("color", &["r", "g", "b", "a"], &[c.r as f64, c.g as f64, c.b as f64, c.a as f64]),
+                numbers(
+                    "color",
+                    &["r", "g", "b", "a"],
+                    &[c.r as f64, c.g as f64, c.b as f64, c.a as f64],
+                ),
                 whole("columns", s.columns),
                 whole("rows", s.rows),
                 whole("index", s.index),
@@ -466,20 +529,32 @@ pub(crate) fn engine_items(component: &str, raw: &RawValue) -> Option<Vec<Inspec
 /// The widgets of one module component, built from the shape of its JSON value.
 pub(crate) fn dynamic_items(raw: &RawValue) -> Vec<InspectorItem> {
     let Ok(value) = serde_json::from_str::<Value>(raw.get_ron()) else {
-        return vec![InspectorItem::Static { name: "value".into(), value: raw.get_ron().trim().into() }];
+        return vec![InspectorItem::Static {
+            name: "value".into(),
+            value: raw.get_ron().trim().into(),
+        }];
     };
     let entries: Vec<(String, Value)> = match value {
         Value::Object(map) => map.into_iter().collect(),
         other => vec![("value".to_string(), other)],
     };
-    entries.into_iter().map(|(name, v)| dynamic_item(name, &v)).collect()
+    entries
+        .into_iter()
+        .map(|(name, v)| dynamic_item(name, &v))
+        .collect()
 }
 
 fn dynamic_item(name: String, value: &Value) -> InspectorItem {
-    const AXES: [&str; 16] = ["x", "y", "z", "w", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"];
+    const AXES: [&str; 16] = [
+        "x", "y", "z", "w", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+    ];
     let single = |kind| InspectorItem::Field {
         name: name.clone(),
-        widgets: vec![EditWidget { path: name.clone(), label: String::new(), kind }],
+        widgets: vec![EditWidget {
+            path: name.clone(),
+            label: String::new(),
+            kind,
+        }],
     };
     match value {
         Value::Number(n) => single(EditKind::Number {
@@ -497,7 +572,12 @@ fn dynamic_item(name: String, value: &Value) -> InspectorItem {
                     .iter()
                     .enumerate()
                     .map(|(i, v)| {
-                        number(format!("{name}.{i}"), AXES[i], v.as_f64().unwrap_or(0.0), !v.is_f64())
+                        number(
+                            format!("{name}.{i}"),
+                            AXES[i],
+                            v.as_f64().unwrap_or(0.0),
+                            !v.is_f64(),
+                        )
                     })
                     .collect(),
             }

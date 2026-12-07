@@ -108,7 +108,10 @@ fn probe(rt: &mut GameRuntime) -> [u32; 4] {
 }
 
 fn store(field: u32, expr: &str) -> String {
-    format!("(i32.store (i32.add (local.get $a) (i32.const {})) {expr})", field * 4)
+    format!(
+        "(i32.store (i32.add (local.get $a) (i32.const {})) {expr})",
+        field * 4
+    )
 }
 
 #[test]
@@ -131,20 +134,24 @@ fn key_down_follows_the_input_resource() {
         input.press("ShiftRight");
     }
     rt.step(0.016).unwrap();
-    assert_eq!(probe(&mut rt), [1, 1, 1, 0], "W down and just pressed, right shift counts as Shift");
+    assert_eq!(
+        probe(&mut rt),
+        [1, 1, 1, 0],
+        "W down and just pressed, right shift counts as Shift"
+    );
 
     rt.world_mut().resource_mut::<Input>().end_frame();
     rt.step(0.016).unwrap();
-    assert_eq!(probe(&mut rt), [1, 1, 0, 0], "still down, no longer just pressed");
+    assert_eq!(
+        probe(&mut rt),
+        [1, 1, 0, 0],
+        "still down, no longer just pressed"
+    );
 }
 
 #[test]
 fn random_u32_is_deterministic_per_seed() {
-    let body = [
-        store(0, "(call $rand)"),
-        store(1, "(call $rand)"),
-    ]
-    .join("\n");
+    let body = [store(0, "(call $rand)"), store(1, "(call $rand)")].join("\n");
     let seq = |seed: u64| {
         let mut rt = runtime(module(&body));
         rt.set_seed(seed);
@@ -162,7 +169,11 @@ fn random_u32_is_deterministic_per_seed() {
     let mut distinct = a.clone();
     distinct.sort_unstable();
     distinct.dedup();
-    assert_eq!(distinct.len(), a.len(), "numbers keep changing between calls and frames");
+    assert_eq!(
+        distinct.len(),
+        a.len(),
+        "numbers keep changing between calls and frames"
+    );
 }
 
 #[test]

@@ -136,7 +136,8 @@ impl SourceFile {
     /// Reads `<root>/<path>`.
     pub fn load(root: &Path, path: &str) -> Result<Self, String> {
         let full = root.join(path);
-        let bytes = std::fs::read(&full).map_err(|e| format!("cannot read {}: {e}", full.display()))?;
+        let bytes =
+            std::fs::read(&full).map_err(|e| format!("cannot read {}: {e}", full.display()))?;
         let text = String::from_utf8(bytes).map_err(|_| format!("{path} is not valid UTF-8"))?;
         Ok(Self::from_text(path, &text))
     }
@@ -153,7 +154,11 @@ impl SourceFile {
 
     fn saved_text(&self) -> String {
         let text = self.text();
-        if self.crlf { text.replace('\n', "\r\n") } else { text }
+        if self.crlf {
+            text.replace('\n', "\r\n")
+        } else {
+            text
+        }
     }
 
     /// The path relative to the crate directory, with `/` separators.
@@ -197,7 +202,11 @@ impl SourceFile {
         if anchor == self.cursor {
             return None;
         }
-        Some(if anchor < self.cursor { (anchor, self.cursor) } else { (self.cursor, anchor) })
+        Some(if anchor < self.cursor {
+            (anchor, self.cursor)
+        } else {
+            (self.cursor, anchor)
+        })
     }
 
     pub fn selected_text(&self) -> Option<String> {
@@ -207,7 +216,10 @@ impl SourceFile {
 
     fn clamp(&self, pos: Pos) -> Pos {
         let line = pos.line.min(self.lines.len() - 1);
-        Pos { line, col: pos.col.min(char_len(&self.lines[line])) }
+        Pos {
+            line,
+            col: pos.col.min(char_len(&self.lines[line])),
+        }
     }
 
     fn text_between(&self, start: Pos, end: Pos) -> String {
@@ -251,7 +263,13 @@ impl SourceFile {
 
     pub fn select_all(&mut self) {
         let last = self.lines.len() - 1;
-        self.select_range(Pos::default(), Pos { line: last, col: char_len(&self.lines[last]) });
+        self.select_range(
+            Pos::default(),
+            Pos {
+                line: last,
+                col: char_len(&self.lines[last]),
+            },
+        );
     }
 
     /// How many lines PageUp and PageDown move.
@@ -273,10 +291,16 @@ impl SourceFile {
         let mut keep_want = false;
         let target = match movement {
             Move::Left if col > 0 => Pos { line, col: col - 1 },
-            Move::Left if line > 0 => Pos { line: line - 1, col: char_len(&self.lines[line - 1]) },
+            Move::Left if line > 0 => Pos {
+                line: line - 1,
+                col: char_len(&self.lines[line - 1]),
+            },
             Move::Left => self.cursor,
             Move::Right if col < char_len(&self.lines[line]) => Pos { line, col: col + 1 },
-            Move::Right if line < last => Pos { line: line + 1, col: 0 },
+            Move::Right if line < last => Pos {
+                line: line + 1,
+                col: 0,
+            },
             Move::Right => self.cursor,
             Move::Up | Move::Down | Move::PageUp | Move::PageDown => {
                 let want = self.want_col.unwrap_or(col);
@@ -288,23 +312,42 @@ impl SourceFile {
                 };
                 keep_want = true;
                 match to {
-                    Some(l) => Pos { line: l, col: want.min(char_len(&self.lines[l])) },
+                    Some(l) => Pos {
+                        line: l,
+                        col: want.min(char_len(&self.lines[l])),
+                    },
                     // Up on the first line goes to its start, Down on the last to its end.
                     None if movement == Move::Up => Pos { line: 0, col: 0 },
-                    None => Pos { line, col: char_len(&self.lines[line]) },
+                    None => Pos {
+                        line,
+                        col: char_len(&self.lines[line]),
+                    },
                 }
             }
             Move::Home => {
                 let first = leading_spaces(&self.lines[line]);
-                Pos { line, col: if col == first { 0 } else { first } }
+                Pos {
+                    line,
+                    col: if col == first { 0 } else { first },
+                }
             }
-            Move::End => Pos { line, col: char_len(&self.lines[line]) },
+            Move::End => Pos {
+                line,
+                col: char_len(&self.lines[line]),
+            },
             Move::DocStart => Pos::default(),
-            Move::DocEnd => Pos { line: last, col: char_len(&self.lines[last]) },
+            Move::DocEnd => Pos {
+                line: last,
+                col: char_len(&self.lines[last]),
+            },
             Move::WordLeft => self.word_left(),
             Move::WordRight => self.word_right(),
         };
-        let want = if keep_want { Some(self.want_col.unwrap_or(col)) } else { None };
+        let want = if keep_want {
+            Some(self.want_col.unwrap_or(col))
+        } else {
+            None
+        };
         self.set_cursor(target, extend);
         self.want_col = want;
     }
@@ -313,7 +356,10 @@ impl SourceFile {
         let Pos { line, col } = self.cursor;
         if col == 0 {
             return if line > 0 {
-                Pos { line: line - 1, col: char_len(&self.lines[line - 1]) }
+                Pos {
+                    line: line - 1,
+                    col: char_len(&self.lines[line - 1]),
+                }
             } else {
                 self.cursor
             };
@@ -336,7 +382,14 @@ impl SourceFile {
         let Pos { line, col } = self.cursor;
         let chars: Vec<char> = self.lines[line].chars().collect();
         if col >= chars.len() {
-            return if line + 1 < self.lines.len() { Pos { line: line + 1, col: 0 } } else { self.cursor };
+            return if line + 1 < self.lines.len() {
+                Pos {
+                    line: line + 1,
+                    col: 0,
+                }
+            } else {
+                self.cursor
+            };
         }
         let mut i = col;
         while i < chars.len() && class(chars[i]) == CharClass::Space {
@@ -421,10 +474,9 @@ impl SourceFile {
         let can_merge = single
             && !had_selection
             && self.group_open
-            && self
-                .undo
-                .last()
-                .is_some_and(|top| top.removed.is_empty() && advance(top.at, &top.inserted) == self.cursor);
+            && self.undo.last().is_some_and(|top| {
+                top.removed.is_empty() && advance(top.at, &top.inserted) == self.cursor
+            });
         if can_merge {
             let at = self.cursor;
             self.splice(at, "", &text);
@@ -464,7 +516,10 @@ impl SourceFile {
         let start = if col > 0 {
             Pos { line, col: col - 1 }
         } else if line > 0 {
-            Pos { line: line - 1, col: char_len(&self.lines[line - 1]) }
+            Pos {
+                line: line - 1,
+                col: char_len(&self.lines[line - 1]),
+            }
         } else {
             return;
         };
@@ -479,7 +534,10 @@ impl SourceFile {
         let end = if col < char_len(&self.lines[line]) {
             Pos { line, col: col + 1 }
         } else if line + 1 < self.lines.len() {
-            Pos { line: line + 1, col: 0 }
+            Pos {
+                line: line + 1,
+                col: 0,
+            }
         } else {
             return;
         };
@@ -490,7 +548,11 @@ impl SourceFile {
     fn block_lines(&self) -> (usize, usize) {
         match self.selection() {
             Some((start, end)) => {
-                let last = if end.col == 0 && end.line > start.line { end.line - 1 } else { end.line };
+                let last = if end.col == 0 && end.line > start.line {
+                    end.line - 1
+                } else {
+                    end.line
+                };
                 (start.line, last)
             }
             None => (self.cursor.line, self.cursor.line),
@@ -500,14 +562,23 @@ impl SourceFile {
     /// Rewrites whole lines `first..=last` in one undo step, moving the cursor
     /// and anchor columns by what their line changed.
     fn rewrite_lines(&mut self, first: usize, last: usize, new: Vec<String>, shifts: Vec<isize>) {
-        let start = Pos { line: first, col: 0 };
-        let end = Pos { line: last, col: char_len(&self.lines[last]) };
+        let start = Pos {
+            line: first,
+            col: 0,
+        };
+        let end = Pos {
+            line: last,
+            col: char_len(&self.lines[last]),
+        };
         let shift = |pos: Pos| -> Pos {
             if pos.line < first || pos.line > last {
                 return pos;
             }
             let delta = shifts[pos.line - first];
-            Pos { line: pos.line, col: (pos.col as isize + delta).max(0) as usize }
+            Pos {
+                line: pos.line,
+                col: (pos.col as isize + delta).max(0) as usize,
+            }
         };
         let (cursor_after, anchor_after) = (shift(self.cursor), self.anchor.map(shift));
         let removed = self.text_between(start, end);
@@ -530,10 +601,22 @@ impl SourceFile {
                 let (first, last) = self.block_lines();
                 let pad = " ".repeat(INDENT);
                 let new = (first..=last)
-                    .map(|l| if self.lines[l].is_empty() { String::new() } else { format!("{pad}{}", self.lines[l]) })
+                    .map(|l| {
+                        if self.lines[l].is_empty() {
+                            String::new()
+                        } else {
+                            format!("{pad}{}", self.lines[l])
+                        }
+                    })
                     .collect();
                 let shifts = (first..=last)
-                    .map(|l| if self.lines[l].is_empty() { 0 } else { INDENT as isize })
+                    .map(|l| {
+                        if self.lines[l].is_empty() {
+                            0
+                        } else {
+                            INDENT as isize
+                        }
+                    })
                     .collect();
                 self.rewrite_lines(first, last, new, shifts);
             }
@@ -547,11 +630,15 @@ impl SourceFile {
     /// Removes up to four leading spaces from the selected lines (or the cursor's line).
     pub fn dedent(&mut self) {
         let (first, last) = self.block_lines();
-        let removed: Vec<usize> = (first..=last).map(|l| leading_spaces(&self.lines[l]).min(INDENT)).collect();
+        let removed: Vec<usize> = (first..=last)
+            .map(|l| leading_spaces(&self.lines[l]).min(INDENT))
+            .collect();
         if removed.iter().all(|n| *n == 0) {
             return;
         }
-        let new = (first..=last).map(|l| self.lines[l][removed[l - first]..].to_string()).collect();
+        let new = (first..=last)
+            .map(|l| self.lines[l][removed[l - first]..].to_string())
+            .collect();
         let shifts = removed.iter().map(|n| -(*n as isize)).collect();
         self.rewrite_lines(first, last, new, shifts);
     }
@@ -566,7 +653,9 @@ impl SourceFile {
     // ------------------------------------------------------------ history
 
     pub fn undo(&mut self) -> bool {
-        let Some(edit) = self.undo.pop() else { return false };
+        let Some(edit) = self.undo.pop() else {
+            return false;
+        };
         let inserted_end = advance(edit.at, &edit.inserted);
         let now = self.text_between(edit.at, inserted_end);
         self.splice(edit.at, &now, &edit.removed);
@@ -579,7 +668,9 @@ impl SourceFile {
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(edit) = self.redo.pop() else { return false };
+        let Some(edit) = self.redo.pop() else {
+            return false;
+        };
         self.splice(edit.at, &edit.removed, &edit.inserted);
         self.cursor = self.clamp(edit.cursor_after);
         self.anchor = edit.anchor_after.map(|a| self.clamp(a));
@@ -644,14 +735,18 @@ pub struct CodeEditor {
 }
 
 fn collect_rust_files(dir: &Path, prefix: &str, out: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let rel = format!("{prefix}/{name}");
         let path = entry.path();
         // `DirEntry::file_type` does not follow symlinks, so a link (and with it
         // a link loop) is neither a directory nor a file here and is skipped.
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             collect_rust_files(&path, &rel, out);
         } else if kind.is_file() && name.ends_with(".rs") {
@@ -722,7 +817,11 @@ impl CodeEditor {
         let inside = p.starts_with("src")
             && p.extension().is_some_and(|e| e == "rs")
             && p.components().all(|c| matches!(c, Component::Normal(_)));
-        if inside { Ok(()) } else { Err(format!("{path} is not a Rust file under src/")) }
+        if inside {
+            Ok(())
+        } else {
+            Err(format!("{path} is not a Rust file under src/"))
+        }
     }
 
     /// Opens `path` in a tab, or activates its tab.
@@ -744,7 +843,13 @@ impl CodeEditor {
         self.open_file(path)?;
         let (rows, cols) = (self.rows, self.cols);
         if let Some(file) = self.active_mut() {
-            file.set_cursor(Pos { line: line.saturating_sub(1), col: column.saturating_sub(1) }, false);
+            file.set_cursor(
+                Pos {
+                    line: line.saturating_sub(1),
+                    col: column.saturating_sub(1),
+                },
+                false,
+            );
             file.center_cursor(rows);
             file.ensure_visible(rows, cols);
         }
@@ -779,7 +884,11 @@ impl CodeEditor {
 
     /// The paths of the tabs with unsaved changes.
     pub fn dirty_files(&self) -> Vec<String> {
-        self.tabs.iter().filter(|t| t.is_dirty()).map(|t| t.path().to_string()).collect()
+        self.tabs
+            .iter()
+            .filter(|t| t.is_dirty())
+            .map(|t| t.path().to_string())
+            .collect()
     }
 
     /// Saves every dirty tab; returns how many were written.
@@ -875,11 +984,15 @@ impl CodeEditor {
         let function = format!("fn {name}");
         let mut fallback = None;
         for path in &self.files {
-            let Some(text) = self.text_of(path) else { continue };
+            let Some(text) = self.text_of(path) else {
+                continue;
+            };
             let lines: Vec<&str> = text.lines().collect();
             for (i, line) in lines.iter().enumerate() {
                 if let Some(at) = line.find(&quoted) {
-                    let near = lines[i.saturating_sub(2)..=i].iter().any(|l| l.contains(".system("));
+                    let near = lines[i.saturating_sub(2)..=i]
+                        .iter()
+                        .any(|l| l.contains(".system("));
                     if near {
                         return Some((path.clone(), i + 1, char_len(&line[..at]) + 1));
                     }
@@ -904,9 +1017,15 @@ impl CodeEditor {
     pub fn used_system_ids(&self) -> Vec<u32> {
         let mut ids = Vec::new();
         for path in &self.files {
-            let Some(text) = self.text_of(path) else { continue };
+            let Some(text) = self.text_of(path) else {
+                continue;
+            };
             for part in text.split(".system(").skip(1) {
-                let digits: String = part.trim_start().chars().take_while(char::is_ascii_digit).collect();
+                let digits: String = part
+                    .trim_start()
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
                 if let Ok(id) = digits.parse() {
                     ids.push(id);
                 }
@@ -918,6 +1037,9 @@ impl CodeEditor {
     /// True when `"name"` appears as a string literal in any source file.
     pub fn mentions_literal(&self, name: &str) -> bool {
         let quoted = format!("\"{name}\"");
-        self.files.iter().filter_map(|p| self.text_of(p)).any(|t| t.contains(&quoted))
+        self.files
+            .iter()
+            .filter_map(|p| self.text_of(p))
+            .any(|t| t.contains(&quoted))
     }
 }

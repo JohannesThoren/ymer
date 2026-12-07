@@ -789,7 +789,6 @@ fn shade(color: Color, factor: f32) -> Color {
     )
 }
 
-
 /// Delar en nio-delsbild i ritkommandon. Hörnen behåller sin storlek (krymper bara när noden är
 /// mindre än två hörn); kanter och mitt upprepas i bildens egen skala, sista biten kapas.
 fn nine_slice(rect: Rect, image: &crate::style::NineSlice, clip: Rect, list: &mut DrawList) {
@@ -818,7 +817,10 @@ fn nine_slice(rect: Rect, image: &crate::style::NineSlice, clip: Rect, list: &mu
         }
     };
     // Hörn.
-    part(Rect::new(rect.x, rect.y, bx, by), [0.0, 0.0, fu * bx / bd, fv * by / bd]);
+    part(
+        Rect::new(rect.x, rect.y, bx, by),
+        [0.0, 0.0, fu * bx / bd, fv * by / bd],
+    );
     part(
         Rect::new(rect.right() - bx, rect.y, bx, by),
         [1.0 - fu * bx / bd, 0.0, fu * bx / bd, fv * by / bd],
@@ -829,7 +831,12 @@ fn nine_slice(rect: Rect, image: &crate::style::NineSlice, clip: Rect, list: &mu
     );
     part(
         Rect::new(rect.right() - bx, rect.bottom() - by, bx, by),
-        [1.0 - fu * bx / bd, 1.0 - fv * by / bd, fu * bx / bd, fv * by / bd],
+        [
+            1.0 - fu * bx / bd,
+            1.0 - fv * by / bd,
+            fu * bx / bd,
+            fv * by / bd,
+        ],
     );
     if inner_sw <= 0.0 || inner_sh <= 0.0 {
         return;
@@ -848,14 +855,20 @@ fn nine_slice(rect: Rect, image: &crate::style::NineSlice, clip: Rect, list: &mu
     let ys = tiles(ih, inner_sh);
     let (uw, vh) = (inner_sw / sw, inner_sh / sh);
     for &(px, lw, frx) in &xs {
-        part(Rect::new(rect.x + bx + px, rect.y, lw, by), [fu, 0.0, uw * frx, fv * by / bd]);
+        part(
+            Rect::new(rect.x + bx + px, rect.y, lw, by),
+            [fu, 0.0, uw * frx, fv * by / bd],
+        );
         part(
             Rect::new(rect.x + bx + px, rect.bottom() - by, lw, by),
             [fu, 1.0 - fv * by / bd, uw * frx, fv * by / bd],
         );
     }
     for &(py, lh, fry) in &ys {
-        part(Rect::new(rect.x, rect.y + by + py, bx, lh), [0.0, fv, fu * bx / bd, vh * fry]);
+        part(
+            Rect::new(rect.x, rect.y + by + py, bx, lh),
+            [0.0, fv, fu * bx / bd, vh * fry],
+        );
         part(
             Rect::new(rect.right() - bx, rect.y + by + py, bx, lh),
             [1.0 - fu * bx / bd, fv, fu * bx / bd, vh * fry],

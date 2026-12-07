@@ -72,7 +72,10 @@ impl FieldType {
 
     fn check(self) {
         if let Self::F32s(n) | Self::I32s(n) | Self::U32s(n) = self {
-            assert!((1..=16).contains(&n), "arraylängd måste vara 1..=16, fick {n}");
+            assert!(
+                (1..=16).contains(&n),
+                "arraylängd måste vara 1..=16, fick {n}"
+            );
         }
     }
 
@@ -151,18 +154,19 @@ fn engine_defs() -> Vec<ComponentDef> {
 
 /// Id (modulindex eller `ENGINE_FLAG | index`) för ett komponentnamn.
 fn component_id(components: &[ComponentDef], name: &str) -> Option<usize> {
-    components
-        .iter()
-        .position(|c| c.name == name)
-        .or_else(|| {
-            ENGINE_COMPONENTS
-                .iter()
-                .position(|(n, _)| *n == name)
-                .map(|i| ENGINE_FLAG as usize | i)
-        })
+    components.iter().position(|c| c.name == name).or_else(|| {
+        ENGINE_COMPONENTS
+            .iter()
+            .position(|(n, _)| *n == name)
+            .map(|i| ENGINE_FLAG as usize | i)
+    })
 }
 
-fn def_of<'a>(components: &'a [ComponentDef], engine: &'a [ComponentDef], id: usize) -> &'a ComponentDef {
+fn def_of<'a>(
+    components: &'a [ComponentDef],
+    engine: &'a [ComponentDef],
+    id: usize,
+) -> &'a ComponentDef {
     if id & ENGINE_FLAG as usize != 0 {
         &engine[id & !(ENGINE_FLAG as usize)]
     } else {
@@ -354,7 +358,12 @@ impl ModuleBuilder {
     /// Kör ett system på en rows-blob och ger output-bloben. Ren funktion över
     /// bytes; `ymer_run_system` är bara ett tunt skal runt den här.
     pub fn run_system(&mut self, id: u32, dt: f32, input: &[u8]) -> Result<Vec<u8>, String> {
-        let Self { components, engine, systems, .. } = self;
+        let Self {
+            components,
+            engine,
+            systems,
+            ..
+        } = self;
         let sys = systems
             .iter_mut()
             .find(|s| s.id == id)
@@ -473,7 +482,10 @@ impl Rows<'_> {
                     .iter()
                     .find(|(n, _, _)| n == field)
                     .unwrap_or_else(|| panic!("komponenten {component} saknar fältet {field}"));
-                return Field { offset: col_off + off, ty: *ty };
+                return Field {
+                    offset: col_off + off,
+                    ty: *ty,
+                };
             }
             col_off += c.size;
         }
@@ -487,7 +499,11 @@ impl Rows<'_> {
 
     fn pos(&self, row: usize, f: Field, idx: usize, ok: bool, what: &str) -> usize {
         assert!(ok, "fältet har typ {}, inte {what}", f.ty.name());
-        assert!(idx < f.ty.len(), "index {idx} utanför fältet ({} element)", f.ty.len());
+        assert!(
+            idx < f.ty.len(),
+            "index {idx} utanför fältet ({} element)",
+            f.ty.len()
+        );
         self.row_start(row) + f.offset + idx * 4
     }
 
@@ -935,7 +951,11 @@ pub mod test_host {
         if value.len() > 1024 * 1024 {
             return -4;
         }
-        HOST.with(|h| h.borrow_mut().storage.insert(key.to_string(), value.to_vec()));
+        HOST.with(|h| {
+            h.borrow_mut()
+                .storage
+                .insert(key.to_string(), value.to_vec())
+        });
         0
     }
 
@@ -950,7 +970,9 @@ pub mod test_host {
         !key.is_empty()
             && key.len() <= 128
             && !key.starts_with('.')
-            && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     }
 
     pub(super) fn next_random() -> u32 {
@@ -1106,7 +1128,6 @@ mod tests {
         assert_eq!(out, want);
     }
 
-
     fn transform_row(id: u32, t: [f32; 3]) -> Vec<u8> {
         let mut v = Vec::new();
         v.extend(le(id));
@@ -1139,7 +1160,10 @@ mod tests {
         want.extend(le(0));
         assert_eq!(out, want);
         assert!(m.description_json().contains(r#""reads":["Transform"]"#));
-        assert!(m.description_json().starts_with(r#"{"components":[{"name":"Health""#));
+        assert!(
+            m.description_json()
+                .starts_with(r#"{"components":[{"name":"Health""#)
+        );
     }
 
     #[test]
@@ -1164,11 +1188,20 @@ mod tests {
         let mut m = module();
         m.system(0, "s", &[], &[], |_, rows| {
             rows.spawn(&[
-                ("Transform", &[("translation", Value::F32s(vec![1.0, 2.0, 3.0]))]),
-                ("Sprite", &[("columns", Value::U32(4)), ("flip_x", Value::Bool(true))]),
+                (
+                    "Transform",
+                    &[("translation", Value::F32s(vec![1.0, 2.0, 3.0]))],
+                ),
+                (
+                    "Sprite",
+                    &[("columns", Value::U32(4)), ("flip_x", Value::Bool(true))],
+                ),
             ])
             .unwrap();
-            assert!(rows.spawn(&[("Transform", &[("position", Value::F32(1.0))])]).is_err());
+            assert!(
+                rows.spawn(&[("Transform", &[("position", Value::F32(1.0))])])
+                    .is_err()
+            );
         });
         let out = m.run_system(0, 0.0, &le(0)).unwrap();
         let mut want = [le(0), le(1), le(2), le(2)].concat();
@@ -1342,7 +1375,10 @@ mod tests {
         let mut m = module();
         m.system(0, "s", &[], &[], |_, rows| {
             assert!(rows.spawn(&[("Nope", &[])]).is_err());
-            assert!(rows.spawn(&[("Health", &[("zzz", Value::F32(1.0))])]).is_err());
+            assert!(
+                rows.spawn(&[("Health", &[("zzz", Value::F32(1.0))])])
+                    .is_err()
+            );
             assert!(rows.spawn(&[("Health", &[("hp", Value::U32(1))])]).is_err());
             assert!(
                 rows.spawn(&[("Body", &[("pos", Value::F32s(vec![1.0]))])])
@@ -1357,7 +1393,11 @@ mod tests {
     fn run_system_rejects_bad_input() {
         let mut m = module();
         m.system(0, "s", &["Health"], &[], |_, _| {});
-        assert!(m.run_system(9, 0.0, &le(0)).unwrap_err().contains("okänt system"));
+        assert!(
+            m.run_system(9, 0.0, &le(0))
+                .unwrap_err()
+                .contains("okänt system")
+        );
         assert!(m.run_system(0, 0.0, &[1, 2]).is_err());
         // count 1 men ingen rad
         assert!(m.run_system(0, 0.0, &le(1)).is_err());

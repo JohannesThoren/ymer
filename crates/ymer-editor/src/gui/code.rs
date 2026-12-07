@@ -55,7 +55,9 @@ fn matches(schema: &Description, entity_components: &[&str]) -> Vec<SystemMatch>
             let mut missing: Vec<String> = Vec::new();
             if system.reads.is_empty()
                 && system.writes.is_empty()
-                && !entity_components.iter().any(|n| schema.component_index(n).is_some())
+                && !entity_components
+                    .iter()
+                    .any(|n| schema.component_index(n).is_some())
             {
                 missing.push(ANY_MODULE_COMPONENT.to_string());
             }
@@ -77,7 +79,10 @@ fn matches(schema: &Description, entity_components: &[&str]) -> Vec<SystemMatch>
 
 /// The systems that run on an entity with these components, in schema order.
 pub fn systems_for_entity(schema: &Description, entity_components: &[&str]) -> Vec<SystemMatch> {
-    matches(schema, entity_components).into_iter().filter(SystemMatch::applies).collect()
+    matches(schema, entity_components)
+        .into_iter()
+        .filter(SystemMatch::applies)
+        .collect()
 }
 
 /// The systems that would run on the entity if it had one more component
@@ -91,8 +96,10 @@ pub fn systems_needing_one(schema: &Description, entity_components: &[&str]) -> 
 
 /// True when some system reads or writes the component.
 pub fn component_is_used(schema: &Description, component: &str) -> bool {
-    schema
-        .systems
-        .iter()
-        .any(|s| s.reads.iter().chain(s.writes.iter()).any(|n| n == component))
+    schema.systems.iter().any(|s| {
+        s.reads
+            .iter()
+            .chain(s.writes.iter())
+            .any(|n| n == component)
+    })
 }

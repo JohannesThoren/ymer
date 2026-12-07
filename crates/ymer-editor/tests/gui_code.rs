@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use common::counter_module;
 use ymer_editor::gui::{
-    EditorGui, EditorState, InspectorRow, PlayState, SystemMatch, component_is_used, describe_system,
-    systems_for_entity, systems_needing_one,
+    EditorGui, EditorState, InspectorRow, PlayState, SystemMatch, component_is_used,
+    describe_system, systems_for_entity, systems_needing_one,
 };
 use ymer_editor::project::Project;
 use ymer_script::Description;
@@ -90,7 +90,11 @@ fn has(state: &EditorState, index: usize, name: &str) -> bool {
 }
 
 fn applied(state: &EditorState, index: usize) -> Vec<String> {
-    state.entity_systems(index).into_iter().map(|m| m.name).collect()
+    state
+        .entity_systems(index)
+        .into_iter()
+        .map(|m| m.name)
+        .collect()
 }
 
 // ---------------------------------------------------- systems_for_entity
@@ -107,7 +111,10 @@ fn systems_for_entity_lists_the_systems_whose_components_are_all_present() {
     assert_eq!(movement.reads, ["Velocity"]);
     assert_eq!(movement.writes, ["Position"]);
     assert!(movement.missing.is_empty());
-    assert_eq!(describe_system(movement), "movement - reads Velocity, writes Position");
+    assert_eq!(
+        describe_system(movement),
+        "movement - reads Velocity, writes Position"
+    );
 }
 
 #[test]
@@ -115,7 +122,10 @@ fn a_system_needs_every_component_it_reads_or_writes() {
     let schema = schema(SANDBOX_SCHEMA);
     // Position alone is not enough for sync_transform: it also writes Transform.
     let names = |comps: &[&str]| -> Vec<String> {
-        systems_for_entity(&schema, comps).into_iter().map(|m| m.name).collect()
+        systems_for_entity(&schema, comps)
+            .into_iter()
+            .map(|m| m.name)
+            .collect()
     };
     assert!(names(&["Position"]).is_empty());
     assert_eq!(names(&["Position", "Transform"]), ["sync_transform"]);
@@ -128,11 +138,16 @@ fn systems_needing_one_names_the_single_missing_component() {
     let schema = schema(SANDBOX_SCHEMA);
     let marker = ["Name", "Sprite", "Transform", "Position"];
     let near = systems_needing_one(&schema, &marker);
-    let summary: Vec<(String, Vec<String>)> =
-        near.iter().map(|m| (m.name.clone(), m.missing.clone())).collect();
+    let summary: Vec<(String, Vec<String>)> = near
+        .iter()
+        .map(|m| (m.name.clone(), m.missing.clone()))
+        .collect();
     assert_eq!(
         summary,
-        [("movement".to_string(), vec!["Velocity".to_string()]), ("lifetime".to_string(), vec!["Lifetime".to_string()])]
+        [
+            ("movement".to_string(), vec!["Velocity".to_string()]),
+            ("lifetime".to_string(), vec!["Lifetime".to_string()])
+        ]
     );
     // Nothing at all: movement and sync_transform miss two components each.
     let near = systems_needing_one(&schema, &[]);
@@ -169,7 +184,10 @@ fn an_entity_reports_its_systems_from_the_scene() {
     let state = fx.state();
     // 0 Walker (Position, Velocity), 1 Drifter (+ Lifetime), 2 Marker (Position), 3 Timer (Lifetime).
     assert_eq!(applied(&state, 0), ["movement", "sync_transform"]);
-    assert_eq!(applied(&state, 1), ["movement", "sync_transform", "lifetime"]);
+    assert_eq!(
+        applied(&state, 1),
+        ["movement", "sync_transform", "lifetime"]
+    );
     assert_eq!(applied(&state, 2), ["sync_transform"]);
     assert_eq!(applied(&state, 3), ["lifetime"]);
     let near: Vec<(String, Vec<String>)> = state
@@ -177,7 +195,10 @@ fn an_entity_reports_its_systems_from_the_scene() {
         .into_iter()
         .map(|m: SystemMatch| (m.name, m.missing))
         .collect();
-    assert_eq!(near[0], ("movement".to_string(), vec!["Velocity".to_string()]));
+    assert_eq!(
+        near[0],
+        ("movement".to_string(), vec!["Velocity".to_string()])
+    );
     // Without a schema nothing can be said.
     let bare = fx.open();
     assert!(bare.entity_systems(0).is_empty());
@@ -192,8 +213,14 @@ fn component_is_unused_reports_module_components_only() {
     ));
     state.add_component(0, "Note").unwrap();
     assert!(state.component_is_unused("Note"));
-    assert!(!state.component_is_unused("Transform"), "engine components are never flagged");
-    assert!(!fx.open().component_is_unused("Note"), "no schema, no verdict");
+    assert!(
+        !state.component_is_unused("Transform"),
+        "engine components are never flagged"
+    );
+    assert!(
+        !fx.open().component_is_unused("Note"),
+        "no schema, no verdict"
+    );
 }
 
 // ------------------------------------------------- add / remove component
@@ -367,8 +394,15 @@ fn components_cannot_change_while_playing() {
     let err = state.remove_component(0, "Counter").unwrap_err();
     assert!(err.contains("Stop the game"), "{err}");
     state.reload_module();
-    assert!(state.status().contains("Stop the game"), "{}", state.status());
-    assert!(state.module_schema().is_some(), "a refused reload keeps the schema");
+    assert!(
+        state.status().contains("Stop the game"),
+        "{}",
+        state.status()
+    );
+    assert!(
+        state.module_schema().is_some(),
+        "a refused reload keeps the schema"
+    );
     assert!(!state.is_dirty());
     state.stop();
     state.remove_component(0, "Counter").unwrap();
@@ -385,16 +419,25 @@ fn reload_module_reads_the_description_without_starting_a_game() {
     let mut state = EditorState::open(Project::open(&dir.path().join("game")).unwrap())
         .unwrap()
         .with_module_override(&module);
-    assert!(state.module_schema().is_none(), "nothing is loaded before a reload");
+    assert!(
+        state.module_schema().is_none(),
+        "nothing is loaded before a reload"
+    );
     state.reload_module();
-    let schema = state.module_schema().unwrap_or_else(|| panic!("{}", state.status()));
+    let schema = state
+        .module_schema()
+        .unwrap_or_else(|| panic!("{}", state.status()));
     assert_eq!(schema.components[0].name, "Counter");
     assert_eq!(schema.systems[0].name, "inc");
     assert!(state.module_error().is_none());
     assert_eq!(state.play_state(), PlayState::Stopped);
     assert!(state.status().contains("1 component"), "{}", state.status());
     let index = state.add_entity().unwrap();
-    assert!(state.addable_components(index).contains(&"Counter".to_string()));
+    assert!(
+        state
+            .addable_components(index)
+            .contains(&"Counter".to_string())
+    );
 }
 
 #[test]
@@ -403,7 +446,10 @@ fn a_module_that_fails_to_load_is_reported_not_fatal() {
     let bad = fx.root().join("bad.wasm");
     std::fs::write(&bad, b"not a module").unwrap();
     let mut state = fx.state().with_module_override(&bad);
-    assert!(state.module_schema().is_some(), "the injected schema is there until a reload");
+    assert!(
+        state.module_schema().is_some(),
+        "the injected schema is there until a reload"
+    );
     state.reload_module();
     assert!(state.module_schema().is_none());
     let error = state.module_error().expect("an error").to_string();
@@ -412,14 +458,20 @@ fn a_module_that_fails_to_load_is_reported_not_fatal() {
     assert!(state.summary().contains("Code: "));
 
     // A missing file is an error too.
-    let mut state = fx.open().with_module_override(fx.root().join("missing.wasm"));
+    let mut state = fx
+        .open()
+        .with_module_override(fx.root().join("missing.wasm"));
     state.reload_module();
     assert!(state.module_error().unwrap().contains("missing.wasm"));
 
     // And a project without a Cargo.toml and without an override cannot build.
     let mut state = fx.open();
     state.reload_module();
-    assert!(state.module_error().unwrap().contains("Cargo.toml"), "{:?}", state.module_error());
+    assert!(
+        state.module_error().unwrap().contains("Cargo.toml"),
+        "{:?}",
+        state.module_error()
+    );
 }
 
 #[test]
@@ -459,7 +511,9 @@ fn set_field_validates_module_fields_against_the_schema() {
         .scene_rows()
         .into_iter()
         .filter_map(|r| match r {
-            InspectorRow::Field { name, value } if ["count", "delta", "cell", "on"].contains(&name.as_str()) => {
+            InspectorRow::Field { name, value }
+                if ["count", "delta", "cell", "on"].contains(&name.as_str()) =>
+            {
                 Some(format!("{name}={value}"))
             }
             _ => None,
@@ -484,14 +538,19 @@ fn integer_fields_written_as_floats_in_the_scene_are_still_edited_as_integers() 
 // --------------------------------------------------------------- the GUI
 
 fn gui_for(fx: &Fixture) -> (EditorGui, MonospaceMetrics, Vec2) {
-    (EditorGui::new(fx.state()), MonospaceMetrics::default(), Vec2::new(1280.0, 720.0))
+    (
+        EditorGui::new(fx.state()),
+        MonospaceMetrics::default(),
+        Vec2::new(1280.0, 720.0),
+    )
 }
 
 fn text_of(gui: &EditorGui, id: &str) -> String {
     gui.document()
         .find(id)
         .unwrap_or_else(|| panic!("no node {id}"))
-        .kind.text()
+        .kind
+        .text()
         .unwrap_or_default()
         .to_string()
 }
@@ -502,10 +561,19 @@ fn has_node(gui: &EditorGui, id: &str) -> bool {
 
 /// Opens a dropdown with a click and clicks its option `index`.
 fn choose(gui: &mut EditorGui, id: &str, index: usize, size: Vec2, m: &MonospaceMetrics) {
-    let rect = gui.rect_of(id, size, m).unwrap_or_else(|| panic!("no node {id}"));
+    let rect = gui
+        .rect_of(id, size, m)
+        .unwrap_or_else(|| panic!("no node {id}"));
     gui.click_at(rect.center(), size, m);
     let row = rect.height;
-    gui.click_at(Vec2::new(rect.x + rect.width / 2.0, rect.bottom() + row * index as f32 + row / 2.0), size, m);
+    gui.click_at(
+        Vec2::new(
+            rect.x + rect.width / 2.0,
+            rect.bottom() + row * index as f32 + row / 2.0,
+        ),
+        size,
+        m,
+    );
 }
 
 #[test]
@@ -513,10 +581,19 @@ fn the_inspector_has_a_code_section_with_the_applying_systems() {
     let fx = Fixture::sandbox();
     let (mut gui, _, _) = gui_for(&fx);
     gui.select(0);
-    assert_eq!(text_of(&gui, "code:movement"), "movement - reads Velocity, writes Position");
-    assert_eq!(text_of(&gui, "code:sync_transform"), "sync_transform - reads Position, writes Transform");
+    assert_eq!(
+        text_of(&gui, "code:movement"),
+        "movement - reads Velocity, writes Position"
+    );
+    assert_eq!(
+        text_of(&gui, "code:sync_transform"),
+        "sync_transform - reads Position, writes Transform"
+    );
     assert!(!has_node(&gui, "code:lifetime"));
-    assert_eq!(text_of(&gui, "code_near:lifetime"), "lifetime - needs Lifetime");
+    assert_eq!(
+        text_of(&gui, "code_near:lifetime"),
+        "lifetime - needs Lifetime"
+    );
     assert!(has_node(&gui, "code_header"));
 }
 
@@ -526,7 +603,10 @@ fn the_code_section_follows_component_changes() {
     let (mut gui, m, size) = gui_for(&fx);
     gui.select(2);
     assert!(!has_node(&gui, "code:movement"));
-    assert_eq!(text_of(&gui, "code_near:movement"), "movement - needs Velocity");
+    assert_eq!(
+        text_of(&gui, "code_near:movement"),
+        "movement - needs Velocity"
+    );
     gui.state_mut().add_component(2, "Velocity").unwrap();
     gui.rebuild();
     assert!(has_node(&gui, "code:movement"));
@@ -543,7 +623,10 @@ fn a_component_no_system_uses_gets_a_hint() {
     let mut gui = EditorGui::new(state);
     gui.state_mut().add_component(0, "Note").unwrap();
     gui.select(0);
-    assert_eq!(text_of(&gui, "unused:Note"), "no system uses this component");
+    assert_eq!(
+        text_of(&gui, "unused:Note"),
+        "no system uses this component"
+    );
     assert!(!has_node(&gui, "unused:Transform"));
 }
 
@@ -559,7 +642,9 @@ fn without_a_schema_the_code_section_asks_for_a_reload() {
 #[test]
 fn a_load_error_shows_in_the_code_section_and_the_status_bar() {
     let fx = Fixture::sandbox();
-    let mut state = fx.open().with_module_override(fx.root().join("missing.wasm"));
+    let mut state = fx
+        .open()
+        .with_module_override(fx.root().join("missing.wasm"));
     state.reload_module();
     let mut gui = EditorGui::new(state);
     gui.select(0);
@@ -572,7 +657,9 @@ fn the_remove_button_removes_the_component() {
     let fx = Fixture::sandbox();
     let (mut gui, m, size) = gui_for(&fx);
     gui.select(0);
-    let rect = gui.rect_of("component_remove:Velocity", size, &m).expect("remove button");
+    let rect = gui
+        .rect_of("component_remove:Velocity", size, &m)
+        .expect("remove button");
     gui.click_at(rect.center(), size, &m);
     assert!(!has(gui.state(), 0, "Velocity"));
     assert!(!has_node(&gui, "component:Velocity"));
@@ -605,7 +692,10 @@ fn nothing_can_be_added_when_the_entity_has_every_component() {
 #[test]
 fn the_reload_button_reports_through_the_status_bar() {
     let fx = Fixture::sandbox();
-    let mut gui = EditorGui::new(fx.open().with_module_override(fx.root().join("missing.wasm")));
+    let mut gui = EditorGui::new(
+        fx.open()
+            .with_module_override(fx.root().join("missing.wasm")),
+    );
     let (m, size) = (MonospaceMetrics::default(), Vec2::new(1280.0, 720.0));
     let rect = gui.rect_of("reload_code", size, &m).expect("reload button");
     gui.click_at(rect.center(), size, &m);
@@ -633,12 +723,23 @@ fn the_inspector_while_playing_has_no_edit_controls() {
     gui.select(0);
     assert!(has_node(&gui, "component_remove:Counter"));
     assert!(has_node(&gui, "add_component"));
-    assert_eq!(text_of(&gui, "code:inc"), "inc - reads Counter, writes Counter");
+    assert_eq!(
+        text_of(&gui, "code:inc"),
+        "inc - reads Counter, writes Counter"
+    );
 
     gui.state_mut().play();
-    assert_eq!(gui.state().play_state(), PlayState::Playing, "{}", gui.state().status());
+    assert_eq!(
+        gui.state().play_state(),
+        PlayState::Playing,
+        "{}",
+        gui.state().status()
+    );
     gui.rebuild();
     assert!(!has_node(&gui, "component_remove:Counter"));
     assert!(!has_node(&gui, "add_component"));
-    assert!(has_node(&gui, "code:inc"), "the Code section stays visible while playing");
+    assert!(
+        has_node(&gui, "code:inc"),
+        "the Code section stays visible while playing"
+    );
 }

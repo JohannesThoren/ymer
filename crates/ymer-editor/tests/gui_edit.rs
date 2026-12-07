@@ -79,12 +79,21 @@ fn set_field_edits_translation_and_marks_the_scene_dirty() {
     let mut state = fx.state();
     state.select(0);
     assert!(!state.is_dirty());
-    state.set_field(0, "Transform", "translation", "1, 2.5, -3").unwrap();
-    assert_eq!(value_of(&state, "Transform", "translation"), "[1.0, 2.5, -3.0]");
+    state
+        .set_field(0, "Transform", "translation", "1, 2.5, -3")
+        .unwrap();
+    assert_eq!(
+        value_of(&state, "Transform", "translation"),
+        "[1.0, 2.5, -3.0]"
+    );
     assert!(state.is_dirty());
     // Nothing is written until save.
     let on_disk = Scene::load(fx.scene_path()).unwrap();
-    assert!(on_disk.entities[0].components["Transform"].get_ron().contains("0.0"));
+    assert!(
+        on_disk.entities[0].components["Transform"]
+            .get_ron()
+            .contains("0.0")
+    );
 }
 
 #[test]
@@ -92,7 +101,9 @@ fn set_field_accepts_brackets_and_a_single_component() {
     let fx = Fixture::sandbox();
     let mut state = fx.state();
     state.select(0);
-    state.set_field(0, "Transform", "scale", "[2, 3, 4]").unwrap();
+    state
+        .set_field(0, "Transform", "scale", "[2, 3, 4]")
+        .unwrap();
     assert_eq!(value_of(&state, "Transform", "scale"), "[2.0, 3.0, 4.0]");
     state.set_field(0, "Transform", "scale.1", "0.5").unwrap();
     assert_eq!(value_of(&state, "Transform", "scale"), "[2.0, 0.5, 4.0]");
@@ -103,7 +114,9 @@ fn rotation_is_edited_as_euler_degrees_or_a_quaternion() {
     let fx = Fixture::sandbox();
     let mut state = fx.state();
     state.select(0);
-    state.set_field(0, "Transform", "rotation_euler", "0, 0, 90").unwrap();
+    state
+        .set_field(0, "Transform", "rotation_euler", "0, 0, 90")
+        .unwrap();
     let text = value_of(&state, "Transform", "rotation");
     let q: Vec<f32> = text
         .trim_matches(|c| c == '[' || c == ']')
@@ -111,10 +124,18 @@ fn rotation_is_edited_as_euler_degrees_or_a_quaternion() {
         .map(|v| v.parse().unwrap())
         .collect();
     let expected = Quat::from_rotation_z(90f32.to_radians());
-    assert!((q[2] - expected.z).abs() < 1e-4 && (q[3] - expected.w).abs() < 1e-4, "{q:?}");
+    assert!(
+        (q[2] - expected.z).abs() < 1e-4 && (q[3] - expected.w).abs() < 1e-4,
+        "{q:?}"
+    );
     // A quaternion is normalised.
-    state.set_field(0, "Transform", "rotation", "0, 0, 0, 2").unwrap();
-    assert_eq!(value_of(&state, "Transform", "rotation"), "[0.0, 0.0, 0.0, 1.0]");
+    state
+        .set_field(0, "Transform", "rotation", "0, 0, 0, 2")
+        .unwrap();
+    assert_eq!(
+        value_of(&state, "Transform", "rotation"),
+        "[0.0, 0.0, 0.0, 1.0]"
+    );
 }
 
 #[test]
@@ -127,8 +148,13 @@ fn name_and_sprite_fields_are_editable() {
     state.set_field(1, "Sprite", "size", "3, 4").unwrap();
     assert_eq!(value_of(&state, "Sprite", "size"), "[3.0, 4.0]");
     state.set_field(1, "Sprite", "color.3", "0.5").unwrap();
-    state.set_field(1, "Sprite", "texture", "textures/checker.png").unwrap();
-    assert_eq!(value_of(&state, "Sprite", "texture"), "\"textures/checker.png\"");
+    state
+        .set_field(1, "Sprite", "texture", "textures/checker.png")
+        .unwrap();
+    assert_eq!(
+        value_of(&state, "Sprite", "texture"),
+        "\"textures/checker.png\""
+    );
     assert!(value_of(&state, "Sprite", "color").contains("a: 0.5"));
 }
 
@@ -165,7 +191,7 @@ fn invalid_edits_report_in_english_and_change_nothing() {
         (1, "Lifetime", "seconds", "soon", "not a number"),
         (0, "Position", "speed", "1", "no field"),
         (0, "Camera", "fov", "1", "no component"),
-        (0, "Name", "value", "x", "no component") /* placeholder replaced below */,
+        (0, "Name", "value", "x", "no component"), /* placeholder replaced below */
         (9, "Name", "value", "x", "no entity"),
     ];
     for (index, component, field, text, expect) in cases {
@@ -186,7 +212,9 @@ fn invalid_edits_report_in_english_and_change_nothing() {
 fn setting_the_same_value_leaves_the_scene_clean() {
     let fx = Fixture::sandbox();
     let mut state = fx.state();
-    state.set_field(0, "Transform", "translation", "0, 0, 0").unwrap();
+    state
+        .set_field(0, "Transform", "translation", "0, 0, 0")
+        .unwrap();
     assert!(!state.is_dirty());
     assert!(!state.can_undo());
 }
@@ -198,14 +226,19 @@ fn undo_and_redo_restore_edits_and_the_clean_state() {
     let fx = Fixture::sandbox();
     let mut state = fx.state();
     state.select(0);
-    state.set_field(0, "Transform", "translation", "1, 1, 1").unwrap();
+    state
+        .set_field(0, "Transform", "translation", "1, 1, 1")
+        .unwrap();
     state.set_field(0, "Name", "value", "Hero").unwrap();
     assert_eq!(labels(&state)[0], "Hero");
     assert!(state.undo());
     assert_eq!(labels(&state)[0], "Walker");
     assert!(state.is_dirty());
     assert!(state.undo());
-    assert_eq!(value_of(&state, "Transform", "translation"), "[0.0, 0.0, 0.0]");
+    assert_eq!(
+        value_of(&state, "Transform", "translation"),
+        "[0.0, 0.0, 0.0]"
+    );
     assert!(!state.is_dirty(), "back at the loaded state");
     assert!(!state.undo());
     assert!(state.redo());
@@ -223,7 +256,9 @@ fn the_history_is_bounded() {
     let fx = Fixture::sandbox();
     let mut state = fx.state();
     for i in 0..300 {
-        state.set_field(0, "Name", "value", &format!("n{i}")).unwrap();
+        state
+            .set_field(0, "Name", "value", &format!("n{i}"))
+            .unwrap();
     }
     assert_eq!(state.history_len(), 200);
     for _ in 0..200 {
@@ -303,7 +338,9 @@ fn delete_removes_the_entity_with_its_children_and_undoes() {
 fn save_writes_the_edited_scene_and_clears_the_dirty_flag() {
     let fx = Fixture::sandbox();
     let mut state = fx.state();
-    state.set_field(0, "Transform", "translation", "9, 8, 7").unwrap();
+    state
+        .set_field(0, "Transform", "translation", "9, 8, 7")
+        .unwrap();
     state.set_field(1, "Position", "pos", "4, 5, 6").unwrap();
     state.set_field(2, "Name", "value", "Stone").unwrap();
     state.duplicate_entity(3).unwrap();
@@ -314,18 +351,50 @@ fn save_writes_the_edited_scene_and_clears_the_dirty_flag() {
 
     let scene = Scene::load(fx.scene_path()).unwrap();
     assert_eq!(scene.entities.len(), 6);
-    assert!(scene.entities[0].components["Transform"].get_ron().contains("9.0"));
-    assert_eq!(scene.entities[1].dynamic["Position"].get_ron().replace(' ', ""), "{\"pos\":[4.0,5.0,6.0]}");
-    assert_eq!(scene.entities[3].dynamic["Lifetime"].get_ron().replace(' ', ""), "{\"seconds\":10.0}");
-    assert_eq!(scene.entities[4].dynamic["Lifetime"].get_ron().replace(' ', ""), "{\"seconds\":10.0}");
+    assert!(
+        scene.entities[0].components["Transform"]
+            .get_ron()
+            .contains("9.0")
+    );
+    assert_eq!(
+        scene.entities[1].dynamic["Position"]
+            .get_ron()
+            .replace(' ', ""),
+        "{\"pos\":[4.0,5.0,6.0]}"
+    );
+    assert_eq!(
+        scene.entities[3].dynamic["Lifetime"]
+            .get_ron()
+            .replace(' ', ""),
+        "{\"seconds\":10.0}"
+    );
+    assert_eq!(
+        scene.entities[4].dynamic["Lifetime"]
+            .get_ron()
+            .replace(' ', ""),
+        "{\"seconds\":10.0}"
+    );
 
     // Reopening gives the same entities and values.
     let mut again = fx.state();
     again.select(1);
-    assert_eq!(labels(&again), ["Walker", "Drifter", "Stone", "Timer", "Timer (copy)", "Entity 5"]);
+    assert_eq!(
+        labels(&again),
+        [
+            "Walker",
+            "Drifter",
+            "Stone",
+            "Timer",
+            "Timer (copy)",
+            "Entity 5"
+        ]
+    );
     assert_eq!(value_of(&again, "Position", "pos"), "[4.0, 5.0, 6.0]");
     again.select(0);
-    assert_eq!(value_of(&again, "Transform", "translation"), "[9.0, 8.0, 7.0]");
+    assert_eq!(
+        value_of(&again, "Transform", "translation"),
+        "[9.0, 8.0, 7.0]"
+    );
 }
 
 #[test]
@@ -488,7 +557,10 @@ fn pick_follows_rotation_and_scale() {
     let rotated = Pickable {
         index: 3,
         size: V2::new(4.0, 1.0),
-        world: Mat4::from_rotation_translation(Quat::from_rotation_z(90f32.to_radians()), Vec3::ZERO),
+        world: Mat4::from_rotation_translation(
+            Quat::from_rotation_z(90f32.to_radians()),
+            Vec3::ZERO,
+        ),
     };
     // Rotated a quarter turn, the wide sprite is tall.
     assert_eq!(pick(&[rotated], V2::new(0.0, 1.8)), Some(3));
@@ -501,13 +573,20 @@ fn pick_follows_rotation_and_scale() {
     assert_eq!(pick(&[scaled], V2::new(1.9, 0.0)), Some(4));
     assert_eq!(pick(&[scaled], V2::new(0.0, 0.7)), None);
     // A degenerate (zero scale) sprite never hits.
-    let flat = Pickable { index: 5, size: V2::ONE, world: Mat4::from_scale(Vec3::ZERO) };
+    let flat = Pickable {
+        index: 5,
+        size: V2::ONE,
+        world: Mat4::from_scale(Vec3::ZERO),
+    };
     assert_eq!(pick(&[flat], V2::ZERO), None);
 }
 
 #[test]
 fn view_mapping_round_trips_and_is_y_up() {
-    let bounds = Some(Bounds { min: V2::new(-4.0, -2.0), max: V2::new(4.0, 2.0) });
+    let bounds = Some(Bounds {
+        min: V2::new(-4.0, -2.0),
+        max: V2::new(4.0, 2.0),
+    });
     let (w, h) = (800, 600);
     let centre = view_to_world(bounds, w, h, V2::new(400.0, 300.0));
     assert!(centre.length() < 1e-4, "{centre:?}");
@@ -537,7 +616,9 @@ fn the_selection_outline_follows_the_selected_entity() {
     state.select(2);
     let corners = state.selection_outline(900, 600).unwrap();
     let (cx, cy) = state.entity_pixel(2, 900, 600).unwrap();
-    let mean = corners.iter().fold((0.0, 0.0), |a, c| (a.0 + c.0 / 4.0, a.1 + c.1 / 4.0));
+    let mean = corners
+        .iter()
+        .fold((0.0, 0.0), |a, c| (a.0 + c.0 / 4.0, a.1 + c.1 / 4.0));
     assert!((mean.0 - cx).abs() < 1.0 && (mean.1 - cy).abs() < 1.0);
 }
 
@@ -560,11 +641,17 @@ fn the_selected_entity_is_outlined_in_the_rendered_viewport() {
 // ------------------------------------------------------------ GUI
 
 fn gui(fx: &Fixture) -> (EditorGui, MonospaceMetrics, Vec2) {
-    (EditorGui::new(fx.state()), MonospaceMetrics::default(), Vec2::new(1280.0, 720.0))
+    (
+        EditorGui::new(fx.state()),
+        MonospaceMetrics::default(),
+        Vec2::new(1280.0, 720.0),
+    )
 }
 
 fn click(gui: &mut EditorGui, id: &str, m: &MonospaceMetrics, size: Vec2) {
-    let rect = gui.rect_of(id, size, m).unwrap_or_else(|| panic!("no node {id}"));
+    let rect = gui
+        .rect_of(id, size, m)
+        .unwrap_or_else(|| panic!("no node {id}"));
     gui.click_at(rect.center(), size, m);
 }
 
@@ -587,7 +674,9 @@ fn hierarchy_buttons_add_duplicate_and_delete() {
 fn keyboard_shortcuts_undo_redo_and_save() {
     let fx = Fixture::sandbox();
     let (mut gui, _, _) = gui(&fx);
-    gui.state_mut().set_field(0, "Name", "value", "Hero").unwrap();
+    gui.state_mut()
+        .set_field(0, "Name", "value", "Hero")
+        .unwrap();
     assert!(gui.shortcut('z', true, false));
     assert_eq!(gui.state().entities()[0].label(), "Walker");
     assert!(gui.shortcut('y', true, false));
@@ -598,9 +687,11 @@ fn keyboard_shortcuts_undo_redo_and_save() {
     assert!(!gui.shortcut('q', true, false));
     assert!(gui.shortcut('s', true, false));
     assert!(!gui.state().is_dirty());
-    assert!(Scene::load(fx.scene_path()).unwrap().entities[0].components["Name"]
-        .get_ron()
-        .contains("Hero"));
+    assert!(
+        Scene::load(fx.scene_path()).unwrap().entities[0].components["Name"]
+            .get_ron()
+            .contains("Hero")
+    );
 }
 
 #[test]
@@ -608,14 +699,30 @@ fn the_save_button_saves_and_the_dirty_marker_follows() {
     let fx = Fixture::sandbox();
     let (mut gui, m, size) = gui(&fx);
     assert!(!gui.state().summary().contains('*'));
-    gui.state_mut().set_field(0, "Name", "value", "Hero").unwrap();
+    gui.state_mut()
+        .set_field(0, "Name", "value", "Hero")
+        .unwrap();
     gui.rebuild();
     assert!(gui.state().summary().contains('*'));
-    let title = gui.document().find("project_name").unwrap().kind.text().unwrap().to_string();
+    let title = gui
+        .document()
+        .find("project_name")
+        .unwrap()
+        .kind
+        .text()
+        .unwrap()
+        .to_string();
     assert!(title.ends_with('*'), "{title}");
     click(&mut gui, "save", &m, size);
     assert!(!gui.state().is_dirty());
-    let title = gui.document().find("project_name").unwrap().kind.text().unwrap().to_string();
+    let title = gui
+        .document()
+        .find("project_name")
+        .unwrap()
+        .kind
+        .text()
+        .unwrap()
+        .to_string();
     assert!(!title.contains('*'), "{title}");
 }
 
@@ -628,9 +735,15 @@ fn typing_in_an_inspector_field_edits_the_scene() {
     gui.type_text("7.5", size, &m);
     gui.press_key(Key::Enter, size, &m);
     assert!(gui.state().is_dirty());
-    assert_eq!(value_of(gui.state(), "Transform", "translation"), "[7.5, 0.0, 0.0]");
+    assert_eq!(
+        value_of(gui.state(), "Transform", "translation"),
+        "[7.5, 0.0, 0.0]"
+    );
     assert!(gui.shortcut('z', true, false));
-    assert_eq!(value_of(gui.state(), "Transform", "translation"), "[0.0, 0.0, 0.0]");
+    assert_eq!(
+        value_of(gui.state(), "Transform", "translation"),
+        "[0.0, 0.0, 0.0]"
+    );
 }
 
 #[test]
@@ -653,12 +766,20 @@ fn dragging_a_number_field_is_one_undo_step() {
     let (mut gui, m, size) = gui(&fx);
     gui.select(0);
     let rect = gui.rect_of("edit:Transform.scale.0", size, &m).unwrap();
-    gui.drag(rect.center(), rect.center() + Vec2::new(40.0, 0.0), size, &m);
+    gui.drag(
+        rect.center(),
+        rect.center() + Vec2::new(40.0, 0.0),
+        size,
+        &m,
+    );
     let scale = value_of(gui.state(), "Transform", "scale");
     assert!(!scale.starts_with("[1.0,"), "{scale}");
     assert_eq!(gui.state().history_len(), 1);
     assert!(gui.state_mut().undo());
-    assert_eq!(value_of(gui.state(), "Transform", "scale"), "[1.0, 1.0, 1.0]");
+    assert_eq!(
+        value_of(gui.state(), "Transform", "scale"),
+        "[1.0, 1.0, 1.0]"
+    );
 }
 
 #[test]
@@ -672,7 +793,11 @@ fn clicking_a_sprite_in_the_viewport_selects_it() {
     gui.click_at(at, size, &m);
     assert_eq!(gui.state().selected(), Some(3));
     // Clicking empty viewport space clears the selection.
-    gui.click_at(Vec2::new(view.x + 3.0, view.y + view.height - 3.0), size, &m);
+    gui.click_at(
+        Vec2::new(view.x + 3.0, view.y + view.height - 3.0),
+        size,
+        &m,
+    );
     assert_eq!(gui.state().selected(), None);
 }
 
@@ -688,4 +813,3 @@ fn inspector_widgets_are_read_only_while_playing() {
     assert!(gui.document().find("edit:Counter.v").is_none());
     assert!(gui.document().find("field:Counter.v").is_some());
 }
-

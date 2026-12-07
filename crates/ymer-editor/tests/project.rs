@@ -1,6 +1,6 @@
 use std::fs;
 use ymer_editor::cli;
-use ymer_editor::project::{Game, Project, PROJECT_FILE};
+use ymer_editor::project::{Game, PROJECT_FILE, Project};
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
@@ -23,7 +23,12 @@ fn create_makes_expected_tree_and_file_parses_back_equal() {
     assert_eq!(project.scenes_dir, "scenes");
     assert_eq!(project.textures_dir, "textures");
     assert_eq!(project.prefabs_dir, "prefabs");
-    assert_eq!(project.game, Some(Game { module: "build/game.wasm".into() }));
+    assert_eq!(
+        project.game,
+        Some(Game {
+            module: "build/game.wasm".into()
+        })
+    );
     let text = fs::read_to_string(root.join(PROJECT_FILE)).unwrap();
     assert!(text.contains("Project("), "{text}");
     assert_eq!(Project::open(&root).unwrap(), project);
@@ -40,7 +45,9 @@ fn create_refuses_non_empty_directory() {
 #[test]
 fn create_rejects_empty_name() {
     let dir = tempfile::tempdir().unwrap();
-    let err = Project::create(&dir.path().join("p"), "  ").unwrap_err().to_string();
+    let err = Project::create(&dir.path().join("p"), "  ")
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("name"), "{err}");
 }
 
@@ -82,7 +89,9 @@ fn open_rejects_future_format() {
     let root = dir.path().join("p");
     Project::create(&root, "P").unwrap();
     let path = root.join(PROJECT_FILE);
-    let text = fs::read_to_string(&path).unwrap().replace("format: 1", "format: 2");
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("format: 1", "format: 2");
     fs::write(&path, text).unwrap();
     let err = Project::open(&root).unwrap_err().to_string();
     assert!(err.contains("project.ymer"), "{err}");
@@ -97,7 +106,11 @@ fn open_rejects_absolute_or_backslash_paths() {
     Project::create(&root, "P").unwrap();
     let path = root.join(PROJECT_FILE);
     let text = fs::read_to_string(&path).unwrap();
-    fs::write(&path, text.replace("\"scenes/main.scene\"", "\"..\\\\x.scene\"")).unwrap();
+    fs::write(
+        &path,
+        text.replace("\"scenes/main.scene\"", "\"..\\\\x.scene\""),
+    )
+    .unwrap();
     let err = Project::open(&root).unwrap_err().to_string();
     assert!(err.contains("start_scene"), "{err}");
 }
@@ -150,17 +163,30 @@ fn cli_help_unknown_and_missing_args() {
     let dir = tempfile::tempdir().unwrap();
     for flag in ["--help", "-h", "help"] {
         let out = cli::run(&args(&[flag]), dir.path()).unwrap();
-        assert!(out.contains("ymer new <name>") && out.contains("ymer init"), "{out}");
+        assert!(
+            out.contains("ymer new <name>") && out.contains("ymer init"),
+            "{out}"
+        );
     }
     assert!(cli::run(&[], dir.path()).unwrap().contains("Usage"));
-    let err = cli::run(&args(&["bogus"]), dir.path()).unwrap_err().to_string();
+    let err = cli::run(&args(&["bogus"]), dir.path())
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("unknown command 'bogus'"), "{err}");
-    let err = cli::run(&args(&["new"]), dir.path()).unwrap_err().to_string();
+    let err = cli::run(&args(&["new"]), dir.path())
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("missing project name"), "{err}");
-    let err = cli::run(&args(&["new", "a", "b"]), dir.path()).unwrap_err().to_string();
+    let err = cli::run(&args(&["new", "a", "b"]), dir.path())
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("unexpected argument"), "{err}");
-    let err = cli::run(&args(&["init", "x"]), dir.path()).unwrap_err().to_string();
+    let err = cli::run(&args(&["init", "x"]), dir.path())
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("unexpected argument"), "{err}");
-    let err = cli::run(&args(&["new", "a/b"]), dir.path()).unwrap_err().to_string();
+    let err = cli::run(&args(&["new", "a/b"]), dir.path())
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("invalid project name"), "{err}");
 }

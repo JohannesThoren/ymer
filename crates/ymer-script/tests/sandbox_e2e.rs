@@ -9,7 +9,10 @@ use ymer_script::rows::{RowsBuilder, parse_rows};
 use ymer_script::{Command, FieldType, GameModule, Scalar};
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
 }
 
 /// Builds the sandbox once per test run into its own target dir.
@@ -22,7 +25,13 @@ fn sandbox_wasm() -> &'static Path {
         let manifest = repo_root().join("examples/sandbox/Cargo.toml");
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let out = Process::new(cargo)
-            .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+            .args([
+                "build",
+                "--release",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--manifest-path",
+            ])
             .arg(&manifest)
             .env("CARGO_TARGET_DIR", &target)
             .output()
@@ -45,7 +54,9 @@ fn f32s(v: &[f32]) -> Vec<u8> {
 }
 
 fn read_f32s(b: &[u8]) -> Vec<f32> {
-    b.chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+    b.chunks(4)
+        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+        .collect()
 }
 
 #[test]
@@ -54,12 +65,18 @@ fn description_lists_components_and_systems() {
     let d = m.description();
     let names: Vec<&str> = d.components.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["Position", "Velocity", "Lifetime"]);
-    assert_eq!(d.components[0].fields[0].ty, FieldType::Array(Scalar::F32, 3));
+    assert_eq!(
+        d.components[0].fields[0].ty,
+        FieldType::Array(Scalar::F32, 3)
+    );
     assert_eq!(d.components[2].fields[0].ty, FieldType::Scalar(Scalar::F32));
     assert_eq!(d.components[0].size_bytes(), 12);
 
     let systems: Vec<(u32, &str)> = d.systems.iter().map(|s| (s.id, s.name.as_str())).collect();
-    assert_eq!(systems, [(0, "movement"), (2, "sync_transform"), (1, "lifetime")]);
+    assert_eq!(
+        systems,
+        [(0, "movement"), (2, "sync_transform"), (1, "lifetime")]
+    );
     assert_eq!(d.systems[0].reads, ["Velocity"]);
     assert_eq!(d.systems[0].writes, ["Position"]);
     // Column order: reads first, then writes not already read.
@@ -108,7 +125,9 @@ fn lifetime_system_counts_down_and_despawns() {
 #[test]
 fn empty_rows_and_unknown_system() {
     let mut m = load();
-    let out = m.run_system(0, 0.016, &RowsBuilder::new().finish()).unwrap();
+    let out = m
+        .run_system(0, 0.016, &RowsBuilder::new().finish())
+        .unwrap();
     assert_eq!(out.rows, 0u32.to_le_bytes());
     assert!(out.commands.is_empty());
     assert!(m.run_system(99, 0.0, &RowsBuilder::new().finish()).is_err());
@@ -136,7 +155,8 @@ fn project_scene_loads_against_module_description() {
     let mut reg = TypeRegistry::new();
     register_builtin_types(&mut reg);
     for c in &m.description().components {
-        reg.register_dynamic_json(&serde_json::to_value(c).unwrap()).unwrap();
+        reg.register_dynamic_json(&serde_json::to_value(c).unwrap())
+            .unwrap();
     }
     let root = repo_root().join("examples/sandbox");
     let scene = Scene::load(root.join("scenes/main.scene")).unwrap();
@@ -150,7 +170,10 @@ fn project_scene_loads_against_module_description() {
     assert!(moving.get("Position").is_some() && moving.get("Velocity").is_some());
 
     let project = std::fs::read_to_string(root.join("project.ymer")).unwrap();
-    assert!(project.contains("start_scene: \"scenes/main.scene\""), "{project}");
+    assert!(
+        project.contains("start_scene: \"scenes/main.scene\""),
+        "{project}"
+    );
 }
 
 #[test]
@@ -178,7 +201,10 @@ fn hud(m: &mut GameModule, clicked: &[String]) -> serde_json::Value {
         scale: 1.0,
         clicked,
     });
-    let out = m.run_ui(0.016, &input).unwrap().expect("sandbox exports ymer_ui");
+    let out = m
+        .run_ui(0.016, &input)
+        .unwrap()
+        .expect("sandbox exports ymer_ui");
     serde_json::from_slice(&out).unwrap()
 }
 
@@ -186,7 +212,12 @@ fn texts(v: &serde_json::Value, out: &mut Vec<String>) {
     if let Some(t) = v["text"].as_str() {
         out.push(t.to_string());
     }
-    for c in v["children"].as_array().into_iter().chain(v["nodes"].as_array()).flatten() {
+    for c in v["children"]
+        .as_array()
+        .into_iter()
+        .chain(v["nodes"].as_array())
+        .flatten()
+    {
         texts(c, out);
     }
 }
@@ -202,7 +233,10 @@ fn hud_has_a_clock_a_bar_and_a_reset_button() {
     assert_eq!(nodes[0]["text"], "time 0.0 s");
     let mut all = Vec::new();
     texts(&v, &mut all);
-    assert!(all.contains(&"Reset".to_string()) && all.contains(&"resets 0".to_string()), "{all:?}");
+    assert!(
+        all.contains(&"Reset".to_string()) && all.contains(&"resets 0".to_string()),
+        "{all:?}"
+    );
 }
 
 #[test]

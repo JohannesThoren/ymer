@@ -94,15 +94,24 @@ fn module(key: &str, body: &str) -> Vec<u8> {
 }
 
 fn store(field: u32, expr: &str) -> String {
-    format!("(i32.store (i32.add (local.get $a) (i32.const {})) {expr})", field * 4)
+    format!(
+        "(i32.store (i32.add (local.get $a) (i32.const {})) {expr})",
+        field * 4
+    )
 }
 
 fn read_call(key: &str, ptr: u32, cap: u32) -> String {
-    format!("(call $sr (i32.const 2000) (i32.const {}) (i32.const {ptr}) (i32.const {cap}))", key.len())
+    format!(
+        "(call $sr (i32.const 2000) (i32.const {}) (i32.const {ptr}) (i32.const {cap}))",
+        key.len()
+    )
 }
 
 fn write_call(key: &str, len: u32) -> String {
-    format!("(call $sw (i32.const 2000) (i32.const {}) (i32.const 3000) (i32.const {len}))", key.len())
+    format!(
+        "(call $sw (i32.const 2000) (i32.const {}) (i32.const 3000) (i32.const {len}))",
+        key.len()
+    )
 }
 
 fn remove_call(key: &str) -> String {
@@ -231,7 +240,17 @@ fn file_storage_basics_and_atomic_write_leaves_no_temp_files() {
         .collect();
     names.sort();
     assert_eq!(names, ["a", "empty"]);
-    for bad in ["", "..", ".", "a/b", "a\\b", "../x", ".tmp", "a\0b", &"k".repeat(200)] {
+    for bad in [
+        "",
+        "..",
+        ".",
+        "a/b",
+        "a\\b",
+        "../x",
+        ".tmp",
+        "a\0b",
+        &"k".repeat(200),
+    ] {
         assert_eq!(s.read(bad), Err(StorageError::InvalidKey), "{bad:?}");
         assert_eq!(s.write(bad, b"x"), Err(StorageError::InvalidKey), "{bad:?}");
         assert_eq!(s.remove(bad), Err(StorageError::InvalidKey), "{bad:?}");
@@ -255,7 +274,10 @@ fn memory_storage_has_the_same_rules() {
     s.write("a", b"1").unwrap();
     assert_eq!(s.read("a").unwrap().as_deref(), Some(&b"1"[..]));
     assert_eq!(s.write("../a", b"1"), Err(StorageError::InvalidKey));
-    assert_eq!(s.write("big", &vec![0; MAX_VALUE_BYTES + 1]), Err(StorageError::ValueTooLarge));
+    assert_eq!(
+        s.write("big", &vec![0; MAX_VALUE_BYTES + 1]),
+        Err(StorageError::ValueTooLarge)
+    );
     assert_eq!(s.remove("a"), Ok(true));
     assert_eq!(s.remove("a"), Ok(false));
 }

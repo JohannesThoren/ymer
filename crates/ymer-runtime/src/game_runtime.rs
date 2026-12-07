@@ -11,14 +11,15 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use bevy_ecs::prelude::*;
+use ymer_core::keys;
 use ymer_core::{
     AssetSource, ConsoleLog, GlobalTransform, Input, LogLevel, Sprite, Time, Transform,
 };
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
 use ymer_script::rows::{RowsBuilder, parse_rows};
-use ymer_core::keys;
 use ymer_script::{
-    Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, StorageFault, SystemDesc, UiInput, encode_ui_input,
+    Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, StorageFault, SystemDesc, UiInput,
+    encode_ui_input,
 };
 use ymer_ui::Document;
 
@@ -39,7 +40,8 @@ pub mod codec {
     use ymer_core::{Color, Quat, Sprite, Transform, Vec2, Vec3};
 
     fn put(out: &mut Vec<u8>, xs: &[f32]) {
-        xs.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()));
+        xs.iter()
+            .for_each(|x| out.extend_from_slice(&x.to_le_bytes()));
     }
 
     fn take_f32s<const N: usize>(bytes: &[u8], at: usize) -> [f32; N] {
@@ -86,7 +88,13 @@ pub mod codec {
     pub fn encode_sprite(s: &Sprite, out: &mut Vec<u8>) {
         put(out, &s.size.to_array());
         put(out, &[s.color.r, s.color.g, s.color.b, s.color.a]);
-        for v in [s.columns, s.rows, s.index, u32::from(s.flip_x), u32::from(s.flip_y)] {
+        for v in [
+            s.columns,
+            s.rows,
+            s.index,
+            u32::from(s.flip_x),
+            u32::from(s.flip_y),
+        ] {
             out.extend_from_slice(&v.to_le_bytes());
         }
     }
@@ -146,14 +154,23 @@ pub mod codec {
             (FieldType::Scalar(Scalar::Bool), DynamicValue::Bool(x)) => {
                 out.extend_from_slice(&u32::from(*x).to_le_bytes())
             }
-            (FieldType::Array(Scalar::F32, n), DynamicValue::F32s(xs)) if xs.len() == n as usize => {
-                xs.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()))
+            (FieldType::Array(Scalar::F32, n), DynamicValue::F32s(xs))
+                if xs.len() == n as usize =>
+            {
+                xs.iter()
+                    .for_each(|x| out.extend_from_slice(&x.to_le_bytes()))
             }
-            (FieldType::Array(Scalar::I32, n), DynamicValue::I32s(xs)) if xs.len() == n as usize => {
-                xs.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()))
+            (FieldType::Array(Scalar::I32, n), DynamicValue::I32s(xs))
+                if xs.len() == n as usize =>
+            {
+                xs.iter()
+                    .for_each(|x| out.extend_from_slice(&x.to_le_bytes()))
             }
-            (FieldType::Array(Scalar::U32, n), DynamicValue::U32s(xs)) if xs.len() == n as usize => {
-                xs.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()))
+            (FieldType::Array(Scalar::U32, n), DynamicValue::U32s(xs))
+                if xs.len() == n as usize =>
+            {
+                xs.iter()
+                    .for_each(|x| out.extend_from_slice(&x.to_le_bytes()))
             }
             _ => bail!("värdet {v:?} passar inte fälttypen {ty}"),
         }
@@ -196,9 +213,9 @@ pub mod codec {
             FieldType::Scalar(Scalar::U32) => {
                 DynamicValue::U32(u32::from_le_bytes(words(chunk).next().unwrap_or_default()))
             }
-            FieldType::Scalar(Scalar::Bool) => DynamicValue::Bool(
-                u32::from_le_bytes(words(chunk).next().unwrap_or_default()) != 0,
-            ),
+            FieldType::Scalar(Scalar::Bool) => {
+                DynamicValue::Bool(u32::from_le_bytes(words(chunk).next().unwrap_or_default()) != 0)
+            }
             FieldType::Array(Scalar::F32, _) => {
                 DynamicValue::F32s(words(chunk).map(f32::from_le_bytes).collect())
             }
@@ -230,7 +247,9 @@ struct FrameHost {
 type SharedStorage = Arc<Mutex<Box<dyn Storage>>>;
 
 fn storage_lock(storage: &SharedStorage) -> std::sync::MutexGuard<'_, Box<dyn Storage>> {
-    storage.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    storage
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl HostApi for FrameHost {
@@ -238,10 +257,14 @@ impl HostApi for FrameHost {
         storage_lock(&self.storage).read(key).map_err(|e| fault(&e))
     }
     fn storage_write(&mut self, key: &str, value: &[u8]) -> Result<(), StorageFault> {
-        storage_lock(&self.storage).write(key, value).map_err(|e| fault(&e))
+        storage_lock(&self.storage)
+            .write(key, value)
+            .map_err(|e| fault(&e))
     }
     fn storage_remove(&mut self, key: &str) -> Result<bool, StorageFault> {
-        storage_lock(&self.storage).remove(key).map_err(|e| fault(&e))
+        storage_lock(&self.storage)
+            .remove(key)
+            .map_err(|e| fault(&e))
     }
     fn time_seconds(&self) -> f64 {
         self.time
@@ -263,7 +286,9 @@ impl HostApi for FrameHost {
         keys::web_codes(code).iter().any(|k| self.input.is_down(k))
     }
     fn key_pressed(&self, code: u32) -> bool {
-        keys::web_codes(code).iter().any(|k| self.input.just_pressed(k))
+        keys::web_codes(code)
+            .iter()
+            .any(|k| self.input.just_pressed(k))
     }
     fn mouse_position(&self) -> [f32; 2] {
         self.input.mouse_position.to_array()
@@ -652,10 +677,13 @@ impl GameRuntime {
                     row_updates.push((
                         handle,
                         match col {
-                            Column::Module(name) => {
-                                RowUpdate::Module(name.clone(), codec::decode_component(comp, bytes)?)
+                            Column::Module(name) => RowUpdate::Module(
+                                name.clone(),
+                                codec::decode_component(comp, bytes)?,
+                            ),
+                            Column::Transform => {
+                                RowUpdate::Transform(codec::decode_transform(bytes)?)
                             }
-                            Column::Transform => RowUpdate::Transform(codec::decode_transform(bytes)?),
                             // Texturen följer med: den finns inte i ABI:t, så den läses från entiteten.
                             Column::Sprite => {
                                 let texture = self
@@ -687,14 +715,20 @@ impl GameRuntime {
                 Command::Spawn { components } => {
                     let mut spawn = Spawn::default();
                     for (index, bytes) in components {
-                        let comp = desc
-                            .component(*index as usize)
-                            .with_context(|| format!("spawn nämner okänt komponentindex {index}"))?;
+                        let comp = desc.component(*index as usize).with_context(|| {
+                            format!("spawn nämner okänt komponentindex {index}")
+                        })?;
                         if index & ENGINE_COMPONENT_FLAG != 0 {
                             match Column::of(&desc, *index as usize)? {
-                                Column::Transform => spawn.transform = Some(codec::decode_transform(bytes)?),
-                                Column::Sprite => spawn.sprite = Some(codec::decode_sprite(bytes, "")?),
-                                Column::Module(_) => unreachable!("motorindex ger aldrig en modulkolumn"),
+                                Column::Transform => {
+                                    spawn.transform = Some(codec::decode_transform(bytes)?)
+                                }
+                                Column::Sprite => {
+                                    spawn.sprite = Some(codec::decode_sprite(bytes, "")?)
+                                }
+                                Column::Module(_) => {
+                                    unreachable!("motorindex ger aldrig en modulkolumn")
+                                }
                             }
                         } else {
                             spawn

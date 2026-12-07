@@ -85,7 +85,10 @@ fn write_scene_mod(exe: &Path) {
             "mod.json".to_string(),
             br#"{"id":"more","name":"More","version":"1.0.0","api":1,"game":"Smoke"}"#.to_vec(),
         ),
-        ("scenes/main.scene".to_string(), MOD_SCENE.as_bytes().to_vec()),
+        (
+            "scenes/main.scene".to_string(),
+            MOD_SCENE.as_bytes().to_vec(),
+        ),
     ])
     .unwrap();
     std::fs::create_dir_all(exe.join("mods")).unwrap();
@@ -171,9 +174,15 @@ fn a_game_pak_next_to_the_exe_is_found_and_runs() {
 fn storage_for_the_runner_lives_in_saves_next_to_the_exe() {
     let exe = tempfile::tempdir().unwrap();
     let mut s = open_storage(exe.path(), "Smoke");
-    assert!(!exe.path().join("saves").exists(), "nothing is created before the first write");
+    assert!(
+        !exe.path().join("saves").exists(),
+        "nothing is created before the first write"
+    );
     s.write("slot", b"abc").unwrap();
-    assert_eq!(std::fs::read(exe.path().join("saves/Smoke/slot")).unwrap(), b"abc");
+    assert_eq!(
+        std::fs::read(exe.path().join("saves/Smoke/slot")).unwrap(),
+        b"abc"
+    );
 }
 
 #[test]
@@ -245,7 +254,10 @@ fn binary_prints_help_and_rejects_bad_paths_without_a_window() {
 fn binary_loads_a_game_and_fails_cleanly_when_there_is_no_display() {
     let game = tempfile::tempdir().unwrap();
     write_game(game.path());
-    let (code, _, err) = run_binary(&[game.path().as_os_str(), "--no-mods".as_ref()], game.path());
+    let (code, _, err) = run_binary(
+        &[game.path().as_os_str(), "--no-mods".as_ref()],
+        game.path(),
+    );
     assert_eq!(code, Some(1), "{err}");
     // Loading got as far as the window: the game was read and its name logged.
     assert!(err.contains("game: Smoke"), "{err}");

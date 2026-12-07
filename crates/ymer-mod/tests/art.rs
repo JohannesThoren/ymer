@@ -3,11 +3,23 @@ use ymer_mod::{ModPack, load_art};
 fn png(w: u32, h: u32, rgb: bool, fill: [u8; 4]) -> Vec<u8> {
     use image::{ImageEncoder, codecs::png::PngEncoder};
     let px: Vec<u8> = (0..w * h)
-        .flat_map(|_| if rgb { fill[..3].to_vec() } else { fill.to_vec() })
+        .flat_map(|_| {
+            if rgb {
+                fill[..3].to_vec()
+            } else {
+                fill.to_vec()
+            }
+        })
         .collect();
     let mut out = Vec::new();
-    let color = if rgb { image::ExtendedColorType::Rgb8 } else { image::ExtendedColorType::Rgba8 };
-    PngEncoder::new(&mut out).write_image(&px, w, h, color).unwrap();
+    let color = if rgb {
+        image::ExtendedColorType::Rgb8
+    } else {
+        image::ExtendedColorType::Rgba8
+    };
+    PngEncoder::new(&mut out)
+        .write_image(&px, w, h, color)
+        .unwrap();
     out
 }
 
@@ -22,7 +34,10 @@ fn pack(id: &str, files: Vec<(&str, Vec<u8>)>) -> ModPack {
 
 #[test]
 fn a_png_under_art_becomes_a_named_rgba_image() {
-    let p = pack("a", vec![("art/floor.png", png(16, 16, false, [1, 2, 3, 255]))]);
+    let p = pack(
+        "a",
+        vec![("art/floor.png", png(16, 16, false, [1, 2, 3, 255]))],
+    );
     let imgs = load_art(&[&p], 16).unwrap();
     assert_eq!(imgs.len(), 1);
     assert_eq!(imgs[0].name, "floor");
@@ -91,7 +106,10 @@ fn bad_names_are_rejected_with_the_file_and_pack() {
     let ok = || png(16, 16, false, [0, 0, 0, 255]);
     for bad in ["art/Floor.png", "art/a b.png", "art/.png", "art/ö.png"] {
         let e = err(vec![(bad, ok())]);
-        assert!(e.contains(bad) && e.contains("zoo") && e.contains("namn"), "{bad}: {e}");
+        assert!(
+            e.contains(bad) && e.contains("zoo") && e.contains("namn"),
+            "{bad}: {e}"
+        );
     }
 }
 

@@ -79,7 +79,11 @@ impl WasmtimeGuest {
             .func_wrap(
                 "ymer",
                 "log",
-                |mut caller: Caller<'_, Host>, level: u32, ptr: u32, len: u32| -> wasmtime::Result<()> {
+                |mut caller: Caller<'_, Host>,
+                 level: u32,
+                 ptr: u32,
+                 len: u32|
+                 -> wasmtime::Result<()> {
                     if caller.data().logs.len() >= MAX_LOG_ENTRIES {
                         caller.data_mut().logs_dropped += 1;
                         return Ok(());
@@ -168,12 +172,16 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
         linker.func_wrap("ymer", "random_u32", |mut c: Caller<'_, Host>| -> u32 {
             c.data_mut().api.random_u32()
         })?;
-        linker.func_wrap("ymer", "key_down", |c: Caller<'_, Host>, code: u32| -> u32 {
-            u32::from(c.data().api.key_down(code))
-        })?;
-        linker.func_wrap("ymer", "key_pressed", |c: Caller<'_, Host>, code: u32| -> u32 {
-            u32::from(c.data().api.key_pressed(code))
-        })?;
+        linker.func_wrap(
+            "ymer",
+            "key_down",
+            |c: Caller<'_, Host>, code: u32| -> u32 { u32::from(c.data().api.key_down(code)) },
+        )?;
+        linker.func_wrap(
+            "ymer",
+            "key_pressed",
+            |c: Caller<'_, Host>, code: u32| -> u32 { u32::from(c.data().api.key_pressed(code)) },
+        )?;
         linker.func_wrap("ymer", "mouse_down", |c: Caller<'_, Host>, b: u32| -> u32 {
             u32::from(c.data().api.mouse_down(b))
         })?;
@@ -186,7 +194,9 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
                 bytes[..4].copy_from_slice(&x.to_le_bytes());
                 bytes[4..].copy_from_slice(&y.to_le_bytes());
                 let Some(Extern::Memory(m)) = c.get_export("memory") else {
-                    return Err(wasmtime::Error::msg("mouse_position: modulen saknar memory"));
+                    return Err(wasmtime::Error::msg(
+                        "mouse_position: modulen saknar memory",
+                    ));
                 };
                 let start = out as usize;
                 match m.data_mut(&mut c).get_mut(start..start.saturating_add(8)) {
@@ -207,9 +217,16 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
 }
 
 /// Kopierar `len` bytes från modulens minne. En pekare utanför minnet ger en trap.
-fn guest_bytes(c: &mut Caller<'_, Host>, ptr: u32, len: u32, what: &str) -> wasmtime::Result<Vec<u8>> {
+fn guest_bytes(
+    c: &mut Caller<'_, Host>,
+    ptr: u32,
+    len: u32,
+    what: &str,
+) -> wasmtime::Result<Vec<u8>> {
     let Some(Extern::Memory(m)) = c.get_export("memory") else {
-        return Err(wasmtime::Error::msg(format!("{what}: modulen saknar memory")));
+        return Err(wasmtime::Error::msg(format!(
+            "{what}: modulen saknar memory"
+        )));
     };
     let start = ptr as usize;
     let range = start..start.saturating_add(len as usize);
@@ -224,7 +241,12 @@ fn guest_bytes(c: &mut Caller<'_, Host>, ptr: u32, len: u32, what: &str) -> wasm
 }
 
 /// Nyckeln som text, eller `None` om den inte är UTF-8 (ogiltig nyckel, inte en trap).
-fn guest_key(c: &mut Caller<'_, Host>, ptr: u32, len: u32, what: &str) -> wasmtime::Result<Option<String>> {
+fn guest_key(
+    c: &mut Caller<'_, Host>,
+    ptr: u32,
+    len: u32,
+    what: &str,
+) -> wasmtime::Result<Option<String>> {
     // Längden kontrolleras före kopieringen; en för lång nyckel är en ogiltig nyckel.
     if len > MAX_KEY_BYTES {
         return Ok(None);
@@ -264,7 +286,10 @@ fn link_storage(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             };
             charge_copy(&mut c, value.len())?;
             let start = out as usize;
-            match m.data_mut(&mut c).get_mut(start..start.saturating_add(value.len())) {
+            match m
+                .data_mut(&mut c)
+                .get_mut(start..start.saturating_add(value.len()))
+            {
                 Some(dst) => {
                     dst.copy_from_slice(&value);
                     Ok(len)

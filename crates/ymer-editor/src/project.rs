@@ -47,7 +47,9 @@ impl Project {
             scenes_dir: "scenes".to_string(),
             textures_dir: "textures".to_string(),
             prefabs_dir: "prefabs".to_string(),
-            game: Some(Game { module: DEFAULT_GAME_MODULE.to_string() }),
+            game: Some(Game {
+                module: DEFAULT_GAME_MODULE.to_string(),
+            }),
             root: root.to_path_buf(),
         }
     }
@@ -58,9 +60,16 @@ impl Project {
 
     /// Creates a new project in `root` (which must not exist or be empty).
     pub fn create(root: &Path, name: &str) -> Result<Self> {
-        ensure!(!name.trim().is_empty(), "the project name must not be empty");
+        ensure!(
+            !name.trim().is_empty(),
+            "the project name must not be empty"
+        );
         if root.exists() {
-            ensure!(root.is_dir(), "{} exists and is not a directory", root.display());
+            ensure!(
+                root.is_dir(),
+                "{} exists and is not a directory",
+                root.display()
+            );
             let empty = std::fs::read_dir(root)?.next().is_none();
             ensure!(
                 empty,
@@ -69,7 +78,11 @@ impl Project {
             );
         }
         let project = Self::new(root, name.trim());
-        for dir in [&project.scenes_dir, &project.textures_dir, &project.prefabs_dir] {
+        for dir in [
+            &project.scenes_dir,
+            &project.textures_dir,
+            &project.prefabs_dir,
+        ] {
             let path = root.join(dir);
             std::fs::create_dir_all(&path)
                 .with_context(|| format!("cannot create {}", path.display()))?;
@@ -136,8 +149,8 @@ impl Project {
                 head.format
             );
         }
-        let mut project: Self = ron::from_str(&text)
-            .map_err(|err| anyhow::anyhow!("{}: {err}", file.display()))?;
+        let mut project: Self =
+            ron::from_str(&text).map_err(|err| anyhow::anyhow!("{}: {err}", file.display()))?;
         project.root = root.to_path_buf();
         project
             .validate()
@@ -176,7 +189,9 @@ impl Project {
     /// Writes `project.ymer` in the project root.
     pub fn save(&self) -> Result<()> {
         self.validate()?;
-        let config = ron::ser::PrettyConfig::new().struct_names(true).indentor("    ");
+        let config = ron::ser::PrettyConfig::new()
+            .struct_names(true)
+            .indentor("    ");
         let text = ron::ser::to_string_pretty(self, config)?;
         let file = self.root.join(PROJECT_FILE);
         std::fs::write(&file, text + "\n")
@@ -208,14 +223,23 @@ impl Project {
 pub fn exe_file_name(name: &str) -> String {
     name.trim()
         .chars()
-        .map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
 /// Paths in the file are relative, use '/' and stay inside the project.
 fn check_relative(field: &str, value: &str) -> Result<()> {
     ensure!(!value.trim().is_empty(), "{field} must not be empty");
-    ensure!(!value.contains('\\'), "{field} must use '/' as separator (got {value:?})");
+    ensure!(
+        !value.contains('\\'),
+        "{field} must use '/' as separator (got {value:?})"
+    );
     ensure!(
         !value.starts_with('/') && !value.contains(':'),
         "{field} must be a relative path (got {value:?})"

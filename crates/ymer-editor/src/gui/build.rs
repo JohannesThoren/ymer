@@ -56,11 +56,17 @@ pub struct BuildOutcome {
 
 impl BuildOutcome {
     pub fn error_count(&self) -> usize {
-        self.diagnostics.iter().filter(|d| d.level == Level::Error).count()
+        self.diagnostics
+            .iter()
+            .filter(|d| d.level == Level::Error)
+            .count()
     }
 
     pub fn warning_count(&self) -> usize {
-        self.diagnostics.iter().filter(|d| d.level == Level::Warning).count()
+        self.diagnostics
+            .iter()
+            .filter(|d| d.level == Level::Warning)
+            .count()
     }
 }
 
@@ -118,7 +124,10 @@ impl BuildRunner for CargoRunner {
         if output.status.success() {
             self.artifact = parse_wasm_artifact(&stdout, &root.join("Cargo.toml"));
         }
-        BuildOutcome { success: output.status.success(), diagnostics }
+        BuildOutcome {
+            success: output.status.success(),
+            diagnostics,
+        }
     }
 
     fn artifact(&self) -> Option<PathBuf> {
@@ -129,7 +138,13 @@ impl BuildRunner for CargoRunner {
 fn failure(message: String) -> BuildOutcome {
     BuildOutcome {
         success: false,
-        diagnostics: vec![Diagnostic { level: Level::Error, message, file: None, line: 0, column: 0 }],
+        diagnostics: vec![Diagnostic {
+            level: Level::Error,
+            message,
+            file: None,
+            line: 0,
+            column: 0,
+        }],
     }
 }
 
@@ -139,7 +154,9 @@ fn failure(message: String) -> BuildOutcome {
 pub fn parse_cargo_json(output: &str) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for line in output.lines() {
-        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
         if value["reason"] != "compiler-message" {
             continue;
         }
@@ -152,7 +169,10 @@ pub fn parse_cargo_json(output: &str) -> Vec<Diagnostic> {
         };
         let text = message["message"].as_str().unwrap_or("").to_string();
         let spans = message["spans"].as_array().cloned().unwrap_or_default();
-        let primary = spans.iter().find(|s| s["is_primary"] == true).or(spans.first());
+        let primary = spans
+            .iter()
+            .find(|s| s["is_primary"] == true)
+            .or(spans.first());
         if primary.is_none() && is_summary(&text) {
             continue;
         }
@@ -168,7 +188,13 @@ pub fn parse_cargo_json(output: &str) -> Vec<Diagnostic> {
             Some(code) => format!("{text} [{code}]"),
             None => text,
         };
-        out.push(Diagnostic { level, message: message_text, file, line, column });
+        out.push(Diagnostic {
+            level,
+            message: message_text,
+            file,
+            line,
+            column,
+        });
     }
     out
 }

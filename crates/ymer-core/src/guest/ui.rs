@@ -109,7 +109,11 @@ pub struct UiNode {
 
 fn num(v: f32) -> String {
     // JSON har inga NaN eller oändligheter.
-    if v.is_finite() { format!("{v}") } else { "0".to_string() }
+    if v.is_finite() {
+        format!("{v}")
+    } else {
+        "0".to_string()
+    }
 }
 
 fn quoted(s: &str) -> String {
@@ -120,7 +124,11 @@ fn quoted(s: &str) -> String {
 
 impl UiNode {
     fn new(kind: &'static str) -> Self {
-        UiNode { kind, fields: Vec::new(), children: Vec::new() }
+        UiNode {
+            kind,
+            fields: Vec::new(),
+            children: Vec::new(),
+        }
     }
 
     fn set(mut self, name: &'static str, json: String) -> Self {
@@ -146,7 +154,9 @@ impl UiNode {
     }
     /// En knapp. `id` rapporteras tillbaka via [`UiCtx::clicked`] och måste vara unikt.
     pub fn button(id: &str, text: &str) -> Self {
-        Self::new("button").set("id", quoted(id)).set("text", quoted(text))
+        Self::new("button")
+            .set("id", quoted(id))
+            .set("text", quoted(text))
     }
     /// En stapel som visar `value` (0 till 1).
     pub fn bar(value: f32) -> Self {
@@ -186,7 +196,10 @@ impl UiNode {
         self.set("padding", num(all))
     }
     pub fn padding_xy(self, horizontal: f32, vertical: f32) -> Self {
-        self.set("padding", format!("[{},{}]", num(horizontal), num(vertical)))
+        self.set(
+            "padding",
+            format!("[{},{}]", num(horizontal), num(vertical)),
+        )
     }
     /// Mellanrum mellan barn.
     pub fn gap(self, gap: f32) -> Self {
@@ -362,7 +375,12 @@ pub struct UiCtx {
 
 impl UiCtx {
     pub fn new(dt: f32, viewport: [f32; 2], scale: f32, clicked: Vec<String>) -> Self {
-        UiCtx { dt, viewport, scale, clicked }
+        UiCtx {
+            dt,
+            viewport,
+            scale,
+            clicked,
+        }
     }
 
     /// Tolkar indata-bloben från runtimen: `f32 width, f32 height, f32 scale, u32 count`, sedan
@@ -386,11 +404,14 @@ impl UiCtx {
         for _ in 0..count {
             let len = u32::from_le_bytes(take(&mut b, 4)?.try_into().unwrap()) as usize;
             let bytes = take(&mut b, len)?;
-            clicked.push(
-                String::from_utf8(bytes.to_vec()).map_err(|_| "klick-id är inte UTF-8")?,
-            );
+            clicked.push(String::from_utf8(bytes.to_vec()).map_err(|_| "klick-id är inte UTF-8")?);
         }
-        Ok(UiCtx { dt, viewport: [w, h], scale, clicked })
+        Ok(UiCtx {
+            dt,
+            viewport: [w, h],
+            scale,
+            clicked,
+        })
     }
 
     /// Klickades noden `id` sedan förra bildrutan?
@@ -459,7 +480,12 @@ mod tests {
     #[test]
     fn a_hud_serialises_to_the_documented_schema() {
         let ui = Ui::new()
-            .node(UiNode::label("t = 3").id("clock").anchor(Anchor::TopLeft).offset(8.0, 6.5))
+            .node(
+                UiNode::label("t = 3")
+                    .id("clock")
+                    .anchor(Anchor::TopLeft)
+                    .offset(8.0, 6.5),
+            )
             .node(
                 UiNode::panel()
                     .anchor(Anchor::BottomRight)

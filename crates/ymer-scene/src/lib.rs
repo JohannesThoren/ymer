@@ -7,10 +7,10 @@
 
 pub mod dynamic;
 
+use dynamic::DynamicType;
 pub use dynamic::{
     DynamicComponent, DynamicField, DynamicFields, DynamicSchema, DynamicValue, FieldType,
 };
-use dynamic::DynamicType;
 
 use std::collections::BTreeMap;
 
@@ -235,8 +235,7 @@ impl TypeRegistry {
 /// Registrerar motorns egna komponenter.
 pub fn register_builtin_types(registry: &mut TypeRegistry) {
     use ymer_core::{
-        Camera, Collider, EntityName, MeshInstance, RigidBody, Sprite, SpriteAnimation,
-        Transform,
+        Camera, Collider, EntityName, MeshInstance, RigidBody, Sprite, SpriteAnimation, Transform,
     };
 
     registry
@@ -431,14 +430,13 @@ impl Scene {
             }
 
             for (name, value) in &scene_entity.dynamic {
-                let component_type = registry
-                    .get(name)
-                    .filter(|t| t.is_dynamic())
-                    .ok_or_else(|| {
+                let component_type = registry.get(name).filter(|t| t.is_dynamic()).ok_or_else(
+                    || {
                         anyhow::anyhow!(
                             "scene uses dynamic component '{name}' that no module has registered"
                         )
-                    })?;
+                    },
+                )?;
                 component_type.write(world, entity, value)?;
             }
 

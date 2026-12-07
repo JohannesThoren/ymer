@@ -986,7 +986,15 @@ impl Renderer {
                 }
                 (t, config.width, config.height)
             }
-            (Target::Offscreen { texture, width, height, .. }, _) => (texture, *width, *height),
+            (
+                Target::Offscreen {
+                    texture,
+                    width,
+                    height,
+                    ..
+                },
+                _,
+            ) => (texture, *width, *height),
             _ => return None,
         };
         let bgra = matches!(
@@ -994,7 +1002,12 @@ impl Renderer {
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
         );
         match self.read_texture(texture, width, height) {
-            Ok(pixels) => Some(Capture { width, height, pixels, bgra }),
+            Ok(pixels) => Some(Capture {
+                width,
+                height,
+                pixels,
+                bgra,
+            }),
             Err(err) => {
                 log::error!("skärmdump misslyckades: {err}");
                 None
@@ -1022,7 +1035,6 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> anyhow::Result<Vec<u8>> {
-
         // copy_texture_to_buffer kräver att bytes_per_row är multipel av 256.
         let unpadded = width * 4;
         let padded = unpadded.div_ceil(256) * 256;

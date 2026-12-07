@@ -76,7 +76,12 @@ pub fn load_art(packs: &[&ModPack], cell: u32) -> Result<Vec<ArtImage>, ArtError
             if cell == 0 || w % cell != 0 || h % cell != 0 {
                 return bad(format!("{w}×{h} px är inte hela multiplar av {cell}"));
             }
-            let new = ArtImage { name: name.to_string(), rgba: img.into_raw(), width: w, height: h };
+            let new = ArtImage {
+                name: name.to_string(),
+                rgba: img.into_raw(),
+                width: w,
+                height: h,
+            };
             match out.iter_mut().find(|i| i.name == new.name) {
                 Some(slot) => *slot = new,
                 None => {

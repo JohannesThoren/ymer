@@ -58,7 +58,9 @@ impl DocumentView for GameUiView {
 
     fn handle(&mut self, _: &mut World, events: &Events) {
         if !events.clicked.is_empty() {
-            lock(&self.shared).clicks.extend(events.clicked.iter().cloned());
+            lock(&self.shared)
+                .clicks
+                .extend(events.clicked.iter().cloned());
         }
     }
 
@@ -113,12 +115,14 @@ pub fn parse_ui_tree(json: &[u8]) -> Result<Node> {
     for (i, node) in nodes.iter().enumerate() {
         children.push(parser.node(node, &format!("nodes[{i}]"), 1)?);
     }
-    Ok(Node::panel().with_id(ROOT_ID).with_style(
-        Style::stack()
-            .with_size(Size::Fill, Size::Fill)
-            .without_hit_test(),
-    )
-    .with_children(children))
+    Ok(Node::panel()
+        .with_id(ROOT_ID)
+        .with_style(
+            Style::stack()
+                .with_size(Size::Fill, Size::Fill)
+                .without_hit_test(),
+        )
+        .with_children(children))
 }
 
 #[derive(Default)]
@@ -159,7 +163,11 @@ impl Parser {
         };
         if !id.is_empty() {
             f.path = format!("{path} ({id:?})");
-            ensure!(self.ids.insert(id.clone()), "{}: id:t används redan", f.path);
+            ensure!(
+                self.ids.insert(id.clone()),
+                "{}: id:t används redan",
+                f.path
+            );
         }
 
         let mut style = match kind.as_str() {
@@ -201,7 +209,12 @@ impl Parser {
         only(value_field.is_some(), "value", &["bar"], &f)?;
         only(fill.is_some(), "fill", &["bar"], &f)?;
         only(layout.is_some(), "layout", &["panel"], &f)?;
-        only(children.is_some(), "children", &["panel", "row", "column"], &f)?;
+        only(
+            children.is_some(),
+            "children",
+            &["panel", "row", "column"],
+            &f,
+        )?;
 
         // Gemensamma stilfält.
         if let Some(v) = f.take("anchor") {
@@ -351,8 +364,11 @@ impl Parser {
                 bail!("{}: fältet \"children\" måste vara en lista", f.path);
             };
             for (i, child) in list.iter().enumerate() {
-                node.children
-                    .push(self.node(child, &format!("{path}.children[{i}]"), depth + 1)?);
+                node.children.push(self.node(
+                    child,
+                    &format!("{path}.children[{i}]"),
+                    depth + 1,
+                )?);
             }
         }
         Ok(node)
@@ -382,17 +398,20 @@ impl Fields {
     fn number(&self, field: &str, v: &Value) -> Result<f32> {
         match v.as_f64() {
             Some(n) if n.is_finite() && n.abs() <= MAX_UI_NUMBER => Ok(n as f32),
-            Some(n) if n.is_finite() => Err(self.err(
-                field,
-                format!("ligger utanför ±{MAX_UI_NUMBER}, fick {n}"),
-            )),
+            Some(n) if n.is_finite() => {
+                Err(self.err(field, format!("ligger utanför ±{MAX_UI_NUMBER}, fick {n}")))
+            }
             _ => Err(self.err(field, format!("ska vara ett tal, fick {v}"))),
         }
     }
 
     fn non_negative(&self, field: &str, v: &Value) -> Result<f32> {
         let n = self.number(field, v)?;
-        ensure!(n >= 0.0, "{}: fältet {field:?} får inte vara negativt, fick {n}", self.path);
+        ensure!(
+            n >= 0.0,
+            "{}: fältet {field:?} får inte vara negativt, fick {n}",
+            self.path
+        );
         Ok(n)
     }
 
@@ -410,9 +429,12 @@ impl Fields {
     }
 
     fn color(&self, field: &str, v: &Value) -> Result<Color> {
-        v.as_str()
-            .and_then(Color::from_hex)
-            .ok_or_else(|| self.err(field, format!("ska vara en färg som \"#rrggbb\" eller \"#rrggbbaa\", fick {v}")))
+        v.as_str().and_then(Color::from_hex).ok_or_else(|| {
+            self.err(
+                field,
+                format!("ska vara en färg som \"#rrggbb\" eller \"#rrggbbaa\", fick {v}"),
+            )
+        })
     }
 
     fn choice<T: Copy>(&self, field: &str, v: &Value, options: &[(&str, T)]) -> Result<T> {
@@ -431,7 +453,10 @@ impl Fields {
     fn pair(&self, field: &str, v: &Value) -> Result<[Value; 2]> {
         match v.as_array().map(Vec::as_slice) {
             Some([a, b]) => Ok([a.clone(), b.clone()]),
-            _ => Err(self.err(field, format!("ska vara en lista med två element, fick {v}"))),
+            _ => Err(self.err(
+                field,
+                format!("ska vara en lista med två element, fick {v}"),
+            )),
         }
     }
 
@@ -480,15 +505,18 @@ impl Fields {
         let Value::Object(m) = v else {
             return Err(self.err("nine_slice", "ska vara ett objekt"));
         };
-        if let Some(extra) = m.keys().find(|k| !["image", "size", "border"].contains(&k.as_str())) {
+        if let Some(extra) = m
+            .keys()
+            .find(|k| !["image", "size", "border"].contains(&k.as_str()))
+        {
             return Err(self.err("nine_slice", format!("har okänt fält {extra:?}")));
         }
         let Some(Value::String(image)) = m.get("image") else {
             return Err(self.err("nine_slice", "saknar \"image\" (ett texturnamn)"));
         };
-        let size = m
-            .get("size")
-            .ok_or_else(|| self.err("nine_slice", "saknar \"size\" ([bredd, höjd] i bildpixlar)"))?;
+        let size = m.get("size").ok_or_else(|| {
+            self.err("nine_slice", "saknar \"size\" ([bredd, höjd] i bildpixlar)")
+        })?;
         let [w, h] = self.pair("nine_slice.size", size)?;
         let (w, h) = (
             self.non_negative("nine_slice.size", &w)?,

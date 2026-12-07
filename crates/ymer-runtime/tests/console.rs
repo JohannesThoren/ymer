@@ -93,10 +93,7 @@ fn a_command_is_echoed_and_gives_an_error() {
     tap(&mut host, &mut w, "Enter", None);
     let msgs = log_messages(&w);
     assert!(msgs.contains(&"> hello".to_string()), "{msgs:?}");
-    assert!(
-        msgs.iter().any(|m| m.contains("kör ingen kod")),
-        "{msgs:?}"
-    );
+    assert!(msgs.iter().any(|m| m.contains("kör ingen kod")), "{msgs:?}");
     let last_level = w.resource::<ConsoleLog>().entries().last().unwrap().level;
     assert_eq!(last_level, LogLevel::Error);
 }

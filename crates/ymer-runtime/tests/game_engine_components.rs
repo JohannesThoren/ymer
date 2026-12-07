@@ -34,10 +34,12 @@ const GAME_RON: &str = r#"GameManifest(
     start_scene: "scenes/main.scene",
 )"#;
 
-const T: &str = "(translation: (%X%, %Y%, 3.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (2.0, 2.0, 2.0))";
+const T: &str =
+    "(translation: (%X%, %Y%, 3.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (2.0, 2.0, 2.0))";
 
 fn transform(x: f32, y: f32) -> String {
-    T.replace("%X%", &format!("{x:?}")).replace("%Y%", &format!("{y:?}"))
+    T.replace("%X%", &format!("{x:?}"))
+        .replace("%Y%", &format!("{y:?}"))
 }
 
 fn scene() -> String {
@@ -144,7 +146,10 @@ fn runtime(wasm: Vec<u8>) -> GameRuntime {
 /// Transform.translation per entitet med Transform, sorterad.
 fn translations(rt: &mut GameRuntime) -> Vec<[f32; 3]> {
     let mut q = rt.world_mut().query::<&Transform>();
-    let mut v: Vec<[f32; 3]> = q.iter(rt.world()).map(|t| t.translation.to_array()).collect();
+    let mut v: Vec<[f32; 3]> = q
+        .iter(rt.world())
+        .map(|t| t.translation.to_array())
+        .collect();
     v.sort_by(|a, b| a[0].total_cmp(&b[0]));
     v
 }
@@ -243,7 +248,15 @@ fn sprite_columns_roundtrip_and_keep_the_texture() {
     assert_eq!(s.size, Vec2::new(4.0, 5.0));
     assert_eq!((s.columns, s.rows, s.index), (4, 2, 7));
     assert!(s.flip_x && s.flip_y);
-    assert_eq!(s.color, Color { r: 0.5, g: 0.25, b: 1.0, a: 1.0 });
+    assert_eq!(
+        s.color,
+        Color {
+            r: 0.5,
+            g: 0.25,
+            b: 1.0,
+            a: 1.0
+        }
+    );
 }
 
 // ------------------------------------------------------------ spawn
@@ -283,14 +296,24 @@ fn a_spawn_command_can_create_an_entity_with_a_transform() {
     let all = translations(&mut rt);
     assert_eq!(all.len(), before + 1);
     assert!(all.contains(&[4.0, 5.0, 6.0]));
-    let mut q = rt.world_mut().query::<(&Transform, Option<&GlobalTransform>, Option<&DynamicComponent>)>();
+    let mut q = rt.world_mut().query::<(
+        &Transform,
+        Option<&GlobalTransform>,
+        Option<&DynamicComponent>,
+    )>();
     let (t, g, dc) = q
         .iter(rt.world())
         .find(|(t, _, _)| t.translation == Vec3::new(4.0, 5.0, 6.0))
         .unwrap();
     assert_eq!(t.rotation, Quat::IDENTITY);
-    assert!(g.is_some(), "GlobalTransform följer med, som vid scenladdning");
-    assert!(dc.is_none(), "ingen tom DynamicComponent för en ren motorentitet");
+    assert!(
+        g.is_some(),
+        "GlobalTransform följer med, som vid scenladdning"
+    );
+    assert!(
+        dc.is_none(),
+        "ingen tom DynamicComponent för en ren motorentitet"
+    );
 }
 
 #[test]
@@ -299,7 +322,10 @@ fn a_spawn_command_can_mix_engine_and_module_components() {
     rt.step(0.016).unwrap();
     assert!(tag_of(&mut rt, 99));
     let mut q = rt.world_mut().query::<(&Transform, &DynamicComponent)>();
-    assert!(q.iter(rt.world()).any(|(t, _)| t.translation == Vec3::new(4.0, 5.0, 6.0)));
+    assert!(
+        q.iter(rt.world())
+            .any(|(t, _)| t.translation == Vec3::new(4.0, 5.0, 6.0))
+    );
 }
 
 // ------------------------------------------------------------ codec
@@ -338,7 +364,12 @@ fn sprite_codec_roundtrips_everything_but_the_texture() {
     let s = Sprite {
         texture: "a.png".into(),
         size: Vec2::new(2.0, 3.0),
-        color: Color { r: 0.1, g: 0.2, b: 0.3, a: 0.4 },
+        color: Color {
+            r: 0.1,
+            g: 0.2,
+            b: 0.3,
+            a: 0.4,
+        },
         columns: 8,
         rows: 4,
         index: 5,

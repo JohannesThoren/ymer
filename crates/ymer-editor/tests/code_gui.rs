@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use common::counter_module;
 use ymer_editor::gui::{
-    BuildOutcome, BuildRunner, CODE_FONT_SIZE, CargoRunner, CodeEditor, Diagnostic, EditorGui, EditorState,
-    Level, Mode, Move, Pos, TokenKind, parse_cargo_json, token_color,
+    BuildOutcome, BuildRunner, CODE_FONT_SIZE, CargoRunner, CodeEditor, Diagnostic, EditorGui,
+    EditorState, Level, Mode, Move, Pos, TokenKind, parse_cargo_json, token_color,
 };
 use ymer_editor::project::Project;
 use ymer_script::Description;
@@ -62,7 +62,11 @@ impl Fixture {
         copy_dir(&src.join("scenes"), &dir.path().join("scenes"));
         copy_dir(&src.join("textures"), &dir.path().join("textures"));
         copy_dir(&src.join("src"), &dir.path().join("src"));
-        std::fs::write(dir.path().join("src/extra.rs"), "pub fn helper_sys() {\n    // todo\n}\n").unwrap();
+        std::fs::write(
+            dir.path().join("src/extra.rs"),
+            "pub fn helper_sys() {\n    // todo\n}\n",
+        )
+        .unwrap();
         Self { dir }
     }
 
@@ -72,7 +76,9 @@ impl Fixture {
 
     fn state(&self) -> EditorState {
         let schema = Description::from_json(SANDBOX_SCHEMA.as_bytes()).unwrap();
-        EditorState::open(Project::open(self.root()).unwrap()).unwrap().with_module_schema(schema)
+        EditorState::open(Project::open(self.root()).unwrap())
+            .unwrap()
+            .with_module_schema(schema)
     }
 
     fn gui(&self) -> EditorGui {
@@ -94,7 +100,10 @@ struct Fake {
 
 impl Fake {
     fn returning(outcome: BuildOutcome) -> Self {
-        Self { outcome: Arc::new(Mutex::new(outcome)), ..Default::default() }
+        Self {
+            outcome: Arc::new(Mutex::new(outcome)),
+            ..Default::default()
+        }
     }
 
     fn watching(mut self, file: PathBuf) -> Self {
@@ -109,28 +118,46 @@ impl Fake {
 
 impl BuildRunner for Fake {
     fn build(&mut self, _project: &Project) -> BuildOutcome {
-        let seen = self.watch.as_ref().map(|f| std::fs::read_to_string(f).unwrap_or_default()).unwrap_or_default();
+        let seen = self
+            .watch
+            .as_ref()
+            .map(|f| std::fs::read_to_string(f).unwrap_or_default())
+            .unwrap_or_default();
         self.calls.lock().unwrap().push(seen);
         self.outcome.lock().unwrap().clone()
     }
 }
 
 fn diag(level: Level, message: &str, file: &str, line: usize, column: usize) -> Diagnostic {
-    Diagnostic { level, message: message.to_string(), file: Some(file.to_string()), line, column }
+    Diagnostic {
+        level,
+        message: message.to_string(),
+        file: Some(file.to_string()),
+        line,
+        column,
+    }
 }
 
 fn failed() -> BuildOutcome {
     BuildOutcome {
         success: false,
         diagnostics: vec![
-            diag(Level::Error, "cannot find value `rows` in this scope", "src/lib.rs", 21, 17),
+            diag(
+                Level::Error,
+                "cannot find value `rows` in this scope",
+                "src/lib.rs",
+                21,
+                17,
+            ),
             diag(Level::Warning, "unused variable: `x`", "src/extra.rs", 2, 5),
         ],
     }
 }
 
 fn clicked(gui: &mut EditorGui, id: &str) {
-    let rect = gui.rect_of(id, SCREEN, &metrics()).unwrap_or_else(|| panic!("no node {id}"));
+    let rect = gui
+        .rect_of(id, SCREEN, &metrics())
+        .unwrap_or_else(|| panic!("no node {id}"));
     gui.click_at(rect.center(), SCREEN, &metrics());
 }
 
@@ -139,7 +166,10 @@ fn has(gui: &EditorGui, id: &str) -> bool {
 }
 
 fn label(gui: &EditorGui, id: &str) -> String {
-    gui.document().find(id).and_then(|n| n.kind.text().map(str::to_string)).unwrap_or_else(|| panic!("no text on {id}"))
+    gui.document()
+        .find(id)
+        .and_then(|n| n.kind.text().map(str::to_string))
+        .unwrap_or_else(|| panic!("no text on {id}"))
 }
 
 /// Opens the file and switches to Code mode.
@@ -150,7 +180,9 @@ fn open_lib(gui: &mut EditorGui) {
 }
 
 fn line_of(text: &str, needle: &str) -> usize {
-    text.lines().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("no line with {needle}"))
+    text.lines()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no line with {needle}"))
 }
 
 // ------------------------------------------------------------ mode switch
@@ -167,7 +199,10 @@ fn code_mode_replaces_the_viewport_and_scene_mode_brings_it_back() {
     assert_eq!(gui.mode(), Mode::Code);
     assert!(!has(&gui, "viewport_view") && !has(&gui, "hierarchy"));
     assert!(has(&gui, "code_center") && has(&gui, "file_list") && has(&gui, "problems"));
-    assert!(has(&gui, "inspector"), "the inspector stays for its Code section");
+    assert!(
+        has(&gui, "inspector"),
+        "the inspector stays for its Code section"
+    );
 
     clicked(&mut gui, "mode_scene");
     assert_eq!(gui.mode(), Mode::Scene);
@@ -203,7 +238,11 @@ fn closing_a_dirty_tab_through_the_gui_is_refused_with_a_hint() {
     assert!(label(&gui, "tab:0").ends_with('*'));
     clicked(&mut gui, "tab_close:0");
     assert_eq!(gui.code().tabs().len(), 1);
-    assert!(gui.state().status().contains("unsaved"), "{}", gui.state().status());
+    assert!(
+        gui.state().status().contains("unsaved"),
+        "{}",
+        gui.state().status()
+    );
 }
 
 // ------------------------------------------------------------ typing
@@ -216,12 +255,22 @@ fn typing_and_keys_edit_the_active_file() {
     gui.type_text("// top", SCREEN, &metrics());
     gui.press_key(Key::Enter, SCREEN, &metrics());
     let file = gui.code().active().unwrap();
-    assert!(file.text().starts_with("// top\n//! Reference module"), "{}", &file.text()[..60]);
+    assert!(
+        file.text().starts_with("// top\n//! Reference module"),
+        "{}",
+        &file.text()[..60]
+    );
     assert_eq!(file.cursor(), Pos { line: 1, col: 0 });
     assert!(file.is_dirty());
     gui.press_key(Key::Backspace, SCREEN, &metrics());
     gui.press_key(Key::Tab, SCREEN, &metrics());
-    assert!(gui.code().active().unwrap().text().starts_with("// top    //! Reference"));
+    assert!(
+        gui.code()
+            .active()
+            .unwrap()
+            .text()
+            .starts_with("// top    //! Reference")
+    );
     // The scene is untouched.
     assert!(!gui.state().can_undo());
 }
@@ -234,13 +283,22 @@ fn clicking_in_the_text_places_the_cursor_and_dragging_selects() {
     let view = gui.rect_of("code_view", SCREEN, &metrics()).unwrap();
     let origin = view.position();
     let at = |line: usize, col: usize| {
-        Vec2::new(origin.x + 54.0 + 8.0 + col as f32 * 8.0 + 1.0, origin.y + line as f32 * 18.0 + 9.0)
+        Vec2::new(
+            origin.x + 54.0 + 8.0 + col as f32 * 8.0 + 1.0,
+            origin.y + line as f32 * 18.0 + 9.0,
+        )
     };
     gui.click_at(at(4, 3), SCREEN, &metrics());
-    assert_eq!(gui.code().active().unwrap().cursor(), Pos { line: 4, col: 3 });
+    assert_eq!(
+        gui.code().active().unwrap().cursor(),
+        Pos { line: 4, col: 3 }
+    );
     gui.drag(at(4, 3), at(6, 6), SCREEN, &metrics());
     let file = gui.code().active().unwrap();
-    assert_eq!(file.selection(), Some((Pos { line: 4, col: 3 }, Pos { line: 6, col: 6 })));
+    assert_eq!(
+        file.selection(),
+        Some((Pos { line: 4, col: 3 }, Pos { line: 6, col: 6 }))
+    );
     // Typing replaces the selection.
     let before = file.text();
     gui.type_text("#", SCREEN, &metrics());
@@ -255,19 +313,31 @@ fn shift_arrows_select_and_copy_paste_and_undo_work_on_the_text() {
     for _ in 0..4 {
         gui.press_code_key(Key::Right, true, false);
     }
-    assert_eq!(gui.code().active().unwrap().selected_text().as_deref(), Some("//! "));
+    assert_eq!(
+        gui.code().active().unwrap().selected_text().as_deref(),
+        Some("//! ")
+    );
     assert!(gui.shortcut('c', true, false));
     assert_eq!(gui.code().clipboard(), "//! ");
-    gui.code_mut().active_mut().unwrap().set_cursor(Pos { line: 2, col: 0 }, false);
+    gui.code_mut()
+        .active_mut()
+        .unwrap()
+        .set_cursor(Pos { line: 2, col: 0 }, false);
     assert!(gui.shortcut('v', true, false));
     assert!(gui.code().active().unwrap().line(2).starts_with("//! "));
     assert!(gui.shortcut('z', true, false), "undo");
     assert!(!gui.code().active().unwrap().is_dirty());
-    assert!(!gui.state().can_undo(), "text undo is separate from scene undo");
+    assert!(
+        !gui.state().can_undo(),
+        "text undo is separate from scene undo"
+    );
     assert!(gui.shortcut('y', true, false), "redo");
     assert!(gui.code().active().unwrap().is_dirty());
     assert!(gui.shortcut('a', true, false));
-    assert_eq!(gui.code().active().unwrap().selected_text().unwrap(), gui.code().active().unwrap().text());
+    assert_eq!(
+        gui.code().active().unwrap().selected_text().unwrap(),
+        gui.code().active().unwrap().text()
+    );
     gui.code_move(Move::PageDown, false);
     assert!(gui.code().active().unwrap().cursor().line > 5);
 }
@@ -283,7 +353,10 @@ fn ctrl_d_stays_with_the_scene_and_ctrl_z_reaches_the_scene_in_scene_mode() {
     assert!(gui.shortcut('z', true, false));
     assert_eq!(gui.state().entities().len(), before);
     gui.set_mode(Mode::Code);
-    assert!(!gui.shortcut('d', true, false), "duplicate is a scene command");
+    assert!(
+        !gui.shortcut('d', true, false),
+        "duplicate is a scene command"
+    );
 }
 
 #[test]
@@ -296,7 +369,11 @@ fn ctrl_s_saves_dirty_source_files_and_the_scene() {
     assert!(gui.shortcut('s', true, false));
     assert!(fx.read("src/lib.rs").starts_with("// saved"));
     assert!(!gui.code().active().unwrap().is_dirty());
-    assert!(gui.state().status().contains("source file"), "{}", gui.state().status());
+    assert!(
+        gui.state().status().contains("source file"),
+        "{}",
+        gui.state().status()
+    );
     // The Save button does the same.
     gui.type_text("// again\n", SCREEN, &metrics());
     clicked(&mut gui, "save");
@@ -314,7 +391,10 @@ fn the_wheel_and_scroll_code_move_the_view() {
     gui.scroll_code(-100);
     assert_eq!(gui.code().active().unwrap().scroll_line(), 0);
     // The cursor going down far enough scrolls the view with it.
-    gui.code_mut().active_mut().unwrap().set_cursor(Pos { line: 60, col: 0 }, false);
+    gui.code_mut()
+        .active_mut()
+        .unwrap()
+        .set_cursor(Pos { line: 60, col: 0 }, false);
     gui.press_code_key(Key::Down, false, false);
     assert!(gui.code().active().unwrap().scroll_line() > 0);
 }
@@ -329,9 +409,12 @@ fn the_text_view_draws_highlighted_tokens_in_the_code_font() {
     let list = gui.draw(SCREEN, &metrics(), Vec2::new(-1.0, -1.0));
     let drawn = |text: &str, kind: TokenKind| {
         list.commands.iter().any(|c| match &c.command {
-            Command::Text { text: t, size, color, .. } => {
-                t == text && (*size - CODE_FONT_SIZE).abs() < 0.01 && *color == token_color(kind)
-            }
+            Command::Text {
+                text: t,
+                size,
+                color,
+                ..
+            } => t == text && (*size - CODE_FONT_SIZE).abs() < 0.01 && *color == token_color(kind),
             _ => false,
         })
     };
@@ -339,7 +422,11 @@ fn the_text_view_draws_highlighted_tokens_in_the_code_font() {
     assert!(drawn("init", TokenKind::Function));
     assert!(drawn("ModuleBuilder", TokenKind::Type));
     assert!(drawn("\"movement\"", TokenKind::String));
-    assert!(list.commands.iter().any(|c| matches!(&c.command, Command::Text { text, .. } if text.trim() == "1")));
+    assert!(
+        list.commands
+            .iter()
+            .any(|c| matches!(&c.command, Command::Text { text, .. } if text.trim() == "1"))
+    );
 }
 
 #[test]
@@ -355,8 +442,14 @@ fn a_selection_is_drawn_as_a_translucent_band() {
             .count()
     };
     assert_eq!(band(&mut gui), 0);
-    gui.code_mut().active_mut().unwrap().set_cursor(Pos { line: 0, col: 0 }, false);
-    gui.code_mut().active_mut().unwrap().set_cursor(Pos { line: 3, col: 5 }, true);
+    gui.code_mut()
+        .active_mut()
+        .unwrap()
+        .set_cursor(Pos { line: 0, col: 0 }, false);
+    gui.code_mut()
+        .active_mut()
+        .unwrap()
+        .set_cursor(Pos { line: 3, col: 5 }, true);
     gui.rebuild();
     assert_eq!(band(&mut gui), 4, "one band per selected line");
 }
@@ -375,9 +468,19 @@ fn a_failed_build_fills_the_problems_panel_and_keeps_the_schema() {
     assert!(has(&gui, "problem:0") && has(&gui, "problem:1") && !has(&gui, "problems_none"));
     assert_eq!(label(&gui, "problems_summary"), "1 error, 1 warning");
     let first = label(&gui, "problem:0");
-    assert!(first.contains("error") && first.contains("src/lib.rs:21:17") && first.contains("`rows`"), "{first}");
-    assert!(gui.state().status().starts_with("Build failed"), "{}", gui.state().status());
-    assert!(gui.state().module_schema().is_some(), "a failed build keeps the old schema");
+    assert!(
+        first.contains("error") && first.contains("src/lib.rs:21:17") && first.contains("`rows`"),
+        "{first}"
+    );
+    assert!(
+        gui.state().status().starts_with("Build failed"),
+        "{}",
+        gui.state().status()
+    );
+    assert!(
+        gui.state().module_schema().is_some(),
+        "a failed build keeps the old schema"
+    );
 }
 
 #[test]
@@ -424,7 +527,10 @@ fn building_saves_dirty_files_first_and_ctrl_b_builds() {
     assert!(gui.shortcut('b', true, false));
     let seen = fake.calls();
     assert_eq!(seen.len(), 1);
-    assert!(seen[0].starts_with("// before build"), "the runner saw the saved text");
+    assert!(
+        seen[0].starts_with("// before build"),
+        "the runner saw the saved text"
+    );
     assert!(!gui.code().active().unwrap().is_dirty());
 }
 
@@ -433,7 +539,9 @@ fn a_successful_build_reloads_the_module_schema() {
     let fx = Fixture::new();
     let module = fx.root().join("counter.wat");
     std::fs::write(&module, counter_module()).unwrap();
-    let state = EditorState::open(Project::open(fx.root()).unwrap()).unwrap().with_module_override(&module);
+    let state = EditorState::open(Project::open(fx.root()).unwrap())
+        .unwrap()
+        .with_module_override(&module);
     let fake = Fake::returning(BuildOutcome {
         success: true,
         diagnostics: vec![diag(Level::Warning, "unused import", "src/lib.rs", 4, 5)],
@@ -442,9 +550,18 @@ fn a_successful_build_reloads_the_module_schema() {
     gui.set_mode(Mode::Code);
     assert!(gui.state().module_schema().is_none());
     clicked(&mut gui, "build");
-    let schema = gui.state().module_schema().unwrap_or_else(|| panic!("{}", gui.state().status()));
+    let schema = gui
+        .state()
+        .module_schema()
+        .unwrap_or_else(|| panic!("{}", gui.state().status()));
     assert_eq!(schema.components[0].name, "Counter");
-    assert!(gui.state().status().starts_with("Build succeeded (1 warnings)"), "{}", gui.state().status());
+    assert!(
+        gui.state()
+            .status()
+            .starts_with("Build succeeded (1 warnings)"),
+        "{}",
+        gui.state().status()
+    );
     assert_eq!(label(&gui, "problems_summary"), "0 errors, 1 warning");
     // The inspector's Code section now lists the module's systems for an entity.
     assert!(gui.state().module_error().is_none());
@@ -453,7 +570,10 @@ fn a_successful_build_reloads_the_module_schema() {
 #[test]
 fn a_clean_build_says_so() {
     let fx = Fixture::new();
-    let mut gui = fx.gui().with_runner(Fake::returning(BuildOutcome { success: true, diagnostics: vec![] }));
+    let mut gui = fx.gui().with_runner(Fake::returning(BuildOutcome {
+        success: true,
+        diagnostics: vec![],
+    }));
     gui.set_mode(Mode::Code);
     gui.build();
     assert_eq!(label(&gui, "problems_summary"), "Build succeeded");
@@ -479,10 +599,19 @@ fn a_build_is_refused_while_the_game_plays() {
     let fake = Fake::returning(failed());
     let mut gui = EditorGui::new(state).with_runner(fake.clone());
     gui.state_mut().play();
-    assert_eq!(gui.state().play_state(), ymer_editor::gui::PlayState::Playing, "{}", gui.state().status());
+    assert_eq!(
+        gui.state().play_state(),
+        ymer_editor::gui::PlayState::Playing,
+        "{}",
+        gui.state().status()
+    );
     gui.build();
     assert!(fake.calls().is_empty());
-    assert!(gui.state().status().contains("Stop the game"), "{}", gui.state().status());
+    assert!(
+        gui.state().status().contains("Stop the game"),
+        "{}",
+        gui.state().status()
+    );
 }
 
 // ------------------------------------------------------------ cargo output
@@ -504,8 +633,20 @@ fn cargo_json_becomes_diagnostics() {
     assert_eq!(
         found,
         vec![
-            diag(Level::Error, "cannot find value `rows` [E0425]", "src/lib.rs", 22, 9),
-            diag(Level::Warning, "unused variable: `x` [unused_variables]", "src/extra.rs", 2, 5),
+            diag(
+                Level::Error,
+                "cannot find value `rows` [E0425]",
+                "src/lib.rs",
+                22,
+                9
+            ),
+            diag(
+                Level::Warning,
+                "unused variable: `x` [unused_variables]",
+                "src/extra.rs",
+                2,
+                5
+            ),
             Diagnostic {
                 level: Level::Error,
                 message: "could not find `Cargo.toml`".into(),
@@ -529,15 +670,27 @@ fn the_cargo_runner_reports_a_syntax_error_with_its_line() {
         "[package]\nname = \"broken\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n[lib]\ncrate-type = [\"cdylib\"]\n",
     )
     .unwrap();
-    std::fs::write(dir.path().join("src/lib.rs"), "pub fn ok() {}\npub fn broken( {\n}\n").unwrap();
+    std::fs::write(
+        dir.path().join("src/lib.rs"),
+        "pub fn ok() {}\npub fn broken( {\n}\n",
+    )
+    .unwrap();
     Project::create(&dir.path().join("proj"), "x").unwrap();
     // Reuse the cargo package in `dir` as the project root.
-    std::fs::copy(dir.path().join("proj/project.ymer"), dir.path().join("project.ymer")).unwrap();
+    std::fs::copy(
+        dir.path().join("proj/project.ymer"),
+        dir.path().join("project.ymer"),
+    )
+    .unwrap();
     std::fs::create_dir_all(dir.path().join("scenes")).unwrap();
     let project = Project::open(dir.path()).unwrap();
     let outcome = CargoRunner::default().build(&project);
     assert!(!outcome.success);
-    let first = outcome.diagnostics.iter().find(|d| d.level == Level::Error).expect("an error");
+    let first = outcome
+        .diagnostics
+        .iter()
+        .find(|d| d.level == Level::Error)
+        .expect("an error");
     assert_eq!(first.file.as_deref(), Some("src/lib.rs"));
     assert!((2..=3).contains(&first.line), "{first:?}");
 }
@@ -550,7 +703,10 @@ fn clicking_a_system_in_the_inspector_opens_its_registration() {
     let mut gui = fx.gui();
     gui.select(0);
     assert_eq!(gui.mode(), Mode::Scene);
-    assert!(has(&gui, "code:movement"), "the Code section lists movement for the Walker");
+    assert!(
+        has(&gui, "code:movement"),
+        "the Code section lists movement for the Walker"
+    );
     clicked(&mut gui, "code:movement");
     assert_eq!(gui.mode(), Mode::Code);
     let file = gui.code().active().unwrap();
@@ -559,8 +715,16 @@ fn clicking_a_system_in_the_inspector_opens_its_registration() {
     let expected = line_of(&text, "m.system(0, \"movement\"");
     assert_eq!(file.cursor().line, expected);
     // The cursor sits on the name literal.
-    assert!(file.line(expected)[file.cursor().col..].starts_with("\"movement\""), "{:?}", file.cursor());
-    assert!(gui.state().status().contains("src/lib.rs"), "{}", gui.state().status());
+    assert!(
+        file.line(expected)[file.cursor().col..].starts_with("\"movement\""),
+        "{:?}",
+        file.cursor()
+    );
+    assert!(
+        gui.state().status().contains("src/lib.rs"),
+        "{}",
+        gui.state().status()
+    );
 }
 
 #[test]
@@ -585,7 +749,13 @@ fn find_system_falls_back_to_the_function_and_reports_a_miss() {
     assert!(ed.find_system("nope").is_none());
     let mut gui = fx.gui();
     gui.jump_to_system("nope");
-    assert!(gui.state().status().contains("No source found for system nope"), "{}", gui.state().status());
+    assert!(
+        gui.state()
+            .status()
+            .contains("No source found for system nope"),
+        "{}",
+        gui.state().status()
+    );
     assert_eq!(gui.mode(), Mode::Scene);
 }
 
@@ -606,9 +776,15 @@ fn the_registration_is_found_when_the_name_is_on_a_later_line() {
 
 /// Checks the text-level shape the guest API expects of `m.component(...)`.
 fn assert_component_decl(text: &str, name: &str) {
-    let line = text.lines().find(|l| l.contains("m.component(")).unwrap_or_else(|| panic!("no component in {text}"));
+    let line = text
+        .lines()
+        .find(|l| l.contains("m.component("))
+        .unwrap_or_else(|| panic!("no component in {text}"));
     let line = line.trim();
-    assert!(line.starts_with(&format!("m.component(\"{name}\", &[(")), "{line}");
+    assert!(
+        line.starts_with(&format!("m.component(\"{name}\", &[(")),
+        "{line}"
+    );
     assert!(line.contains("FieldType::"), "{line}");
     assert!(line.contains("r#\"{") && line.ends_with("}\"#);"), "{line}");
     assert_eq!(line.matches('(').count(), line.matches(')').count());
@@ -617,9 +793,15 @@ fn assert_component_decl(text: &str, name: &str) {
 
 /// `m.system(<id>, "<name>", &[..], &[..], |dt, rows| {` ... `});`, balanced.
 fn assert_system_decl(text: &str, id: u32, name: &str) {
-    let head = text.lines().find(|l| l.contains("m.system(")).unwrap_or_else(|| panic!("no system in {text}"));
+    let head = text
+        .lines()
+        .find(|l| l.contains("m.system("))
+        .unwrap_or_else(|| panic!("no system in {text}"));
     let head = head.trim();
-    assert!(head.starts_with(&format!("m.system({id}, \"{name}\", &[")), "{head}");
+    assert!(
+        head.starts_with(&format!("m.system({id}, \"{name}\", &[")),
+        "{head}"
+    );
     assert!(head.contains("], &["), "{head}");
     assert!(head.ends_with("|_dt, rows| {"), "{head}");
     assert!(text.trim_end().ends_with("});"), "{text}");
@@ -645,17 +827,37 @@ fn new_component_inserts_a_declaration_after_the_cursor_line_and_selects_its_nam
     let text = file.text();
     let at = line_of(&text, "m.component(\"NewComponent\"");
     assert_eq!(at, line_of(&text, "fn init(") + 1);
-    assert!(file.line(at).starts_with("    m.component(\"NewComponent\""), "indented one level: {}", file.line(at));
-    assert_component_decl(&text[text.find("m.component(\"NewComponent\"").unwrap()..], "NewComponent");
+    assert!(
+        file.line(at)
+            .starts_with("    m.component(\"NewComponent\""),
+        "indented one level: {}",
+        file.line(at)
+    );
+    assert_component_decl(
+        &text[text.find("m.component(\"NewComponent\"").unwrap()..],
+        "NewComponent",
+    );
     assert_eq!(file.selected_text().as_deref(), Some("NewComponent"));
     assert!(file.is_dirty());
     // A second one gets a fresh name.
     insert_point(&mut gui, "m.component(\"NewComponent\"");
     clicked(&mut gui, "new_component");
-    assert!(gui.code().active().unwrap().text().contains("m.component(\"NewComponent2\""));
+    assert!(
+        gui.code()
+            .active()
+            .unwrap()
+            .text()
+            .contains("m.component(\"NewComponent2\"")
+    );
     // The whole insertion is one undo step.
     assert!(gui.shortcut('z', true, false));
-    assert!(!gui.code().active().unwrap().text().contains("NewComponent2"));
+    assert!(
+        !gui.code()
+            .active()
+            .unwrap()
+            .text()
+            .contains("NewComponent2")
+    );
 }
 
 #[test]
@@ -672,10 +874,20 @@ fn new_system_uses_the_next_free_id_and_a_fresh_name() {
     let to = from + text[from..].find("    });").expect("end of the template") + "    });".len();
     assert_system_decl(&text[from..to].replace("\n    ", "\n"), 3, "new_system");
     assert_eq!(file.selected_text().as_deref(), Some("new_system"));
-    assert!(file.line(file.cursor().line).trim_start().starts_with("m.system(3, \"new_system\""));
+    assert!(
+        file.line(file.cursor().line)
+            .trim_start()
+            .starts_with("m.system(3, \"new_system\"")
+    );
     insert_point(&mut gui, "m.component(\"Lifetime\"");
     gui.code_mut().new_system(None).unwrap();
-    assert!(gui.code().active().unwrap().text().contains("m.system(4, \"new_system2\""));
+    assert!(
+        gui.code()
+            .active()
+            .unwrap()
+            .text()
+            .contains("m.system(4, \"new_system2\"")
+    );
 }
 
 #[test]
@@ -684,26 +896,47 @@ fn scaffolding_on_a_blank_line_replaces_it_and_needs_an_open_file() {
     let mut gui = fx.gui();
     gui.set_mode(Mode::Code);
     clicked(&mut gui, "new_component");
-    assert!(gui.state().status().contains("Open a source file"), "{}", gui.state().status());
+    assert!(
+        gui.state().status().contains("Open a source file"),
+        "{}",
+        gui.state().status()
+    );
 
     gui.code_mut().open_file("src/lib.rs").unwrap();
     // The blank line after `ymer_core::declare_module!(init, ui);`.
     let text = gui.code().active().unwrap().text();
     let blank = line_of(&text, "declare_module!") + 1;
     assert!(gui.code().active().unwrap().line(blank).is_empty());
-    gui.code_mut().active_mut().unwrap().set_cursor(Pos { line: blank, col: 0 }, false);
+    gui.code_mut().active_mut().unwrap().set_cursor(
+        Pos {
+            line: blank,
+            col: 0,
+        },
+        false,
+    );
     let lines_before = gui.code().active().unwrap().line_count();
     gui.code_mut().new_component(None).unwrap();
     let file = gui.code().active().unwrap();
-    assert!(file.line(blank).starts_with("m.component(\"NewComponent\""), "{}", file.line(blank));
-    assert_eq!(file.line_count(), lines_before, "the blank line was used, not pushed down");
+    assert!(
+        file.line(blank).starts_with("m.component(\"NewComponent\""),
+        "{}",
+        file.line(blank)
+    );
+    assert_eq!(
+        file.line_count(),
+        lines_before,
+        "the blank line was used, not pushed down"
+    );
 }
 
 #[test]
 fn the_new_declaration_is_what_the_schema_loader_would_accept_by_shape() {
     // Text level only: the template names exist once and are quoted.
     let component = ymer_editor::gui::component_template("Health");
-    assert_eq!(component, "m.component(\"Health\", &[(\"value\", FieldType::F32)], r#\"{\"value\":0.0}\"#);");
+    assert_eq!(
+        component,
+        "m.component(\"Health\", &[(\"value\", FieldType::F32)], r#\"{\"value\":0.0}\"#);"
+    );
     let system = ymer_editor::gui::system_template(5, "regen");
     assert_system_decl(&system, 5, "regen");
     assert_eq!(system.lines().count(), 6);
@@ -717,6 +950,9 @@ fn the_mono_font_advances_exactly_one_grid_column() {
     let mut atlas = FontAtlas::from_font_bytes(MONO_FONT.to_vec(), 256, 256).unwrap();
     for ch in ['M', 'i', '.', ' '] {
         let advance = atlas.glyph(ch, CODE_FONT_SIZE).unwrap().advance;
-        assert!((advance - CHAR_W).abs() < 0.02, "{ch:?} advances {advance}, the grid is {CHAR_W}");
+        assert!(
+            (advance - CHAR_W).abs() < 0.02,
+            "{ch:?} advances {advance}, the grid is {CHAR_W}"
+        );
     }
 }

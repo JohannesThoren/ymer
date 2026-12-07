@@ -9,10 +9,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, OnceLock};
 
-use anyhow::{anyhow, bail, Context as _};
+use anyhow::{Context as _, anyhow, bail};
 use bevy_ecs::prelude::*;
-use serde::ser::{SerializeMap, Serializer};
 use serde::Serialize;
+use serde::ser::{SerializeMap, Serializer};
 use serde_json::Value;
 
 /// Största arraylängd i ABI:t (`f32x16`).
@@ -278,11 +278,7 @@ fn convert(ty: FieldType, value: &Value) -> Option<DynamicValue> {
 }
 
 impl DynamicType {
-    pub(crate) fn new(
-        name: &str,
-        schema: DynamicSchema,
-        default: &Value,
-    ) -> anyhow::Result<Self> {
+    pub(crate) fn new(name: &str, schema: DynamicSchema, default: &Value) -> anyhow::Result<Self> {
         let mut this = Self {
             name: intern(name),
             schema,
@@ -343,11 +339,9 @@ impl DynamicType {
                     out.0.insert(field.name.clone(), converted);
                 }
                 None => {
-                    let fallback = base
-                        .and_then(|b| b.get(&field.name))
-                        .ok_or_else(|| {
-                            anyhow!("component '{name}': missing field '{}'", field.name)
-                        })?;
+                    let fallback = base.and_then(|b| b.get(&field.name)).ok_or_else(|| {
+                        anyhow!("component '{name}': missing field '{}'", field.name)
+                    })?;
                     out.0.insert(field.name.clone(), fallback.clone());
                 }
             }
@@ -360,11 +354,7 @@ impl DynamicType {
         View { ty: self, fields }
     }
 
-    pub(crate) fn read(
-        &self,
-        world: &World,
-        entity: Entity,
-    ) -> Option<Box<ron::value::RawValue>> {
+    pub(crate) fn read(&self, world: &World, entity: Entity) -> Option<Box<ron::value::RawValue>> {
         let fields = world.get::<DynamicComponent>(entity)?.get(self.name)?;
         ron::value::RawValue::from_rust(&self.view(fields)).ok()
     }

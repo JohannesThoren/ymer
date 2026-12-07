@@ -472,7 +472,10 @@ impl ApplicationHandler<AppEvent> for App {
                 // Gränssnittets steg först: det läser klickkanterna som `end_frame` rensar, och
                 // spelsystemen ska se aktuell `DocumentFocus`.
                 if let (Some(host), Some(renderer)) = (&mut self.doc_host, &self.renderer) {
-                    let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
+                    let scale = self
+                        .window
+                        .as_ref()
+                        .map_or(1.0, |w| w.scale_factor() as f32);
                     host.update(world!(self), renderer.size(), scale);
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -489,7 +492,10 @@ impl ApplicationHandler<AppEvent> for App {
                     let mut list =
                         build_render_list(world!(self), renderer.aspect_ratio(), &self.assets);
                     if let Some(host) = &mut self.doc_host {
-                        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
+                        let scale = self
+                            .window
+                            .as_ref()
+                            .map_or(1.0, |w| w.scale_factor() as f32);
                         let items = host.render(renderer, &self.assets, scale);
                         list.ui_items.extend(items);
                     }

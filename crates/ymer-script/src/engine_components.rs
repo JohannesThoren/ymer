@@ -13,7 +13,10 @@ use crate::description::{ComponentDesc, FieldDesc, FieldType, Scalar};
 pub const ENGINE_COMPONENT_FLAG: u32 = 0x8000_0000;
 
 fn field(name: &str, ty: FieldType) -> FieldDesc {
-    FieldDesc { name: name.into(), ty }
+    FieldDesc {
+        name: name.into(),
+        ty,
+    }
 }
 
 fn f32s(n: u8) -> FieldType {

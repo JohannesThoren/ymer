@@ -39,14 +39,15 @@ pub enum LexState {
 }
 
 const KEYWORDS: &[&str] = &[
-    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false",
-    "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return",
-    "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while",
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+    "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
+    "unsafe", "use", "where", "while",
 ];
 
 const PRIMITIVES: &[&str] = &[
-    "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
-    "isize", "f32", "f64",
+    "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64",
+    "i128", "isize", "f32", "f64",
 ];
 
 fn is_ident_start(c: char) -> bool {
@@ -88,21 +89,33 @@ pub fn highlight_with(line: &str, state: &mut LexState) -> Vec<(Range<usize>, To
             LexState::BlockComment(depth) => {
                 let (end, depth) = scan_block_comment(&chars, i, depth);
                 push(i..end, TokenKind::Comment);
-                *state = if depth == 0 { LexState::Code } else { LexState::BlockComment(depth) };
+                *state = if depth == 0 {
+                    LexState::Code
+                } else {
+                    LexState::BlockComment(depth)
+                };
                 i = end;
                 continue;
             }
             LexState::Str => {
                 let (end, closed) = scan_string(&chars, i);
                 push(i..end, TokenKind::String);
-                *state = if closed { LexState::Code } else { LexState::Str };
+                *state = if closed {
+                    LexState::Code
+                } else {
+                    LexState::Str
+                };
                 i = end;
                 continue;
             }
             LexState::RawStr(hashes) => {
                 let (end, closed) = scan_raw(&chars, i, hashes);
                 push(i..end, TokenKind::String);
-                *state = if closed { LexState::Code } else { LexState::RawStr(hashes) };
+                *state = if closed {
+                    LexState::Code
+                } else {
+                    LexState::RawStr(hashes)
+                };
                 i = end;
                 continue;
             }

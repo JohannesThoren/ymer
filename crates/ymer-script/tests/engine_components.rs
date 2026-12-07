@@ -84,7 +84,10 @@ fn table_has_transform_and_sprite_with_fixed_layouts() {
     assert_eq!(t[0].fields[1].ty, FieldType::Array(Scalar::F32, 4));
     assert_eq!(t[1].name, "Sprite");
     assert_eq!(t[1].size_bytes(), 2 * 4 + 4 * 4 + 3 * 4 + 2 * 4);
-    assert_eq!(t[1].fields.last().unwrap().ty, FieldType::Scalar(Scalar::Bool));
+    assert_eq!(
+        t[1].fields.last().unwrap().ty,
+        FieldType::Scalar(Scalar::Bool)
+    );
 }
 
 #[test]
@@ -144,10 +147,16 @@ fn unknown_component_is_still_an_error() {
 fn wasm_guest_reads_and_writes_a_transform_column() {
     let mut m = GameModule::load(&nudge_guest()).unwrap();
     let mut rows = RowsBuilder::new();
-    rows.push(3, &transform_bytes([1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0]))
-        .unwrap();
-    rows.push(8, &transform_bytes([-5.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [2.0, 2.0, 2.0]))
-        .unwrap();
+    rows.push(
+        3,
+        &transform_bytes([1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0]),
+    )
+    .unwrap();
+    rows.push(
+        8,
+        &transform_bytes([-5.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [2.0, 2.0, 2.0]),
+    )
+    .unwrap();
     let out = m.run_system(0, 0.016, &rows.finish()).unwrap();
     assert!(out.commands.is_empty());
     let parsed = parse_rows(&out.rows, 40).unwrap();
@@ -166,7 +175,11 @@ fn spawn_guest(index: u32) -> Vec<u8> {
     blob.extend(2u32.to_le_bytes()); // spawn
     blob.extend(1u32.to_le_bytes()); // 1 komponent
     blob.extend(index.to_le_bytes());
-    blob.extend(transform_bytes([4.0, 5.0, 6.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0]));
+    blob.extend(transform_bytes(
+        [4.0, 5.0, 6.0],
+        [0.0, 0.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0],
+    ));
     format!(
         r#"(module
   (memory (export "memory") 2)
@@ -202,6 +215,8 @@ fn spawn_command_may_name_an_engine_component() {
 #[test]
 fn spawn_with_unknown_engine_index_is_an_error() {
     let mut m = GameModule::load(&spawn_guest(ENGINE_COMPONENT_FLAG | 99)).unwrap();
-    let err = m.run_system(0, 0.0, &RowsBuilder::new().finish()).unwrap_err();
+    let err = m
+        .run_system(0, 0.0, &RowsBuilder::new().finish())
+        .unwrap_err();
     assert!(format!("{err:#}").contains("okänt"), "{err:#}");
 }

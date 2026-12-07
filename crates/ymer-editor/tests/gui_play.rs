@@ -110,7 +110,9 @@ fn edited_counter_text(state: &mut EditorState) -> String {
     let rows = state.scene_rows();
     let at = rows
         .iter()
-        .position(|r| matches!(r, ymer_editor::gui::InspectorRow::Field { name, .. } if name == "v"))
+        .position(
+            |r| matches!(r, ymer_editor::gui::InspectorRow::Field { name, .. } if name == "v"),
+        )
         .unwrap();
     match &rows[at] {
         ymer_editor::gui::InspectorRow::Field { value, .. } => value.clone(),
@@ -194,7 +196,11 @@ fn a_broken_module_is_reported_and_stays_stopped() {
         .with_module_override(&bad);
     state.play();
     assert_eq!(state.play_state(), PlayState::Stopped);
-    assert!(state.status().starts_with("Play failed"), "{}", state.status());
+    assert!(
+        state.status().starts_with("Play failed"),
+        "{}",
+        state.status()
+    );
 }
 
 #[test]
@@ -214,7 +220,12 @@ fn clicking_play_and_stop_toggles_with_a_real_runtime() {
     let size = Vec2::new(1280.0, 720.0);
     let play = gui.rect_of("play", size, &metrics).unwrap();
     gui.click_at(play.center(), size, &metrics);
-    assert_eq!(gui.state().play_state(), PlayState::Playing, "{}", gui.state().status());
+    assert_eq!(
+        gui.state().play_state(),
+        PlayState::Playing,
+        "{}",
+        gui.state().status()
+    );
     let stop = gui.rect_of("play", size, &metrics).unwrap();
     gui.click_at(stop.center(), size, &metrics);
     assert_eq!(gui.state().play_state(), PlayState::Stopped);

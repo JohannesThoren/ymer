@@ -37,7 +37,10 @@ fn unique(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(base) {
         return base.to_string();
     }
-    (2..).map(|n| format!("{base}{n}")).find(|name| !taken(name)).unwrap_or_default()
+    (2..)
+        .map(|n| format!("{base}{n}"))
+        .find(|name| !taken(name))
+        .unwrap_or_default()
 }
 
 fn indent_of(line: &str) -> usize {
@@ -49,7 +52,8 @@ impl CodeEditor {
     /// selects its name. `schema` (if loaded) keeps the name unique.
     pub fn new_component(&mut self, schema: Option<&Description>) -> Result<Scaffold, String> {
         let name = unique("NewComponent", |n| {
-            schema.is_some_and(|s| s.components.iter().any(|c| c.name == n)) || self.mentions_literal(n)
+            schema.is_some_and(|s| s.components.iter().any(|c| c.name == n))
+                || self.mentions_literal(n)
         });
         self.insert_scaffold(&component_template(&name), &name)
     }
@@ -58,10 +62,15 @@ impl CodeEditor {
     /// the active file and selects its name.
     pub fn new_system(&mut self, schema: Option<&Description>) -> Result<Scaffold, String> {
         let name = unique("new_system", |n| {
-            schema.is_some_and(|s| s.systems.iter().any(|c| c.name == n)) || self.mentions_literal(n)
+            schema.is_some_and(|s| s.systems.iter().any(|c| c.name == n))
+                || self.mentions_literal(n)
         });
         let mut ids = self.used_system_ids();
-        ids.extend(schema.iter().flat_map(|s| s.systems.iter().map(|sys| sys.id)));
+        ids.extend(
+            schema
+                .iter()
+                .flat_map(|s| s.systems.iter().map(|sys| sys.id)),
+        );
         let id = ids.iter().max().map_or(0, |m| m + 1);
         self.insert_scaffold(&system_template(id, &name), &name)
     }
@@ -73,25 +82,64 @@ impl CodeEditor {
         let cursor = file.cursor();
         let blank = file.line(cursor.line).trim().is_empty();
         // Indent like the nearest code above (one level in after an opening brace).
-        let context = (0..=cursor.line).rev().map(|l| file.line(l)).find(|l| !l.trim().is_empty());
-        let indent = context.map_or(0, |l| indent_of(l) + if l.trim_end().ends_with('{') { INDENT } else { 0 });
+        let context = (0..=cursor.line)
+            .rev()
+            .map(|l| file.line(l))
+            .find(|l| !l.trim().is_empty());
+        let indent = context.map_or(0, |l| {
+            indent_of(l)
+                + if l.trim_end().ends_with('{') {
+                    INDENT
+                } else {
+                    0
+                }
+        });
         let pad = " ".repeat(indent);
-        let body: String = template.lines().map(|l| format!("{pad}{l}")).collect::<Vec<_>>().join("\n");
+        let body: String = template
+            .lines()
+            .map(|l| format!("{pad}{l}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let line_len = file.line(cursor.line).chars().count();
         let (start, text) = if blank {
-            (Pos { line: cursor.line, col: 0 }, body.clone())
+            (
+                Pos {
+                    line: cursor.line,
+                    col: 0,
+                },
+                body.clone(),
+            )
         } else {
-            (Pos { line: cursor.line, col: line_len }, format!("\n{body}"))
+            (
+                Pos {
+                    line: cursor.line,
+                    col: line_len,
+                },
+                format!("\n{body}"),
+            )
         };
-        let end = if blank { Pos { line: cursor.line, col: line_len } } else { start };
+        let end = if blank {
+            Pos {
+                line: cursor.line,
+                col: line_len,
+            }
+        } else {
+            start
+        };
         file.select_range(start, end);
         file.insert(&text);
         // Select the name, which sits inside quotes (or is the whole identifier).
-        let at = text.find(&format!("\"{name}\"")).map(|i| i + 1).ok_or("template has no name")?;
+        let at = text
+            .find(&format!("\"{name}\""))
+            .map(|i| i + 1)
+            .ok_or("template has no name")?;
         let from = advance(start, &text[..at]);
         let to = advance(from, name);
         file.select_range(from, to);
         let path = file.path().to_string();
-        Ok(Scaffold { name: name.to_string(), path })
+        Ok(Scaffold {
+            name: name.to_string(),
+            path,
+        })
     }
 }

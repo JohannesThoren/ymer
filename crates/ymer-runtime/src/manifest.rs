@@ -26,8 +26,14 @@ impl GameManifest {
             "{MANIFEST_FILE}: format {} stöds inte (den här runtimen kan format {SUPPORTED_FORMAT})",
             manifest.format
         );
-        anyhow::ensure!(!manifest.name.trim().is_empty(), "{MANIFEST_FILE}: name saknas");
-        anyhow::ensure!(!manifest.module.trim().is_empty(), "{MANIFEST_FILE}: module saknas");
+        anyhow::ensure!(
+            !manifest.name.trim().is_empty(),
+            "{MANIFEST_FILE}: name saknas"
+        );
+        anyhow::ensure!(
+            !manifest.module.trim().is_empty(),
+            "{MANIFEST_FILE}: module saknas"
+        );
         Ok(manifest)
     }
 

@@ -87,7 +87,10 @@ fn sandbox_entities_carry_engine_components_before_the_module_ones() {
         .inspector_rows()
         .into_iter()
         .filter_map(|r| match r {
-            InspectorRow::Component { name, dynamic: false } => Some(name),
+            InspectorRow::Component {
+                name,
+                dynamic: false,
+            } => Some(name),
             _ => None,
         })
         .collect();

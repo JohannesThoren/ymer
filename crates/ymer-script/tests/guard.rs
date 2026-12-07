@@ -88,8 +88,12 @@ fn an_oversized_value_length_is_refused_with_minus_4_before_any_copy() {
 #[test]
 fn copying_bytes_costs_fuel() {
     // A 1 MiB value (the legal maximum) costs more than this call's whole budget.
-    let body = r#"(drop (call $sw (i32.const 2000) (i32.const 1) (i32.const 8192) (i32.const 0x100000)))"#;
-    let limits = Limits { fuel: 200_000, ..Limits::default() };
+    let body =
+        r#"(drop (call $sw (i32.const 2000) (i32.const 1) (i32.const 8192) (i32.const 0x100000)))"#;
+    let limits = Limits {
+        fuel: 200_000,
+        ..Limits::default()
+    };
     let mut m = GameModule::load_with_limits(&module("", 64, body), limits).unwrap();
     let err = run(&mut m).unwrap_err();
     assert!(format!("{err:#}").contains("bränslet"), "{err:#}");
@@ -117,7 +121,9 @@ fn log_entries_per_call_are_capped_and_the_drop_is_reported() {
 
 #[test]
 fn a_second_memory_is_refused_at_load() {
-    let err = GameModule::load(&module(r#"(memory 1)"#, 2, "")).err().expect("must fail");
+    let err = GameModule::load(&module(r#"(memory 1)"#, 2, ""))
+        .err()
+        .expect("must fail");
     let msg = format!("{err:#}");
     eprintln!("{msg}");
     assert!(msg.to_lowercase().contains("memor"), "{msg}");
@@ -125,10 +131,15 @@ fn a_second_memory_is_refused_at_load() {
 
 #[test]
 fn a_huge_table_is_refused_at_load() {
-    let err = GameModule::load(&module("(table 100000000 funcref)", 2, "")).err().expect("must fail");
+    let err = GameModule::load(&module("(table 100000000 funcref)", 2, ""))
+        .err()
+        .expect("must fail");
     let msg = format!("{err:#}");
     eprintln!("{msg}");
-    assert!(msg.to_lowercase().contains("table") || msg.to_lowercase().contains("limit"), "{msg}");
+    assert!(
+        msg.to_lowercase().contains("table") || msg.to_lowercase().contains("limit"),
+        "{msg}"
+    );
 }
 
 #[test]

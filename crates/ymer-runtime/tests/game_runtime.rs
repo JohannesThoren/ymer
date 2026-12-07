@@ -285,7 +285,10 @@ fn system_can_despawn_an_entity_by_handle() {
         with[0]
     };
     rt.step(0.0).unwrap();
-    assert!(rt.world().get_entity(lowest).is_err(), "handle 0 ska vara borta");
+    assert!(
+        rt.world().get_entity(lowest).is_err(),
+        "handle 0 ska vara borta"
+    );
     assert_eq!(counters(&mut rt).len(), 1);
 }
 
@@ -350,9 +353,7 @@ fn codec_round_trips_every_field_type() {
 
 #[test]
 fn codec_rejects_bad_input_without_panicking() {
-    let desc = comp(
-        r#"{"name":"P","fields":[{"name":"p","type":"f32x3"}],"default":{}}"#,
-    );
+    let desc = comp(r#"{"name":"P","fields":[{"name":"p","type":"f32x3"}],"default":{}}"#);
     // Fel längd på bytes.
     assert!(codec::decode_component(&desc, &[0; 8]).is_err());
     // Fält saknas.

@@ -45,10 +45,13 @@ fn esc(bytes: &[u8]) -> String {
 
 /// A module whose `ymer_ui` always returns `tree` (JSON kept at 2048).
 fn fixed_ui(tree: &str) -> Vec<u8> {
-    module(&format!(
-        "(i64.or (i64.shl (i64.const 2048) (i64.const 32)) (i64.const {}))",
-        tree.len()
-    ), tree.as_bytes())
+    module(
+        &format!(
+            "(i64.or (i64.shl (i64.const 2048) (i64.const 32)) (i64.const {}))",
+            tree.len()
+        ),
+        tree.as_bytes(),
+    )
 }
 
 fn module(ui_body: &str, blob: &[u8]) -> Vec<u8> {
@@ -141,13 +144,17 @@ fn json_becomes_a_node_tree() {
     assert_eq!(reset.style.width, Size::Fixed(120.0));
     let hp = d.find("hp").unwrap();
     assert!(matches!(hp.kind, Kind::Bar { value, .. } if value == 0.25));
-    assert!(matches!(&d.find("logo").unwrap().kind, Kind::Image { source } if source == "ui/logo.png"));
+    assert!(
+        matches!(&d.find("logo").unwrap().kind, Kind::Image { source } if source == "ui/logo.png")
+    );
 }
 
 #[test]
 fn a_module_without_ymer_ui_has_no_ui() {
     // Same module but without the export: build by renaming the export.
-    let wasm = String::from_utf8(fixed_ui("{}")).unwrap().replace("\"ymer_ui\"", "\"other\"");
+    let wasm = String::from_utf8(fixed_ui("{}"))
+        .unwrap()
+        .replace("\"ymer_ui\"", "\"other\"");
     let mut rt = runtime(wasm.into_bytes());
     rt.step(0.016).unwrap();
     assert!(rt.ui_document().is_none());
@@ -188,8 +195,17 @@ fn a_real_click_on_the_drawn_button_comes_back() {
     let m = MonospaceMetrics::default();
     let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
     let at = Vec2::new(50.0, 20.0);
-    let press = Pointer { position: at, down: true, pressed: true, ..Default::default() };
-    let release = Pointer { position: at, released: true, ..Default::default() };
+    let press = Pointer {
+        position: at,
+        down: true,
+        pressed: true,
+        ..Default::default()
+    };
+    let release = Pointer {
+        position: at,
+        released: true,
+        ..Default::default()
+    };
     assert!(run_ui_frame(&mut view, &mut state, &mut world, viewport, press, &m).is_some());
     run_ui_frame(&mut view, &mut state, &mut world, viewport, release, &m);
     assert_eq!(rt.pending_ui_clicks(), ["go"]);
@@ -197,7 +213,12 @@ fn a_real_click_on_the_drawn_button_comes_back() {
     assert_eq!(doc(&rt).find("n").unwrap().kind.text(), Some("1"));
     assert!(rt.pending_ui_clicks().is_empty());
     // A press that misses the button sends nothing.
-    let miss = Pointer { position: Vec2::new(400.0, 300.0), down: true, pressed: true, ..Default::default() };
+    let miss = Pointer {
+        position: Vec2::new(400.0, 300.0),
+        down: true,
+        pressed: true,
+        ..Default::default()
+    };
     run_ui_frame(&mut view, &mut state, &mut world, viewport, miss, &m);
     assert!(rt.pending_ui_clicks().is_empty());
 }
@@ -229,11 +250,19 @@ fn err_of(json: &str) -> String {
 
 #[test]
 fn malformed_trees_name_the_node_and_the_field() {
-    let e = err_of(r#"{"nodes":[{"kind":"label","text":"a"},{"kind":"panel","children":[{"kind":"blob"}]}]}"#);
-    assert!(e.contains("nodes[1].children[0]") && e.contains("kind"), "{e}");
+    let e = err_of(
+        r#"{"nodes":[{"kind":"label","text":"a"},{"kind":"panel","children":[{"kind":"blob"}]}]}"#,
+    );
+    assert!(
+        e.contains("nodes[1].children[0]") && e.contains("kind"),
+        "{e}"
+    );
 
     let e = err_of(r#"{"nodes":[{"kind":"label","id":"hp","anchor":"middle"}]}"#);
-    assert!(e.contains("nodes[0]") && e.contains("\"hp\"") && e.contains("anchor"), "{e}");
+    assert!(
+        e.contains("nodes[0]") && e.contains("\"hp\"") && e.contains("anchor"),
+        "{e}"
+    );
 
     let e = err_of(r#"{"nodes":[{"kind":"label","size":[10,"huge"]}]}"#);
     assert!(e.contains("size"), "{e}");
@@ -282,7 +311,10 @@ fn limits_are_errors_not_panics() {
     let e = err_of(&format!(r#"{{"nodes":[{many}]}}"#));
     assert!(e.contains("noder"), "{e}");
     // Too large.
-    let big = format!(r#"{{"nodes":[{{"kind":"label","text":"{}"}}]}}"#, "x".repeat(2 << 20));
+    let big = format!(
+        r#"{{"nodes":[{{"kind":"label","text":"{}"}}]}}"#,
+        "x".repeat(2 << 20)
+    );
     assert!(err_of(&big).contains("byte"));
     // Non-UTF-8 and garbage never panic.
     assert!(parse_ui_tree(&[0xff, 0xfe, 0x00]).is_err());
@@ -300,8 +332,16 @@ fn nine_slice_sizes_and_edges_parse() {
     assert_eq!(p.style.height, Size::Fill);
     assert_eq!(p.style.padding, Edges::new(4.0, 4.0, 2.0, 2.0));
     let ns = p.style.background_image.as_ref().unwrap();
-    assert_eq!((ns.source.as_str(), ns.size, ns.border), ("ui/frame.png", (48.0, 48.0), 12.0));
-    assert!(err_of(r#"{"nodes":[{"kind":"panel","nine_slice":{"image":"a","size":[10,10],"border":8}}]}"#).contains("border"));
+    assert_eq!(
+        (ns.source.as_str(), ns.size, ns.border),
+        ("ui/frame.png", (48.0, 48.0), 12.0)
+    );
+    assert!(
+        err_of(
+            r#"{"nodes":[{"kind":"panel","nine_slice":{"image":"a","size":[10,10],"border":8}}]}"#
+        )
+        .contains("border")
+    );
 }
 
 #[test]
@@ -325,7 +365,10 @@ fn malformed_tree_from_the_module_is_an_error_and_keeps_the_last_good_ui() {
     assert!(rt.ui_document().unwrap().find("ok").is_some());
     let err = format!("{:#}", rt.step(0.016).unwrap_err());
     assert!(err.contains("ymer_ui"), "{err}");
-    assert!(rt.ui_document().unwrap().find("ok").is_some(), "last good UI is kept");
+    assert!(
+        rt.ui_document().unwrap().find("ok").is_some(),
+        "last good UI is kept"
+    );
 }
 
 #[test]
@@ -343,12 +386,20 @@ fn step_ticked_leaves_time_to_the_host() {
 fn module_ui_numbers_are_range_checked() {
     // font_size 1..=512.
     for bad in ["0", "0.5", "513", "100000", "1e9"] {
-        let e = err_of(&format!(r#"{{"nodes":[{{"kind":"label","font_size":{bad}}}]}}"#));
-        assert!(e.contains("nodes[0]") && e.contains("font_size"), "{bad}: {e}");
+        let e = err_of(&format!(
+            r#"{{"nodes":[{{"kind":"label","font_size":{bad}}}]}}"#
+        ));
+        assert!(
+            e.contains("nodes[0]") && e.contains("font_size"),
+            "{bad}: {e}"
+        );
     }
     for ok in ["1", "16", "512"] {
         assert!(
-            parse_ui_tree(format!(r#"{{"nodes":[{{"kind":"label","font_size":{ok}}}]}}"#).as_bytes()).is_ok(),
+            parse_ui_tree(
+                format!(r#"{{"nodes":[{{"kind":"label","font_size":{ok}}}]}}"#).as_bytes()
+            )
+            .is_ok(),
             "{ok}"
         );
     }
@@ -361,7 +412,9 @@ fn module_ui_numbers_are_range_checked() {
         ("gap", "1e7"),
         ("radius", "1e12"),
     ] {
-        let e = err_of(&format!(r#"{{"nodes":[{{"kind":"panel","{field}":{value}}}]}}"#));
+        let e = err_of(&format!(
+            r#"{{"nodes":[{{"kind":"panel","{field}":{value}}}]}}"#
+        ));
         assert!(e.contains("nodes[0]") && e.contains(field), "{field}: {e}");
     }
     assert!(parse_ui_tree(br#"{"nodes":[{"kind":"panel","offset":[1000000,-1000000]}]}"#).is_ok());

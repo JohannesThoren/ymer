@@ -20,7 +20,9 @@ fn metrics() -> MonospaceMetrics {
 }
 
 fn clicked(gui: &mut EditorGui, id: &str) {
-    let rect = gui.rect_of(id, SCREEN, &metrics()).unwrap_or_else(|| panic!("no node {id}"));
+    let rect = gui
+        .rect_of(id, SCREEN, &metrics())
+        .unwrap_or_else(|| panic!("no node {id}"));
     gui.click_at(rect.center(), SCREEN, &metrics());
 }
 
@@ -49,7 +51,9 @@ impl Fixture {
     }
 
     fn state(&self) -> EditorState {
-        EditorState::open(Project::open(&self.root()).unwrap()).unwrap().with_module_override(&self.module)
+        EditorState::open(Project::open(&self.root()).unwrap())
+            .unwrap()
+            .with_module_override(&self.module)
     }
 
     fn lib(&self) -> String {
@@ -83,7 +87,12 @@ fn f5_play_saves_unsaved_source_first() {
     let mut gui = dirty_gui(fx.state());
     clicked(&mut gui, "play");
     assert!(fx.lib().starts_with("// edited "), "{}", fx.lib());
-    assert_eq!(gui.state().play_state(), PlayState::Playing, "{}", gui.state().status());
+    assert_eq!(
+        gui.state().play_state(),
+        PlayState::Playing,
+        "{}",
+        gui.state().status()
+    );
 }
 
 #[test]
@@ -100,7 +109,11 @@ fn f5_export_saves_unsaved_source_first() {
     let mut gui = dirty_gui(fx.state().with_runner(fx.runner()));
     clicked(&mut gui, "export");
     assert!(fx.lib().starts_with("// edited "), "{}", fx.lib());
-    assert!(gui.state().status().starts_with("Exported"), "{}", gui.state().status());
+    assert!(
+        gui.state().status().starts_with("Exported"),
+        "{}",
+        gui.state().status()
+    );
 }
 
 #[test]
@@ -110,7 +123,11 @@ fn f5_a_failed_save_stops_play_and_is_reported() {
     std::fs::remove_dir_all(fx.root().join("src")).unwrap();
     clicked(&mut gui, "play");
     assert_eq!(gui.state().play_state(), PlayState::Stopped);
-    assert!(gui.state().status().contains("cannot write"), "{}", gui.state().status());
+    assert!(
+        gui.state().status().contains("cannot write"),
+        "{}",
+        gui.state().status()
+    );
 }
 
 // ------------------------------------------------------------------ F6
@@ -123,13 +140,27 @@ fn f6_export_ships_the_edited_scene_not_the_saved_one() {
     assert!(state.is_dirty());
     let mut gui = EditorGui::new(state);
     clicked(&mut gui, "export");
-    assert!(gui.state().status().starts_with("Exported"), "{}", gui.state().status());
+    assert!(
+        gui.state().status().starts_with("Exported"),
+        "{}",
+        gui.state().status()
+    );
     let pak = PakArchive::open(fx.root().join("export/game.pak")).unwrap();
     let text = String::from_utf8(pak.read("scenes/main.scene").unwrap()).unwrap();
     let scene = Scene::from_ron(&text).unwrap();
-    assert_eq!(scene.entities.len(), 1, "the unsaved entity must be in the pak");
+    assert_eq!(
+        scene.entities.len(),
+        1,
+        "the unsaved entity must be in the pak"
+    );
     // The file on disk is still the saved scene.
-    assert_eq!(Scene::load(fx.root().join("scenes/main.scene")).unwrap().entities.len(), 0);
+    assert_eq!(
+        Scene::load(fx.root().join("scenes/main.scene"))
+            .unwrap()
+            .entities
+            .len(),
+        0
+    );
 }
 
 // ------------------------------------------------------------------ F7
@@ -161,15 +192,24 @@ mod f7 {
         ]
         .join("\n");
         let found = parse_wasm_artifact(&out, Path::new("/p/toy/Cargo.toml")).unwrap();
-        assert_eq!(found, PathBuf::from("/t/wasm32-unknown-unknown/release/toy.wasm"));
+        assert_eq!(
+            found,
+            PathBuf::from("/t/wasm32-unknown-unknown/release/toy.wasm")
+        );
     }
 
     #[test]
     fn a_path_with_spaces_survives() {
-        let out = artifact("/my proj/Cargo.toml", "cdylib", &["/my target dir/wasm32-unknown-unknown/release/toy game.wasm"]);
+        let out = artifact(
+            "/my proj/Cargo.toml",
+            "cdylib",
+            &["/my target dir/wasm32-unknown-unknown/release/toy game.wasm"],
+        );
         assert_eq!(
             parse_wasm_artifact(&out, Path::new("/my proj/Cargo.toml")),
-            Some(PathBuf::from("/my target dir/wasm32-unknown-unknown/release/toy game.wasm"))
+            Some(PathBuf::from(
+                "/my target dir/wasm32-unknown-unknown/release/toy game.wasm"
+            ))
         );
     }
 
@@ -188,13 +228,19 @@ mod f7 {
             artifact("/ws/toy/Cargo.toml", "cdylib", &["/t/toy.wasm"]),
         ]
         .join("\n");
-        assert_eq!(parse_wasm_artifact(&out, Path::new("/ws/toy/Cargo.toml")), Some(PathBuf::from("/t/toy.wasm")));
+        assert_eq!(
+            parse_wasm_artifact(&out, Path::new("/ws/toy/Cargo.toml")),
+            Some(PathBuf::from("/t/toy.wasm"))
+        );
     }
 
     #[test]
     fn a_virtual_workspace_root_accepts_the_single_cdylib() {
         let one = artifact("/ws/toy/Cargo.toml", "cdylib", &["/t/toy.wasm"]);
-        assert_eq!(parse_wasm_artifact(&one, Path::new("/ws/Cargo.toml")), Some(PathBuf::from("/t/toy.wasm")));
+        assert_eq!(
+            parse_wasm_artifact(&one, Path::new("/ws/Cargo.toml")),
+            Some(PathBuf::from("/t/toy.wasm"))
+        );
         let two = [one, artifact("/ws/b/Cargo.toml", "cdylib", &["/t/b.wasm"])].join("\n");
         assert_eq!(parse_wasm_artifact(&two, Path::new("/ws/Cargo.toml")), None);
     }
@@ -211,7 +257,11 @@ mod f7 {
         let status = std::os::unix::process::ExitStatusExt::from_raw(0);
         #[cfg(windows)]
         let status = std::os::windows::process::ExitStatusExt::from_raw(0);
-        Output { status, stdout: stdout.into_bytes(), stderr: Vec::new() }
+        Output {
+            status,
+            stdout: stdout.into_bytes(),
+            stderr: Vec::new(),
+        }
     }
 
     #[test]
@@ -224,7 +274,11 @@ mod f7 {
         let wasm = custom.join("toy.wasm");
         std::fs::write(&wasm, b"\0asm").unwrap();
         let manifest = project.root().join("Cargo.toml");
-        let line = artifact(manifest.to_str().unwrap(), "cdylib", &[wasm.to_str().unwrap()]);
+        let line = artifact(
+            manifest.to_str().unwrap(),
+            "cdylib",
+            &[wasm.to_str().unwrap()],
+        );
         let seen = RefCell::new(Vec::new());
         let run = |root: &Path| {
             seen.borrow_mut().push(root.to_path_buf());
@@ -244,9 +298,16 @@ mod f7 {
         std::fs::write(release.join("old_name.wasm"), b"\0asm").unwrap();
         std::fs::write(release.join("toy.wasm"), b"\0asm").unwrap();
         let manifest = project.root().join("Cargo.toml");
-        let line = artifact(manifest.to_str().unwrap(), "cdylib", &[release.join("toy.wasm").to_str().unwrap()]);
+        let line = artifact(
+            manifest.to_str().unwrap(),
+            "cdylib",
+            &[release.join("toy.wasm").to_str().unwrap()],
+        );
         let run = |_: &Path| Ok(ok_output(line.clone()));
-        assert_eq!(build_module_with(&project, &run).unwrap(), release.join("toy.wasm"));
+        assert_eq!(
+            build_module_with(&project, &run).unwrap(),
+            release.join("toy.wasm")
+        );
     }
 
     #[test]
@@ -256,8 +317,16 @@ mod f7 {
         let release = project.root().join("target/wasm32-unknown-unknown/release");
         std::fs::create_dir_all(&release).unwrap();
         std::fs::write(release.join("toy.wasm"), b"\0asm").unwrap();
-        let run = |_: &Path| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no cargo"));
-        assert_eq!(build_module_with(&project, &run).unwrap(), release.join("toy.wasm"));
+        let run = |_: &Path| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no cargo",
+            ))
+        };
+        assert_eq!(
+            build_module_with(&project, &run).unwrap(),
+            release.join("toy.wasm")
+        );
         std::fs::remove_dir_all(project.root().join("target")).unwrap();
         let err = build_module_with(&project, &run).unwrap_err();
         assert!(format!("{err:#}").contains("cannot run cargo"), "{err:#}");
@@ -276,8 +345,12 @@ mod f7_build {
 
     impl BuildRunner for Artifact {
         fn build(&mut self, _project: &Project) -> BuildOutcome {
-            self.builds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            BuildOutcome { success: true, diagnostics: vec![] }
+            self.builds
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            BuildOutcome {
+                success: true,
+                diagnostics: vec![],
+            }
         }
 
         fn artifact(&self) -> Option<PathBuf> {
@@ -291,12 +364,22 @@ mod f7_build {
         // No module override: the schema must come from the reported artifact.
         let state = EditorState::open(Project::open(&fx.root()).unwrap()).unwrap();
         let builds = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mut gui = EditorGui::new(state).with_runner(Artifact { wasm: fx.module.clone(), builds: builds.clone() });
+        let mut gui = EditorGui::new(state).with_runner(Artifact {
+            wasm: fx.module.clone(),
+            builds: builds.clone(),
+        });
         gui.build();
-        let schema = gui.state().module_schema().unwrap_or_else(|| panic!("{}", gui.state().status()));
+        let schema = gui
+            .state()
+            .module_schema()
+            .unwrap_or_else(|| panic!("{}", gui.state().status()));
         assert!(schema.component_index("Counter").is_some());
         assert_eq!(builds.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert!(gui.state().status().starts_with("Build succeeded"), "{}", gui.state().status());
+        assert!(
+            gui.state().status().starts_with("Build succeeded"),
+            "{}",
+            gui.state().status()
+        );
     }
 }
 
@@ -358,9 +441,16 @@ mod f12 {
         for bad in [".", "./", "scenes/.."] {
             let root = dir.path().join("p");
             let text = std::fs::read_to_string(root.join("project.ymer")).unwrap();
-            edit(&root, "textures_dir: \"textures\"", &format!("textures_dir: {bad:?}"));
+            edit(
+                &root,
+                "textures_dir: \"textures\"",
+                &format!("textures_dir: {bad:?}"),
+            );
             let err = Project::open(&root).unwrap_err();
-            assert!(format!("{err:#}").contains("textures_dir"), "{bad}: {err:#}");
+            assert!(
+                format!("{err:#}").contains("textures_dir"),
+                "{bad}: {err:#}"
+            );
             std::fs::write(root.join("project.ymer"), text).unwrap();
         }
     }
@@ -368,7 +458,10 @@ mod f12 {
     #[test]
     fn names_that_collide_with_the_pak_or_leave_the_directory_are_rejected() {
         let dir = tempfile::tempdir().unwrap();
-        for (i, bad) in ["game.pak", "Game.Pak", ".", "..", " .. "].into_iter().enumerate() {
+        for (i, bad) in ["game.pak", "Game.Pak", ".", "..", " .. "]
+            .into_iter()
+            .enumerate()
+        {
             let err = Project::create(&dir.path().join(format!("p{i}")), bad).unwrap_err();
             assert!(format!("{err:#}").contains("name"), "{bad}: {err:#}");
         }
@@ -413,7 +506,11 @@ fn f17_delete_in_code_mode_keeps_the_selected_entity() {
     assert_eq!(gui.state().entities().len(), 1);
     gui.set_mode(Mode::Scene);
     gui.press_key(Key::Delete, SCREEN, &metrics());
-    assert_eq!(gui.state().entities().len(), 0, "Delete still works in Scene mode");
+    assert_eq!(
+        gui.state().entities().len(),
+        0,
+        "Delete still works in Scene mode"
+    );
 }
 
 // ------------------------------------------------------------------ F19
@@ -440,7 +537,9 @@ fn module_with(fx: &Fixture, from: &str, to: &str, file: &str) -> EditorState {
     let wat = counter_module().replace(&common::esc(from.as_bytes()), &common::esc(to.as_bytes()));
     let path = fx.dir.path().join(file);
     std::fs::write(&path, wat).unwrap();
-    EditorState::open(Project::open(&fx.root()).unwrap()).unwrap().with_module_override(path)
+    EditorState::open(Project::open(&fx.root()).unwrap())
+        .unwrap()
+        .with_module_override(path)
 }
 
 #[test]
@@ -450,7 +549,10 @@ fn f16_a_component_name_with_a_dot_is_rejected_when_loading_the_module() {
     state.reload_module();
     assert!(state.module_schema().is_none());
     let error = state.module_error().expect("an error");
-    assert!(error.contains("Coun.er") && error.contains("A-Z"), "{error}");
+    assert!(
+        error.contains("Coun.er") && error.contains("A-Z"),
+        "{error}"
+    );
     assert!(state.status().starts_with("Code: "), "{}", state.status());
 }
 
@@ -462,7 +564,10 @@ fn f16_a_field_name_outside_the_allowed_characters_is_rejected() {
     state.reload_module();
     assert!(state.module_schema().is_none());
     let error = state.module_error().expect("an error");
-    assert!(error.contains("Counter") && error.contains("field"), "{error}");
+    assert!(
+        error.contains("Counter") && error.contains("field"),
+        "{error}"
+    );
 }
 
 #[test]
