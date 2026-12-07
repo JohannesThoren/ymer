@@ -403,13 +403,13 @@ impl Scene {
             }
         }
         for entity in &self.entities {
-            if let Some(parent_id) = entity.parent {
-                if !seen.contains(&parent_id) {
-                    anyhow::bail!(
-                        "scene entity {} has parent {parent_id}, which is not in the scene",
-                        entity.id
-                    );
-                }
+            if let Some(parent_id) = entity.parent
+                && !seen.contains(&parent_id)
+            {
+                anyhow::bail!(
+                    "scene entity {} has parent {parent_id}, which is not in the scene",
+                    entity.id
+                );
             }
         }
 

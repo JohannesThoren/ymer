@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use common::counter_module;
 use ymer_core::AssetSource;
@@ -124,16 +124,13 @@ fn f6_export_ships_the_edited_scene_not_the_saved_one() {
     let mut gui = EditorGui::new(state);
     clicked(&mut gui, "export");
     assert!(gui.state().status().starts_with("Exported"), "{}", gui.state().status());
-    let pak = PakArchive::open(&fx.root().join("export/game.pak")).unwrap();
+    let pak = PakArchive::open(fx.root().join("export/game.pak")).unwrap();
     let text = String::from_utf8(pak.read("scenes/main.scene").unwrap()).unwrap();
     let scene = Scene::from_ron(&text).unwrap();
     assert_eq!(scene.entities.len(), 1, "the unsaved entity must be in the pak");
     // The file on disk is still the saved scene.
     assert_eq!(Scene::load(fx.root().join("scenes/main.scene")).unwrap().entities.len(), 0);
 }
-
-#[allow(dead_code)]
-fn _unused(_: &Path) {}
 
 // ------------------------------------------------------------------ F7
 
