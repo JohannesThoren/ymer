@@ -2,7 +2,7 @@
 //!
 //! Tillståndet hålls skilt från dokumentet, men *värdena* gör det inte.
 //! Att bocka i en kryssruta ändrar noden, för det är noden som editorn
-//! redigerar och TypeScript läser. Vad som råkar vara hovrat eller
+//! redigerar och spelkoden läser. Vad som råkar vara hovrat eller
 //! fokuserat just den här sekunden hör däremot hemma här, och ska varken
 //! sparas till fil eller synas i inspectorn.
 

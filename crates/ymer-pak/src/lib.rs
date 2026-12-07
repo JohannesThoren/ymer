@@ -14,7 +14,7 @@
 //! - **Per fil, inte hela arkivet.** Enskilda filer kan läsas utan att
 //!   packa upp allt, vilket är hela poängen med ett arkiv.
 //! - **Komprimering bara när den lönar sig.** PNG och JPEG är redan
-//!   komprimerade och blir *större* av zstd. RON och TypeScript krymper
+//!   komprimerade och blir *större* av zstd. RON och annan text krymper
 //!   till en bråkdel. Tröskeln avgör per fil.
 //! - **Sorterad ordning.** Samma indata ger samma arkiv, byte för byte.
 //! - **crc32 per fil.** En trasig fil ger ett begripligt fel i stället för

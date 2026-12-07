@@ -37,7 +37,7 @@ pub enum Kind {
     //
     // Värdet bor i noden, inte vid sidan om. Det är hela poängen med ett
     // retained-läge: editorn sätter ett startvärde, spelaren ändrar det,
-    // och TypeScript läser samma fält – utan att någon behöver hålla en
+    // och spelkoden läser samma fält – utan att någon behöver hålla en
     // parallell kopia i synk.
     Checkbox {
         label: String,
@@ -125,7 +125,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Texten noden visar, om någon. Det här är vad TypeScript ändrar
+    /// Texten noden visar, om någon. Det här är vad spelkoden ändrar
     /// oftast – en HUD är mest siffror som byts varje frame.
     pub fn text(&self) -> Option<&str> {
         match self {

@@ -1,7 +1,7 @@
 //! Grafik i modpaket: varje `art/<namn>.png` är en namngiven bild. Spelet registrerar bilderna som
 //! texturer under sina namn. Allmänt format, inget här vet något om spelets innehåll.
 //!
-//! Regler (se `docs/formats/grafik.md` i spelet för det fullständiga formatet):
+//! Regler:
 //! - Namnet är sökvägen under `art/` utan `.png`, t.ex. `art/ui/panel.png` → `ui/panel`.
 //!   Tecken: a–z, 0–9, `_`, `-` och `/` mellan led; inga tomma led.
 //! - Bredd och höjd är hela multiplar av cellstorleken, högst [`MAX_SIDE`] px.

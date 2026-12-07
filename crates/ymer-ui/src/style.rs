@@ -1,7 +1,7 @@
 //! Utseende och layoutregler för en nod.
 //!
 //! Allt här är data: det som editorn redigerar, det som sparas i en fil
-//! och det som TypeScript kan skriva om medan spelet kör.
+//! och det som spelkod kan skriva om medan spelet kör.
 
 use serde::{Deserialize, Serialize};
 

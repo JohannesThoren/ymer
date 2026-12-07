@@ -6,7 +6,7 @@
 //!
 //! * **Skapas i en editor.** Ett träd går att rita upp visuellt och spara.
 //!   En funktion går inte.
-//! * **Ändras från TypeScript.** Ett skript slår upp en nod på id och
+//! * **Ändras från spelkoden.** Spelkoden slår upp en nod på id och
 //!   skriver dess text. Med immediate mode hade skriptet behövt äga hela
 //!   ritslingan och korsa wasm-gränsen varje frame.
 //! * **Användas utanför Ymer.** Inget här beror på någon annan del av

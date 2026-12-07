@@ -525,7 +525,7 @@ fn alla_falt_overlever_ron() {
 
 #[test]
 fn varden_gar_att_lasa_och_skriva_pa_id() {
-    // Vägen TypeScript tar: peka på id, läs eller skriv.
+    // Vägen spelkoden tar: peka på id, läs eller skriv.
     let mut document = Document::new(kolumn([
         Node::text_input("namn", "gammalt"),
         Node::dropdown("val", ["a", "b"], Some(0)),

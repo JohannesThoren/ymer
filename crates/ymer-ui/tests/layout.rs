@@ -378,7 +378,7 @@ fn dokumentet_gar_igenom_ron() {
 
 #[test]
 fn text_gar_att_satta_pa_id() {
-    // Det här är vägen TypeScript tar: slå upp på id, skriv texten.
+    // Det här är vägen spelkoden tar: slå upp på id, skriv texten.
     let mut document =
         Document::new(Node::panel().with_child(Node::label("0 guld").with_id("guld")));
     assert!(document.set_text("guld", "1200 guld"));

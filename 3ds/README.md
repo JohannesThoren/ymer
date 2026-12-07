@@ -1,7 +1,7 @@
 # Ymer på Nintendo 3DS
 
 Motorns tredje renderarbackend, efter wgpu och mjukvarurasteriseraren.
-Egen workspace, som `scripthost` — skrivbordsbygget ska inte behöva känna
+Egen workspace — skrivbordsbygget ska inte behöva känna
 till en tier 3-plattform.
 
 ## Vad som krävs

@@ -211,7 +211,7 @@ impl Color {
     }
 
     /// Ur en hexsträng, `"#1e222b"` eller `"#1e222bff"`. Editorn och
-    /// TypeScript skriver färger så här.
+    /// Spelkod skriver färger så här.
     pub fn from_hex(hex: &str) -> Option<Self> {
         let hex = hex.strip_prefix('#').unwrap_or(hex);
         let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
