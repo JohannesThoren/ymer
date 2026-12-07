@@ -6,13 +6,15 @@
 //! rows-blob, modulen skriver tillbaka värden och kommandon, runtimen tillämpar dem.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
 use bevy_ecs::prelude::*;
 use ymer_core::{AssetSource, ConsoleLog, Input, LogLevel, Time};
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
 use ymer_script::rows::{RowsBuilder, parse_rows};
-use ymer_script::{Command, GameModule, SystemDesc};
+use ymer_core::keys;
+use ymer_script::{Command, GameModule, HostApi, SystemDesc};
 
 use crate::manifest::{GameManifest, MANIFEST_FILE};
 
@@ -127,8 +129,52 @@ pub mod codec {
     }
 }
 
+/// Fröet om ingen anropar [`GameRuntime::set_seed`]: körningar är reproducerbara som standard.
+const DEFAULT_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// Det modulen ser genom värdimporterna under ett `step`: en ögonblicksbild av
+/// `Time` och `Input` plus den delade slumpgeneratorn (splitmix64).
+struct FrameHost {
+    time: f64,
+    delta: f32,
+    input: Input,
+    rng: Arc<AtomicU64>,
+}
+
+impl HostApi for FrameHost {
+    fn time_seconds(&self) -> f64 {
+        self.time
+    }
+    fn delta_seconds(&self) -> f32 {
+        self.delta
+    }
+    fn random_u32(&mut self) -> u32 {
+        let state = self
+            .rng
+            .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed)
+            .wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 32) as u32
+    }
+    fn key_down(&self, code: u32) -> bool {
+        keys::web_codes(code).iter().any(|k| self.input.is_down(k))
+    }
+    fn key_pressed(&self, code: u32) -> bool {
+        keys::web_codes(code).iter().any(|k| self.input.just_pressed(k))
+    }
+    fn mouse_position(&self) -> [f32; 2] {
+        self.input.mouse_position.to_array()
+    }
+    fn mouse_down(&self, button: u32) -> bool {
+        keys::mouse_button_name(button).is_some_and(|b| self.input.mouse_is_down(b))
+    }
+}
+
 pub struct GameRuntime {
     manifest: GameManifest,
+    rng: Arc<AtomicU64>,
     module: GameModule,
     registry: TypeRegistry,
     world: World,
@@ -171,11 +217,17 @@ impl GameRuntime {
 
         Ok(GameRuntime {
             manifest,
+            rng: Arc::new(AtomicU64::new(DEFAULT_SEED)),
             module,
             registry,
             world,
             source,
         })
+    }
+
+    /// Sätter fröet för `random_u32`. Samma frö ger samma talföljd, så en körning kan spelas om.
+    pub fn set_seed(&mut self, seed: u64) {
+        self.rng.store(seed, Ordering::Relaxed);
     }
 
     pub fn world(&self) -> &World {
@@ -208,6 +260,14 @@ impl GameRuntime {
     /// tidigare systems kommandon kan ha spawnat eller tagit bort entiteter.
     /// Vid fel är världen orörd för det systemet; tidigare system är redan tillämpade.
     pub fn step(&mut self, dt: f32) -> Result<()> {
+        // En ögonblicksbild per bildruta: alla system ser samma tid och samma indata.
+        let host = FrameHost {
+            time: f64::from(self.world.resource::<Time>().elapsed_seconds()),
+            delta: dt,
+            input: self.world.resource::<Input>().clone(),
+            rng: Arc::clone(&self.rng),
+        };
+        self.module.set_host(Box::new(host));
         let mut systems: Vec<SystemDesc> = self.module.description().systems.clone();
         systems.sort_by_key(|s| s.id);
         for sys in &systems {

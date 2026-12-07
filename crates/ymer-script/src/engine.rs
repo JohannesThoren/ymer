@@ -6,6 +6,7 @@ use wasmtime::{
     StoreLimitsBuilder, TypedFunc,
 };
 
+use crate::host::{HostApi, NoHost};
 use crate::module::{Limits, LogMessage};
 
 /// Det modulen behöver av en wasm-motor. Varje anrop får en egen bränslebudget.
@@ -18,10 +19,12 @@ pub(crate) trait Guest {
     fn write_memory(&mut self, ptr: u32, data: &[u8]) -> Result<()>;
     fn read_memory(&mut self, ptr: u32, len: u32) -> Result<Vec<u8>>;
     fn take_logs(&mut self) -> Vec<LogMessage>;
+    fn set_host(&mut self, host: Box<dyn HostApi>);
 }
 
 struct Host {
     logs: Vec<LogMessage>,
+    api: Box<dyn HostApi>,
     limits: StoreLimits,
 }
 
@@ -66,8 +69,10 @@ impl WasmtimeGuest {
                 },
             )
             .map_err(|e| wt(e, "linker"))?;
+        link_host_api(&mut linker)?;
         let host = Host {
             logs: Vec::new(),
+            api: Box::new(NoHost),
             limits: StoreLimitsBuilder::new()
                 .memory_size(limits.max_memory_bytes)
                 .build(),
@@ -106,6 +111,55 @@ impl WasmtimeGuest {
             .set_fuel(self.fuel)
             .map_err(|e| wt(e, "set_fuel"))
     }
+}
+
+/// ABI v2: tid, slump, tangentbord och mus. Alla anrop går till `Host::api`.
+fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
+    let r: wasmtime::Result<()> = (|| {
+        linker.func_wrap("ymer", "time_seconds", |c: Caller<'_, Host>| -> f64 {
+            c.data().api.time_seconds()
+        })?;
+        linker.func_wrap("ymer", "delta_seconds", |c: Caller<'_, Host>| -> f32 {
+            c.data().api.delta_seconds()
+        })?;
+        linker.func_wrap("ymer", "random_u32", |mut c: Caller<'_, Host>| -> u32 {
+            c.data_mut().api.random_u32()
+        })?;
+        linker.func_wrap("ymer", "key_down", |c: Caller<'_, Host>, code: u32| -> u32 {
+            u32::from(c.data().api.key_down(code))
+        })?;
+        linker.func_wrap("ymer", "key_pressed", |c: Caller<'_, Host>, code: u32| -> u32 {
+            u32::from(c.data().api.key_pressed(code))
+        })?;
+        linker.func_wrap("ymer", "mouse_down", |c: Caller<'_, Host>, b: u32| -> u32 {
+            u32::from(c.data().api.mouse_down(b))
+        })?;
+        linker.func_wrap(
+            "ymer",
+            "mouse_position",
+            |mut c: Caller<'_, Host>, out: u32| -> wasmtime::Result<()> {
+                let [x, y] = c.data().api.mouse_position();
+                let mut bytes = [0u8; 8];
+                bytes[..4].copy_from_slice(&x.to_le_bytes());
+                bytes[4..].copy_from_slice(&y.to_le_bytes());
+                let Some(Extern::Memory(m)) = c.get_export("memory") else {
+                    return Err(wasmtime::Error::msg("mouse_position: modulen saknar memory"));
+                };
+                let start = out as usize;
+                match m.data_mut(&mut c).get_mut(start..start.saturating_add(8)) {
+                    Some(dst) => {
+                        dst.copy_from_slice(&bytes);
+                        Ok(())
+                    }
+                    None => Err(wasmtime::Error::msg(format!(
+                        "mouse_position: pekaren {out} ligger utanför modulens minne"
+                    ))),
+                }
+            },
+        )?;
+        Ok(())
+    })();
+    r.map_err(|e| wt(e, "linker"))
 }
 
 fn export<P, R>(inst: &Instance, store: &mut Store<Host>, name: &str) -> Result<TypedFunc<P, R>>
@@ -198,5 +252,9 @@ impl Guest for WasmtimeGuest {
 
     fn take_logs(&mut self) -> Vec<LogMessage> {
         std::mem::take(&mut self.store.data_mut().logs)
+    }
+
+    fn set_host(&mut self, host: Box<dyn HostApi>) {
+        self.store.data_mut().api = host;
     }
 }

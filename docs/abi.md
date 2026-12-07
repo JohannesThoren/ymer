@@ -1,4 +1,4 @@
-# Module ABI v1
+# Module ABI v1 (host imports v2)
 
 How the runtime (`GameRuntime`) talks to a game module: Rust compiled to
 `wasm32-unknown-unknown`. The runtime owns the world; the module owns the rules.
@@ -70,6 +70,39 @@ hold references into the world.
 | Import | Signature | Meaning |
 |---|---|---|
 | `log` | `(level: u32, ptr: u32, len: u32)` | Level 0 error, 1 warn, 2 info, 3 debug. UTF-8 text. |
+| `time_seconds` | `() -> f64` | Seconds since the game started (the runtime's `Time` resource). |
+| `delta_seconds` | `() -> f32` | Seconds since the previous frame; equals the `dt` passed to every system that frame. |
+| `random_u32` | `() -> u32` | Next number from the runtime's PRNG (splitmix64, high 32 bits). Same seed gives the same sequence (`GameRuntime::set_seed`); the default seed is fixed, so runs are reproducible unless the seed is changed. |
+| `key_down` | `(code: u32) -> u32` | 1 if the key is held down, else 0. Unknown codes give 0. |
+| `key_pressed` | `(code: u32) -> u32` | 1 if the key went down this frame (no auto-repeat), else 0. |
+| `mouse_position` | `(out_ptr: u32)` | Writes two little-endian `f32` (x, y in window pixels) at `out_ptr`. A pointer outside the module's memory traps. |
+| `mouse_down` | `(button: u32) -> u32` | 1 if the button is held down. 0 left, 1 right, 2 middle, 3 back, 4 forward. |
 
-More imports (input, time, storage, network, mod files, UI) are added as new,
-numbered ABI versions; a module only sees imports of the version it declares.
+Input and time are a snapshot taken once per `step`: every system in a frame sees the same
+values. A module declares only the imports it calls; it never has to import all of them.
+Importing anything not listed here is rejected at load.
+
+### Key codes
+
+Stable: a code is never reused or changed; new keys get new codes. 0 is never a key.
+Guest side: `ymer_core::guest::Key`, host side: `ymer_core::keys`. The host matches the
+`KeyboardEvent.code` names that `Input` uses.
+
+| Codes | Keys |
+|---|---|
+| 1 to 26 | `A` to `Z` (`KeyA` to `KeyZ`) |
+| 30 to 39 | `0` to `9` (`Digit0` to `Digit9`) |
+| 40, 41, 42, 43 | `ArrowLeft`, `ArrowRight`, `ArrowUp`, `ArrowDown` |
+| 50 | `Space` |
+| 51 | `Enter` (also `NumpadEnter`) |
+| 52 | `Escape` |
+| 53 | `Shift` (`ShiftLeft` or `ShiftRight`) |
+| 54 | `Ctrl` (`ControlLeft` or `ControlRight`) |
+
+## Versioning
+
+Host imports are additive. `ymer_abi_version` is still `1`: a module built against v1 (only
+`log`) loads and runs unchanged, and a module that uses the v2 imports above also reports
+`1`. There is no feature export; the runtime always provides every import listed here.
+A future incompatible change (changed signature, changed layout) would bump
+`ymer_abi_version` and be refused by older runtimes with a clear error.

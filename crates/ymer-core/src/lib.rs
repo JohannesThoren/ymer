@@ -6,8 +6,9 @@
 //! behöver gästhjälpkoden (`guest`) slår av standardfunktionerna:
 //! `ymer-core = { ..., default-features = false, features = ["guest"] }`.
 //! Då dras varken bevy_ecs eller wasm-bindgen in i modulen, och den får bara
-//! importen `ymer::log` (docs/abi.md).
+//! importerna i `ymer` (docs/abi.md).
 
+pub mod keys;
 #[cfg(feature = "engine")]
 mod engine;
 #[cfg(feature = "engine")]

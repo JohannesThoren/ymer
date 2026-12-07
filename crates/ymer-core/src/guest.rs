@@ -622,6 +622,20 @@ mod host {
     unsafe extern "C" {
         #[link_name = "log"]
         pub fn ymer_log(level: u32, ptr: u32, len: u32);
+        #[link_name = "time_seconds"]
+        pub fn ymer_time_seconds() -> f64;
+        #[link_name = "delta_seconds"]
+        pub fn ymer_delta_seconds() -> f32;
+        #[link_name = "random_u32"]
+        pub fn ymer_random_u32() -> u32;
+        #[link_name = "key_down"]
+        pub fn ymer_key_down(code: u32) -> u32;
+        #[link_name = "key_pressed"]
+        pub fn ymer_key_pressed(code: u32) -> u32;
+        #[link_name = "mouse_position"]
+        pub fn ymer_mouse_position(out_ptr: u32);
+        #[link_name = "mouse_down"]
+        pub fn ymer_mouse_down(button: u32) -> u32;
     }
 }
 
@@ -633,6 +647,136 @@ pub fn log(level: LogLevel, msg: &str) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     eprintln!("[ymer {level:?}] {msg}");
+}
+
+// ------------------------------------------------- tid, slump och indata (ABI v2)
+//
+// En modul importerar bara det den anropar: länkaren tar bort oanvända
+// extern-funktioner, så en modul som aldrig frågar efter tangenter får inte
+// den importen. På native (enhetstester) svarar värden i `test_host`.
+
+pub use crate::keys::Key;
+
+/// Musknapp. Talet är ABI-koden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum MouseButton {
+    Left = 0,
+    Right = 1,
+    Middle = 2,
+    Back = 3,
+    Forward = 4,
+}
+
+/// Sekunder sedan spelet startade.
+pub fn time_seconds() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { host::ymer_time_seconds() };
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::with(|h| h.time);
+}
+
+/// Sekunder sedan förra bildrutan.
+pub fn delta_seconds() -> f32 {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { host::ymer_delta_seconds() };
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::with(|h| h.delta);
+}
+
+/// Nästa tal ur värdens deterministiska slumpgenerator (samma frö, samma följd).
+pub fn random_u32() -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { host::ymer_random_u32() };
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::next_random();
+}
+
+/// Hålls tangenten nere just nu?
+pub fn key_down(key: Key) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { host::ymer_key_down(key as u32) } != 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::with(|h| h.keys_down.contains(&key));
+}
+
+/// Trycktes tangenten ned den här bildrutan?
+pub fn key_pressed(key: Key) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { host::ymer_key_pressed(key as u32) } != 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::with(|h| h.keys_pressed.contains(&key));
+}
+
+/// Muspekarens läge i fönsterpixlar.
+pub fn mouse_position() -> (f32, f32) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut out = [0.0f32; 2];
+        unsafe { host::ymer_mouse_position(out.as_mut_ptr() as usize as u32) };
+        return (out[0], out[1]);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::with(|h| h.mouse);
+}
+
+/// Hålls musknappen nere?
+pub fn mouse_down(button: MouseButton) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { host::ymer_mouse_down(button as u32) } != 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::with(|h| h.mouse_buttons.contains(&button));
+}
+
+/// Värdens svar på native, per tråd, så att modulers enhetstester kan köras utan wasm.
+/// `reset()` först i varje test; testtrådar delar inte tillstånd men återanvänds ibland.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod test_host {
+    use super::{Key, MouseButton};
+    use std::cell::RefCell;
+
+    #[derive(Clone, Debug, Default)]
+    pub struct TestHost {
+        pub time: f64,
+        pub delta: f32,
+        /// Slumptal i tur och ordning; när listan är slut börjar den om. Tom ger 0.
+        pub random: Vec<u32>,
+        pub keys_down: Vec<Key>,
+        pub keys_pressed: Vec<Key>,
+        pub mouse: (f32, f32),
+        pub mouse_buttons: Vec<MouseButton>,
+        next_random: usize,
+    }
+
+    thread_local! {
+        static HOST: RefCell<TestHost> = RefCell::new(TestHost::default());
+    }
+
+    /// Ändrar testvärden.
+    pub fn set(f: impl FnOnce(&mut TestHost)) {
+        HOST.with(|h| f(&mut h.borrow_mut()));
+    }
+
+    /// Tillbaka till neutrala värden.
+    pub fn reset() {
+        HOST.with(|h| *h.borrow_mut() = TestHost::default());
+    }
+
+    pub(super) fn with<T>(f: impl FnOnce(&TestHost) -> T) -> T {
+        HOST.with(|h| f(&h.borrow()))
+    }
+
+    pub(super) fn next_random() -> u32 {
+        HOST.with(|h| {
+            let mut h = h.borrow_mut();
+            if h.random.is_empty() {
+                return 0;
+            }
+            let v = h.random[h.next_random % h.random.len()];
+            h.next_random += 1;
+            v
+        })
+    }
 }
 
 /// Genererar ABI-exporterna (`ymer_abi_version`, `alloc`, `dealloc`,
@@ -945,5 +1089,49 @@ mod tests {
         assert_eq!(FieldType::U32s(16).name(), "u32x16");
         assert_eq!(FieldType::I32s(3).size(), 12);
         assert_eq!(FieldType::Bool.size(), 4);
+    }
+
+    // ------------------------------------------------ värdfunktioner (ABI v2)
+
+    #[test]
+    fn host_wrappers_are_neutral_on_native_by_default() {
+        test_host::reset();
+        assert_eq!(time_seconds(), 0.0);
+        assert_eq!(delta_seconds(), 0.0);
+        assert_eq!(random_u32(), 0);
+        assert!(!key_down(Key::Space));
+        assert!(!key_pressed(Key::Space));
+        assert_eq!(mouse_position(), (0.0, 0.0));
+        assert!(!mouse_down(MouseButton::Left));
+    }
+
+    #[test]
+    fn host_wrappers_read_the_thread_local_test_host() {
+        test_host::reset();
+        test_host::set(|h| {
+            h.time = 3.5;
+            h.delta = 0.5;
+            h.random = vec![7, 9];
+            h.keys_down.push(Key::ArrowLeft);
+            h.keys_pressed.push(Key::A);
+            h.mouse = (10.0, 20.0);
+            h.mouse_buttons.push(MouseButton::Right);
+        });
+        assert_eq!(time_seconds(), 3.5);
+        assert_eq!(delta_seconds(), 0.5);
+        assert_eq!((random_u32(), random_u32(), random_u32()), (7, 9, 7));
+        assert!(key_down(Key::ArrowLeft) && !key_down(Key::ArrowRight));
+        assert!(key_pressed(Key::A) && !key_pressed(Key::ArrowLeft));
+        assert_eq!(mouse_position(), (10.0, 20.0));
+        assert!(mouse_down(MouseButton::Right) && !mouse_down(MouseButton::Left));
+        test_host::reset();
+        assert_eq!(time_seconds(), 0.0);
+    }
+
+    #[test]
+    fn key_codes_match_the_abi_table() {
+        assert_eq!(Key::A as u32, 1);
+        assert_eq!(Key::Escape as u32, 52);
+        assert_eq!(MouseButton::Middle as u32, 2);
     }
 }

@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::description::Description;
 use crate::engine::{Guest, WasmtimeGuest};
+use crate::host::HostApi;
 
 /// Gränser per anrop in i modulen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +78,14 @@ impl GameModule {
 
     pub fn description(&self) -> &Description {
         &self.description
+    }
+
+    /// Byter ut det värden modulen når via importerna `time_seconds`, `random_u32`,
+    /// `key_down` med flera. Utan anrop får modulen neutrala värden (noll, falskt).
+    /// Värden ägs av modulen (wasm-motorns lagring kräver `'static`); den som kör
+    /// ett spel sätter en ny ögonblicksbild före varje bildruta.
+    pub fn set_host(&mut self, host: Box<dyn HostApi>) {
+        self.guest.set_host(host);
     }
 
     /// Hämtar och tömmer loggmeddelanden som modulen skickat via `ymer.log`.
