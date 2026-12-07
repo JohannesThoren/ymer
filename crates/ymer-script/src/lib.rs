@@ -13,5 +13,5 @@ pub mod rows;
 
 pub use description::{ComponentDesc, Description, FieldDesc, FieldType, Scalar, SystemDesc};
 pub use engine_components::{ENGINE_COMPONENT_FLAG, engine_component_index, engine_components};
-pub use host::HostApi;
+pub use host::{HostApi, StorageFault};
 pub use module::{Command, GameModule, Limits, LogMessage, SystemOutput, UiInput, encode_ui_input};

@@ -21,6 +21,7 @@ use std::cell::RefCell;
 
 pub mod ui;
 pub use ui::{Anchor, Ui, UiCtx, UiNode};
+pub mod storage;
 
 // ------------------------------------------------------------------ typer
 
@@ -768,6 +769,12 @@ mod host {
         pub fn ymer_mouse_position(out_ptr: u32);
         #[link_name = "mouse_down"]
         pub fn ymer_mouse_down(button: u32) -> u32;
+        #[link_name = "storage_read"]
+        pub fn ymer_storage_read(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32;
+        #[link_name = "storage_write"]
+        pub fn ymer_storage_write(key_ptr: u32, key_len: u32, val_ptr: u32, val_len: u32) -> i32;
+        #[link_name = "storage_remove"]
+        pub fn ymer_storage_remove(key_ptr: u32, key_len: u32) -> i32;
     }
 }
 
@@ -877,6 +884,8 @@ pub mod test_host {
         pub keys_pressed: Vec<Key>,
         pub mouse: (f32, f32),
         pub mouse_buttons: Vec<MouseButton>,
+        /// Värdens lagring (`guest::storage`), nyckel till värde.
+        pub storage: std::collections::BTreeMap<String, Vec<u8>>,
         next_random: usize,
     }
 
@@ -896,6 +905,47 @@ pub mod test_host {
 
     pub(super) fn with<T>(f: impl FnOnce(&TestHost) -> T) -> T {
         HOST.with(|h| f(&h.borrow()))
+    }
+
+    /// Samma svar som värdens `storage_read`: längd, -1 saknas, -2 för litet (`out` tom: storleksfråga).
+    pub(super) fn storage_read(key: &str, out: &mut [u8]) -> i32 {
+        if !valid_key(key) {
+            return -3;
+        }
+        with(|h| match h.storage.get(key) {
+            None => -1,
+            Some(v) if out.is_empty() => v.len() as i32,
+            Some(v) if v.len() > out.len() => -2,
+            Some(v) => {
+                out[..v.len()].copy_from_slice(v);
+                v.len() as i32
+            }
+        })
+    }
+
+    pub(super) fn storage_write(key: &str, value: &[u8]) -> i32 {
+        if !valid_key(key) {
+            return -3;
+        }
+        if value.len() > 1024 * 1024 {
+            return -4;
+        }
+        HOST.with(|h| h.borrow_mut().storage.insert(key.to_string(), value.to_vec()));
+        0
+    }
+
+    pub(super) fn storage_remove(key: &str) -> i32 {
+        if !valid_key(key) {
+            return -3;
+        }
+        HOST.with(|h| i32::from(h.borrow_mut().storage.remove(key).is_some()))
+    }
+
+    fn valid_key(key: &str) -> bool {
+        !key.is_empty()
+            && key.len() <= 128
+            && !key.starts_with('.')
+            && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     }
 
     pub(super) fn next_random() -> u32 {

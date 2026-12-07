@@ -33,6 +33,7 @@ pub mod mods;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runner;
 pub mod screenshot;
+pub mod storage;
 pub mod ui_backend;
 pub mod ui_resources;
 

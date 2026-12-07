@@ -18,12 +18,13 @@ use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
 use ymer_script::rows::{RowsBuilder, parse_rows};
 use ymer_core::keys;
 use ymer_script::{
-    Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, SystemDesc, UiInput, encode_ui_input,
+    Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, StorageFault, SystemDesc, UiInput, encode_ui_input,
 };
 use ymer_ui::Document;
 
 use crate::game_ui::{GameUiView, SharedUi, UiShared, lock, parse_ui_tree};
 use crate::manifest::{GameManifest, MANIFEST_FILE};
+use crate::storage::{MemoryStorage, Storage};
 
 pub mod codec {
     //! `DynamicValue` <-> ABI-bytes (little-endian, fälten i deklarationsordning, utan utfyllnad).
@@ -222,9 +223,26 @@ struct FrameHost {
     delta: f32,
     input: Input,
     rng: Arc<AtomicU64>,
+    storage: SharedStorage,
+}
+
+/// The runtime's storage, shared with the host snapshot of each frame.
+type SharedStorage = Arc<Mutex<Box<dyn Storage>>>;
+
+fn storage_lock(storage: &SharedStorage) -> std::sync::MutexGuard<'_, Box<dyn Storage>> {
+    storage.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl HostApi for FrameHost {
+    fn storage_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageFault> {
+        storage_lock(&self.storage).read(key).map_err(|e| fault(&e))
+    }
+    fn storage_write(&mut self, key: &str, value: &[u8]) -> Result<(), StorageFault> {
+        storage_lock(&self.storage).write(key, value).map_err(|e| fault(&e))
+    }
+    fn storage_remove(&mut self, key: &str) -> Result<bool, StorageFault> {
+        storage_lock(&self.storage).remove(key).map_err(|e| fault(&e))
+    }
     fn time_seconds(&self) -> f64 {
         self.time
     }
@@ -253,6 +271,12 @@ impl HostApi for FrameHost {
     fn mouse_down(&self, button: u32) -> bool {
         keys::mouse_button_name(button).is_some_and(|b| self.input.mouse_is_down(b))
     }
+}
+
+/// Logs the detail of a storage failure; the module only gets the code.
+fn fault(err: &crate::storage::StorageError) -> StorageFault {
+    log::warn!("{err}");
+    err.clone().into()
 }
 
 /// En kolumn i ett systems rows-blob.
@@ -303,6 +327,7 @@ pub struct GameRuntime {
     source: Arc<dyn AssetSource>,
     /// Modulens UI-träd och klicken på väg tillbaka; delas med [`GameUiView`].
     ui: SharedUi,
+    storage: SharedStorage,
 }
 
 impl GameRuntime {
@@ -347,7 +372,15 @@ impl GameRuntime {
             world,
             source,
             ui: Arc::new(Mutex::new(UiShared::default())),
+            storage: Arc::new(Mutex::new(Box::new(MemoryStorage::new()))),
         })
+    }
+
+    /// Replaces the storage behind the module's `storage_*` imports. The default is a
+    /// [`MemoryStorage`], so nothing is kept after the process ends until a host (the
+    /// runner) sets a [`crate::storage::FileStorage`].
+    pub fn set_storage(&mut self, storage: Box<dyn Storage>) {
+        *storage_lock(&self.storage) = storage;
     }
 
     /// Sätter fröet för `random_u32`. Samma frö ger samma talföljd, så en körning kan spelas om.
@@ -406,6 +439,7 @@ impl GameRuntime {
             delta: dt,
             input: self.world.resource::<Input>().clone(),
             rng: Arc::clone(&self.rng),
+            storage: Arc::clone(&self.storage),
         };
         self.module.set_host(Box::new(host));
         let mut systems: Vec<SystemDesc> = self.module.description().systems.clone();

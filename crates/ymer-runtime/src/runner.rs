@@ -108,6 +108,21 @@ pub fn load_game_assets(
     (textures, models)
 }
 
+/// Mappen bredvid runnern där spelens lagring (`storage_*`) hamnar: `saves/<spelets namn>/`.
+pub const SAVES_DIR: &str = "saves";
+
+/// Filbaserad lagring för spelet `game_name` under `saves/` i `exe_dir`. Går mappen inte att
+/// skapa loggas ett fel och spelet får lagring i minnet i stället (inget sparas då).
+pub fn open_storage(exe_dir: &Path, game_name: &str) -> Box<dyn crate::storage::Storage> {
+    match crate::storage::FileStorage::for_game(exe_dir.join(SAVES_DIR), game_name) {
+        Ok(storage) => Box::new(storage),
+        Err(err) => {
+            log::error!("saves are disabled, could not open the storage directory: {err}");
+            Box::new(crate::storage::MemoryStorage::new())
+        }
+    }
+}
+
 /// Katalogen med den körande exe:n; `.` om den inte går att avgöra.
 pub fn exe_dir() -> PathBuf {
     std::env::current_exe()

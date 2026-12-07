@@ -165,12 +165,47 @@ size `[120, 10]`, background `#00000080`, radius 2.
 | `key_pressed` | `(code: u32) -> u32` | 1 if the key went down this frame (no auto-repeat), else 0. |
 | `mouse_position` | `(out_ptr: u32)` | Writes two little-endian `f32` (x, y in window pixels) at `out_ptr`. A pointer outside the module's memory traps. |
 | `mouse_down` | `(button: u32) -> u32` | 1 if the button is held down. 0 left, 1 right, 2 middle, 3 back, 4 forward. |
+| `storage_read` | `(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32` | Reads the value stored under a key. See "Storage". |
+| `storage_write` | `(key_ptr: u32, key_len: u32, val_ptr: u32, val_len: u32) -> i32` | Stores a value under a key, replacing any earlier one. See "Storage". |
+| `storage_remove` | `(key_ptr: u32, key_len: u32) -> i32` | Removes a key. See "Storage". |
 
 `GameRuntime::step(dt)` advances the `Time` resource by `dt` itself, then takes the snapshot, so
 `time_seconds` includes the current frame's `dt`. A host that ticks `Time` from the wall clock
 (the window) calls `step_ticked` instead. Input and time are a snapshot taken once per `step`: every system in a frame sees the same
 values. A module declares only the imports it calls; it never has to import all of them.
 Importing anything not listed here is rejected at load.
+
+### Storage
+
+Persistent key/value storage for saves and settings; the runtime never interprets the bytes.
+Additive: `ymer_abi_version` stays `1`. Host side: `ymer_runtime::storage::Storage`
+(`FileStorage`, one file per key in a directory per game, written atomically; `MemoryStorage`
+for tests and wasm). A game gets a `MemoryStorage` until the host calls
+`GameRuntime::set_storage`; `ymer-runner` uses a `FileStorage` in `saves/<game name>/` next to
+the executable. Guest side: `ymer_core::guest::storage::{read, write, remove}`.
+
+Keys are UTF-8, 1 to 128 bytes of `A-Z a-z 0-9 . _ -`, not starting with `.`. Anything else
+(including `/`, `\` and `..`) is refused, so a key cannot reach outside the game's storage.
+A value is at most 1 MiB (1 048 576 bytes); all values of one game together at most 16 MiB.
+
+Return codes (all `i32`):
+
+| Code | Meaning |
+|---|---|
+| `>= 0` | Success. `storage_read`: the value's size in bytes, which were written to `out_ptr`. `storage_write`: 0. `storage_remove`: 1 if the key existed, 0 if not. |
+| `-1` | `storage_read` only: no value under that key. |
+| `-2` | `storage_read` only: the value is larger than `out_cap`; nothing was written. |
+| `-3` | Invalid key (also a key that is not UTF-8). |
+| `-4` | Value larger than 1 MiB. |
+| `-5` | The write would take the game's storage over 16 MiB. |
+| `-6` | The storage failed (disk error), or the host has none. |
+
+Size convention for `-2`: call `storage_read` again with `out_cap = 0` (`out_ptr` is ignored).
+Nothing is written, and the return value is the value's size (or `-1`, `-3`, `-6` as above); then
+allocate that many bytes and read again. The value can change between the two calls only if the
+module itself wrote in between; calls within one system run are not interleaved with the host.
+A pointer range outside the module's memory traps, as for `mouse_position`. Writes take effect
+at once; the host does not buffer them until the end of the frame.
 
 ### Key codes
 

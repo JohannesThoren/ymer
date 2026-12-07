@@ -169,9 +169,103 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
                 }
             },
         )?;
+        link_storage(linker)?;
         Ok(())
     })();
     r.map_err(|e| wt(e, "linker"))
+}
+
+/// Kopierar `len` bytes från modulens minne. En pekare utanför minnet ger en trap.
+fn guest_bytes(c: &mut Caller<'_, Host>, ptr: u32, len: u32, what: &str) -> wasmtime::Result<Vec<u8>> {
+    let Some(Extern::Memory(m)) = c.get_export("memory") else {
+        return Err(wasmtime::Error::msg(format!("{what}: modulen saknar memory")));
+    };
+    let start = ptr as usize;
+    m.data(&*c)
+        .get(start..start.saturating_add(len as usize))
+        .map(<[u8]>::to_vec)
+        .ok_or_else(|| {
+            wasmtime::Error::msg(format!(
+                "{what}: pekaren {ptr} (längd {len}) ligger utanför modulens minne"
+            ))
+        })
+}
+
+/// Nyckeln som text, eller `None` om den inte är UTF-8 (ogiltig nyckel, inte en trap).
+fn guest_key(c: &mut Caller<'_, Host>, ptr: u32, len: u32, what: &str) -> wasmtime::Result<Option<String>> {
+    Ok(String::from_utf8(guest_bytes(c, ptr, len, what)?).ok())
+}
+
+/// ABI-tillägg: `storage_read`, `storage_write`, `storage_remove` (se `docs/abi.md`).
+fn link_storage(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    use crate::host::StorageFault;
+    const MISSING: i32 = -1;
+    const TOO_SMALL: i32 = -2;
+    linker.func_wrap(
+        "ymer",
+        "storage_read",
+        |mut c: Caller<'_, Host>, kp: u32, kl: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+            let Some(key) = guest_key(&mut c, kp, kl, "storage_read")? else {
+                return Ok(StorageFault::InvalidKey.code());
+            };
+            let value = match c.data().api.storage_read(&key) {
+                Ok(Some(v)) => v,
+                Ok(None) => return Ok(MISSING),
+                Err(fault) => return Ok(fault.code()),
+            };
+            let Ok(len) = i32::try_from(value.len()) else {
+                return Ok(StorageFault::ValueTooLarge.code());
+            };
+            // Med `cap == 0` är anropet en storleksfråga: inget skrivs.
+            if cap == 0 {
+                return Ok(len);
+            }
+            if value.len() > cap as usize {
+                return Ok(TOO_SMALL);
+            }
+            let Some(Extern::Memory(m)) = c.get_export("memory") else {
+                return Err(wasmtime::Error::msg("storage_read: modulen saknar memory"));
+            };
+            let start = out as usize;
+            match m.data_mut(&mut c).get_mut(start..start.saturating_add(value.len())) {
+                Some(dst) => {
+                    dst.copy_from_slice(&value);
+                    Ok(len)
+                }
+                None => Err(wasmtime::Error::msg(format!(
+                    "storage_read: pekaren {out} ligger utanför modulens minne"
+                ))),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "storage_write",
+        |mut c: Caller<'_, Host>, kp: u32, kl: u32, vp: u32, vl: u32| -> wasmtime::Result<i32> {
+            let Some(key) = guest_key(&mut c, kp, kl, "storage_write")? else {
+                return Ok(StorageFault::InvalidKey.code());
+            };
+            let value = guest_bytes(&mut c, vp, vl, "storage_write")?;
+            Ok(match c.data_mut().api.storage_write(&key, &value) {
+                Ok(()) => 0,
+                Err(fault) => fault.code(),
+            })
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "storage_remove",
+        |mut c: Caller<'_, Host>, kp: u32, kl: u32| -> wasmtime::Result<i32> {
+            let Some(key) = guest_key(&mut c, kp, kl, "storage_remove")? else {
+                return Ok(StorageFault::InvalidKey.code());
+            };
+            Ok(match c.data_mut().api.storage_remove(&key) {
+                Ok(existed) => i32::from(existed),
+                Err(fault) => fault.code(),
+            })
+        },
+    )?;
+    Ok(())
 }
 
 fn export<P, R>(inst: &Instance, store: &mut Store<Host>, name: &str) -> Result<TypedFunc<P, R>>

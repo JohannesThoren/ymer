@@ -61,7 +61,8 @@ OPTIONS:
         let (source, _mods) = apply_mods(source, &exe, no_mods)?;
         log::info!("loading from {label} (default archive name: {DEFAULT_ARCHIVE})");
 
-        let game = GameRuntime::load(source).context("could not load the game")?;
+        let mut game = GameRuntime::load(source).context("could not load the game")?;
+        game.set_storage(ymer_runtime::runner::open_storage(&exe, &game.manifest().name));
         let title = game.manifest().name.clone();
         log::info!("game: {title}, start scene {}", game.manifest().start_scene);
 
