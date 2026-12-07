@@ -268,7 +268,7 @@ paketering för 3DS och webben. `.pak`-formatet ska inte hindra dem.
 
 ## Plattformar och mods
 
-- **Mods är i första steget datapaket** (`ModPack`, mapp eller `.pak`): data, scener, tillgångar. Mods med kod som egen wasm-modul är öppet (beslut 6 återöppnat).
+- **Mods** (`ModPack`, mapp eller `.pak`) innehåller data, scener, tillgångar och kan innehålla kod och logik som egen wasm-modul (Johannes, 2026-12-07; se beslut 6 och E-27).
   Samma bytes fungerar på alla plattformar, och paketläsningen finns redan för
   webben (`from_pak_bytes`).
 - **Spelmodulen är en `.wasm`-fil** och är plattformsoberoende som fil, men varje
@@ -305,7 +305,7 @@ mitt-spel/
 - Mods lagras ovanpå spelets filer: det som spelet läser via värdens filfunktioner
   ger modens fil om den finns, annars spelets. Vad filerna betyder bestämmer
   spelmodulen, inte motorn.
-- Mods byter data, scener och tillgångar i första steget; mods med egen wasm-modul är öppet (beslut 6).
+- Mods byter data, scener och tillgångar och kan lägga till egna wasm-moduler med kod (beslut 6, E-27).
 - Var installerade mods ligger på disk, och hur de aktiveras, avgörs i fas 1
   utifrån `mod_store.rs` (`launcher.rs` tas bort), som jag inte har läst noga.
 
@@ -375,7 +375,7 @@ Totalt ca 58 h utan Fas 0, med stor osäkerhet.
 4. Inget pushas utan att Johannes skriver "pusha".
 5. Spelmodulen ligger inne i `game.pak`, inte som en separat fil. Kostnad om
    fel: liten, bara sökvägen i `game.ron`.
-6. (Mitt beslut, inte Johannes. Återöppnat 2026-12-07: Johannes har inte sagt att mods bara ska vara data.) Mods byter i första steget data, scener och tillgångar. Mods med kod är öppet: en mod kan leverera en egen wasm-modul med samma ABI och sandlåda (egna komponenter och system, körs efter spelets), vilket ersätter Ymer 1:s JS-hooks. Se Öppna frågor.
+6. (Beslutat av Johannes 2026-12-07.) Mods kan innehålla kod och logik, inte bara data: en mod kan leverera en egen wasm-modul med samma ABI och sandlåda (egna komponenter och system, körs efter spelets), vilket ersätter Ymer 1:s JS-hooks. Mods kan också byta data, scener och tillgångar.
    Kostnad om fel: moddare kan inte ändra spelets logik förrän senare.
 7. Wasm-motorn är `wasmtime` (finns redan) bakom ett litet gränssnitt; `wasmi`
    provas senare för plattformar utan JIT. Kostnad om fel: motorbyte senare,
@@ -472,6 +472,7 @@ sist i tabellen, nya valfria fält i `game.ron` med standardvärden), som lagrin
 | E-24 | Variabel data i komponenter | Fälttyperna `bytes` och `string` (längdprefix, högst en gräns i schemat) som scener och editor kan lagra, så att ett spelobjekts egna listor inte måste ligga i modulens osparade minne. | 8 |
 | E-25 | Editor: tilemapp och prefabs | Målarverktyg för `TileLayer`, instansiering av prefabs/scener (E-10) i vyn och inspektör för array- och entitetsfält. Rumsredigerare utanför Ymer kan ersättas först när detta finns. | 14 |
 | E-26 | Fönster och app | `quit()`, `set_window_title`, helskärm. | 2 |
+| E-27 | Mods med kod (flera moduler) | Johannes: mods ska kunna innehålla kod och logik. `mod.json` får `module` (wasm-fil i modet) och `components`-prefix. Runtimen laddar spelets modul först och därefter modens moduler, var och en i sin egen sandlåda (eget minne, bränsle och gränser). Komponenter namnrymds per modul (`<mod-id>/<Namn>`), en mod kan läsa spelets komponenter bara om spelet deklarerar dem som `public` i `ymer_describe`. System körs i ordning spel, sedan mods i id-ordning, och ordningen är dokumenterad och testad. Skyddade filer och `game`/`ymer`-kontroller gäller som förut; digesten av modens modul ingår i mod-digesten (nätanslutning jämför). En trasig eller för långsam moduls fel stänger av just den modulen med ett tydligt fel och påverkar inte spelet. Editorn visar modens system i Code-sektionen. | 24 |
 
 ### Summering
 
@@ -500,7 +501,7 @@ Johannes (jämför "Det som saknas i motorn" och öppna fråga 7).
    övriga plattformar?
 5. Måste 2.0-spel köra på webben eller 3DS, eller bara desktop?
 6. Vilka tre funktioner ska den nya editorn kunna först?
-6b. Ska mods kunna innehålla kod (egen wasm-modul med samma ABI, laddad efter spelets modul), så att Askrs JS-hooks (`pickMonster`, `think`, `onHit`) får en ersättare? Kräver: laddning av flera moduler, namnrymd för komponenter, ordning mellan system, och att digest/kompatibilitet jämförs vid nätanslutning.
+6b. (Besvarat: ja, mods kan innehålla kod och logik. Kvar att avgöra: före eller efter Askr-portningen. Mitt förslag: designen och körningen av flera moduler görs nu i 2.0, så att Askr kan använda den i sin modsteg E8.)
 7. Vilka av ljud, spelkontroller och ångra/gör om måste in i 2.0?
 8. Vad menade du med "osv" i listan över scener?
 9. Ska `game.ron` heta så och ha de fälten?
