@@ -5,7 +5,13 @@
 //! med komponenter generiskt – scenfiler, editorns inspector, WASM-ABI:t –
 //! går genom registret istället för att känna till typerna.
 
+pub mod dynamic;
 pub mod typescript;
+
+pub use dynamic::{
+    DynamicComponent, DynamicField, DynamicFields, DynamicSchema, DynamicValue, FieldType,
+};
+use dynamic::DynamicType;
 
 use std::collections::BTreeMap;
 
@@ -20,6 +26,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy)]
 pub struct ComponentType {
     pub name: &'static str,
+    /// Satt för typer som en spelmodul registrerat vid körning; då används
+    /// den här i stället för funktionspekarna nedan.
+    dynamic: Option<&'static DynamicType>,
     read: fn(&World, Entity) -> Option<Box<RawValue>>,
     write: fn(&mut World, Entity, &RawValue) -> anyhow::Result<()>,
     // JSON-vägen används av skriptlagret: JS kan inte läsa RON.
@@ -30,18 +39,32 @@ pub struct ComponentType {
 }
 
 impl ComponentType {
+    /// True för typer som registrerats med `register_dynamic`.
+    pub fn is_dynamic(&self) -> bool {
+        self.dynamic.is_some()
+    }
+
     /// Läser komponenten från en entitet som RON, eller None om den saknas.
     pub fn read(&self, world: &World, entity: Entity) -> Option<Box<RawValue>> {
+        if let Some(dynamic) = self.dynamic {
+            return dynamic.read(world, entity);
+        }
         (self.read)(world, entity)
     }
 
     /// Skriver komponenten till en entitet från RON.
     pub fn write(&self, world: &mut World, entity: Entity, value: &RawValue) -> anyhow::Result<()> {
+        if let Some(dynamic) = self.dynamic {
+            return dynamic.write(world, entity, value);
+        }
         (self.write)(world, entity, value)
     }
 
     /// Samma sak som `read`, men som JSON – gränssnittet mot skript.
     pub fn read_json(&self, world: &World, entity: Entity) -> Option<serde_json::Value> {
+        if let Some(dynamic) = self.dynamic {
+            return dynamic.read_json(world, entity);
+        }
         (self.read_json)(world, entity)
     }
 
@@ -51,15 +74,24 @@ impl ComponentType {
         entity: Entity,
         value: serde_json::Value,
     ) -> anyhow::Result<()> {
+        if let Some(dynamic) = self.dynamic {
+            return dynamic.write_json(world, entity, value);
+        }
         (self.write_json)(world, entity, value)
     }
 
     /// "Add Component" i editorn.
     pub fn insert_default(&self, world: &mut World, entity: Entity) {
+        if let Some(dynamic) = self.dynamic {
+            return dynamic.insert_default(world, entity);
+        }
         (self.insert_default)(world, entity)
     }
 
     pub fn remove(&self, world: &mut World, entity: Entity) {
+        if let Some(dynamic) = self.dynamic {
+            return dynamic.remove(world, entity);
+        }
         (self.remove)(world, entity)
     }
 }
@@ -89,6 +121,7 @@ impl TypeRegistry {
             name,
             ComponentType {
                 name,
+                dynamic: None,
                 read: |world, entity| {
                     let value = world.get::<T>(entity)?;
                     RawValue::from_rust(value).ok()
@@ -116,6 +149,65 @@ impl TypeRegistry {
             },
         );
         self
+    }
+
+    /// Registrerar en komponenttyp som bara finns vid körning, t.ex. från
+    /// en spelmodul. `default` måste ange alla fält. Ett namn som krockar
+    /// med en inbyggd typ avvisas; en tidigare dynamisk typ med samma namn
+    /// ersätts.
+    pub fn register_dynamic(
+        &mut self,
+        name: &str,
+        schema: DynamicSchema,
+        default: serde_json::Value,
+    ) -> anyhow::Result<&mut Self> {
+        use anyhow::Context as _;
+        if self.types.get(name).is_some_and(|t| !t.is_dynamic()) {
+            anyhow::bail!("component '{name}' is already a built-in type");
+        }
+        let dynamic: &'static DynamicType = Box::leak(Box::new(
+            DynamicType::new(name, schema, &default)
+                .with_context(|| format!("registering dynamic component '{name}'"))?,
+        ));
+        fn unused() -> ! {
+            unreachable!("dynamic types dispatch before the function pointers")
+        }
+        self.types.insert(
+            dynamic.name,
+            ComponentType {
+                name: dynamic.name,
+                dynamic: Some(dynamic),
+                read: |_, _| unused(),
+                write: |_, _, _| unused(),
+                read_json: |_, _| unused(),
+                write_json: |_, _, _| unused(),
+                insert_default: |_, _| unused(),
+                remove: |_, _| unused(),
+            },
+        );
+        Ok(self)
+    }
+
+    /// Som `register_dynamic`, men från en komponent i en ABI-`Description`:
+    /// `{ "name", "fields": [{ "name", "type" }], "default" }`.
+    pub fn register_dynamic_json(
+        &mut self,
+        component: &serde_json::Value,
+    ) -> anyhow::Result<&mut Self> {
+        let name = component
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("component description is missing 'name'"))?;
+        let fields = component
+            .get("fields")
+            .ok_or_else(|| anyhow::anyhow!("component '{name}': missing 'fields'"))?;
+        let schema = DynamicSchema::from_json(fields)
+            .map_err(|err| anyhow::anyhow!("component '{name}': {err:#}"))?;
+        let default = component
+            .get("default")
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("component '{name}': missing 'default'"))?;
+        self.register_dynamic(name, schema, default)
     }
 
     pub fn get(&self, name: &str) -> Option<&ComponentType> {
@@ -197,6 +289,11 @@ pub struct SceneEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u32>,
     pub components: BTreeMap<String, Box<RawValue>>,
+    /// Komponenter från typer som en spelmodul registrerat vid körning.
+    /// Egen nyckel så att en okänd sådan komponent kan ge fel i stället för
+    /// att tyst hoppas över, och så att rena motorscener ser ut som förut.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dynamic: BTreeMap<String, Box<RawValue>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -237,14 +334,20 @@ impl Scene {
         let mut scene = Scene::default();
         for entity in &entities {
             let mut components = BTreeMap::new();
+            let mut dynamic = BTreeMap::new();
             for component_type in registry.iter() {
                 if let Some(value) = component_type.read(world, *entity) {
-                    components.insert(component_type.name.to_string(), value);
+                    let target = if component_type.is_dynamic() {
+                        &mut dynamic
+                    } else {
+                        &mut components
+                    };
+                    target.insert(component_type.name.to_string(), value);
                 }
             }
 
             // Entiteter utan kända komponenter är inte värda att spara.
-            if components.is_empty() {
+            if components.is_empty() && dynamic.is_empty() {
                 continue;
             }
 
@@ -258,6 +361,7 @@ impl Scene {
                 id: index[entity],
                 parent,
                 components,
+                dynamic,
             });
         }
         scene
@@ -283,6 +387,18 @@ impl Scene {
                     log::warn!("okänd komponent '{name}' i scenen – hoppar över");
                     continue;
                 };
+                component_type.write(world, entity, value)?;
+            }
+
+            for (name, value) in &scene_entity.dynamic {
+                let component_type = registry
+                    .get(name)
+                    .filter(|t| t.is_dynamic())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "scene uses dynamic component '{name}' that no module has registered"
+                        )
+                    })?;
                 component_type.write(world, entity, value)?;
             }
 
