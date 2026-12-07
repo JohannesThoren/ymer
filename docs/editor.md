@@ -119,7 +119,8 @@ components a system reads or writes (see [abi.md](abi.md)). The editor shows thi
   an "Add component" dropdown and an `x` button on every component header.
 - The inspector's "Code" section lists the systems that run on the selected
   entity (`systems_for_entity`: it has every component in the system's `reads`
-  and `writes`, engine ones included) as `movement - reads Velocity, writes
+  and `writes`, engine ones included; a system that names no component runs
+  only on entities with at least one module component, as in the runtime) as `movement - reads Velocity, writes
   Position`, and, greyed out, systems that are exactly one component short
   (`lifetime - needs Lifetime`). A module component that no system names gets
   the hint "no system uses this component". Without a loaded schema the section
