@@ -338,3 +338,31 @@ fn step_ticked_leaves_time_to_the_host() {
     assert_eq!(rt.world().resource::<Time>().elapsed_seconds(), 0.1);
     assert!(rt.ui_document().is_some());
 }
+
+#[test]
+fn module_ui_numbers_are_range_checked() {
+    // font_size 1..=512.
+    for bad in ["0", "0.5", "513", "100000", "1e9"] {
+        let e = err_of(&format!(r#"{{"nodes":[{{"kind":"label","font_size":{bad}}}]}}"#));
+        assert!(e.contains("nodes[0]") && e.contains("font_size"), "{bad}: {e}");
+    }
+    for ok in ["1", "16", "512"] {
+        assert!(
+            parse_ui_tree(format!(r#"{{"nodes":[{{"kind":"label","font_size":{ok}}}]}}"#).as_bytes()).is_ok(),
+            "{ok}"
+        );
+    }
+    // Any number beyond +-1e6 is refused, naming the node and the field.
+    for (field, value) in [
+        ("offset", "[2000000,0]"),
+        ("offset", "[0,-1e7]"),
+        ("size", "[1e9,10]"),
+        ("padding", "[5000000,0,0,0]"),
+        ("gap", "1e7"),
+        ("radius", "1e12"),
+    ] {
+        let e = err_of(&format!(r#"{{"nodes":[{{"kind":"panel","{field}":{value}}}]}}"#));
+        assert!(e.contains("nodes[0]") && e.contains(field), "{field}: {e}");
+    }
+    assert!(parse_ui_tree(br#"{"nodes":[{"kind":"panel","offset":[1000000,-1000000]}]}"#).is_ok());
+}

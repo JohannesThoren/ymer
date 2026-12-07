@@ -244,7 +244,11 @@ impl Parser {
         }
         if let Some(v) = f.take("font_size") {
             let size = f.number("font_size", &v)?;
-            ensure!(size > 0.0, "{}: fältet \"font_size\" måste vara över 0", f.path);
+            ensure!(
+                (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size),
+                "{}: fältet \"font_size\" måste vara mellan {MIN_FONT_SIZE} och {MAX_FONT_SIZE}, fick {size}",
+                f.path
+            );
             style.font_size = size;
         }
         if let Some(v) = f.take("radius") {
@@ -361,6 +365,11 @@ struct Fields {
     path: String,
 }
 
+/// Största tillåtna belopp för ett tal i modulens UI-träd (förskjutning, storlek, marginal ...).
+const MAX_UI_NUMBER: f64 = 1.0e6;
+const MIN_FONT_SIZE: f32 = 1.0;
+const MAX_FONT_SIZE: f32 = 512.0;
+
 impl Fields {
     fn take(&mut self, name: &str) -> Option<Value> {
         self.map.remove(name)
@@ -372,7 +381,11 @@ impl Fields {
 
     fn number(&self, field: &str, v: &Value) -> Result<f32> {
         match v.as_f64() {
-            Some(n) if n.is_finite() => Ok(n as f32),
+            Some(n) if n.is_finite() && n.abs() <= MAX_UI_NUMBER => Ok(n as f32),
+            Some(n) if n.is_finite() => Err(self.err(
+                field,
+                format!("ligger utanför ±{MAX_UI_NUMBER}, fick {n}"),
+            )),
             _ => Err(self.err(field, format!("ska vara ett tal, fick {v}"))),
         }
     }
