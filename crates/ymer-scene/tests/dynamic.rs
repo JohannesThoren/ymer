@@ -233,10 +233,11 @@ fn builtin_scenes_do_not_gain_a_dynamic_key() {
 #[test]
 fn registration_validation() {
     let mut reg = registry();
-    // default missing a field
+    // a default of the wrong type is still refused
     assert!(reg
-        .register_dynamic("Bad", health_schema(), json!({ "hp": 1.0 }))
+        .register_dynamic("Bad", health_schema(), json!({ "hp": "x" }))
         .is_err());
+    assert!(reg.register_dynamic("Bad", health_schema(), json!(5)).is_err());
     // collides with built-in
     assert!(reg
         .register_dynamic("Transform", health_schema(), json!({ "hp": 1.0, "max": 1.0 }))
@@ -256,4 +257,38 @@ fn registers_from_description_json() {
         "default": { "hp": 10.0, "max": 10.0 } });
     reg.register_dynamic_json(&comp).unwrap();
     assert!(reg.get("Health").unwrap().is_dynamic());
+}
+
+#[test]
+fn a_missing_null_or_partial_default_is_filled_with_zeros() {
+    let schema = || {
+        DynamicSchema::from_json(&json!([
+            { "name": "hp", "type": "f32" },
+            { "name": "n", "type": "u32" },
+            { "name": "on", "type": "bool" },
+            { "name": "v", "type": "f32x3" },
+            { "name": "i", "type": "i32x2" }
+        ]))
+        .unwrap()
+    };
+    let zeros = json!({ "hp": 0.0, "n": 0, "on": false, "v": [0.0, 0.0, 0.0], "i": [0, 0] });
+    let mut reg = TypeRegistry::new();
+    reg.register_dynamic("Null", schema(), json!(null)).unwrap();
+    reg.register_dynamic("Empty", schema(), json!({})).unwrap();
+    reg.register_dynamic("Partial", schema(), json!({ "hp": 2.5 })).unwrap();
+    // `default` left out of the description entirely.
+    reg.register_dynamic_json(&json!({ "name": "Absent", "fields": [{ "name": "hp", "type": "f32" }] }))
+        .unwrap();
+
+    let mut world = World::new();
+    for (name, expected) in [
+        ("Null", zeros.clone()),
+        ("Empty", zeros.clone()),
+        ("Partial", json!({ "hp": 2.5, "n": 0, "on": false, "v": [0.0, 0.0, 0.0], "i": [0, 0] })),
+        ("Absent", json!({ "hp": 0.0 })),
+    ] {
+        let e = world.spawn_empty().id();
+        reg.get(name).unwrap().insert_default(&mut world, e);
+        assert_eq!(reg.get(name).unwrap().read_json(&world, e).unwrap(), expected, "{name}");
+    }
 }

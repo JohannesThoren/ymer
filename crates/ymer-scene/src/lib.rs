@@ -151,7 +151,7 @@ impl TypeRegistry {
     }
 
     /// Registrerar en komponenttyp som bara finns vid körning, t.ex. från
-    /// en spelmodul. `default` måste ange alla fält. Ett namn som krockar
+    /// en spelmodul. Saknade fält i `default` (eller ett `null`) blir noll. Ett namn som krockar
     /// med en inbyggd typ avvisas; en tidigare dynamisk typ med samma namn
     /// ersätts.
     pub fn register_dynamic(
@@ -202,10 +202,11 @@ impl TypeRegistry {
             .ok_or_else(|| anyhow::anyhow!("component '{name}': missing 'fields'"))?;
         let schema = DynamicSchema::from_json(fields)
             .map_err(|err| anyhow::anyhow!("component '{name}': {err:#}"))?;
+        // Saknas `default` fylls fälten med nollor (se `DynamicType::new`).
         let default = component
             .get("default")
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("component '{name}': missing 'default'"))?;
+            .unwrap_or(serde_json::Value::Null);
         self.register_dynamic(name, schema, default)
     }
 

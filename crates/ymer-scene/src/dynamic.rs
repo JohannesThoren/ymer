@@ -288,10 +288,32 @@ impl DynamicType {
             schema,
             default: DynamicFields::default(),
         };
+        // Ett saknat, null eller delvis `default` fylls ut med nollor per fälttyp.
+        let zeros = this.zeros();
+        let empty = Value::Object(Default::default());
+        let given = if default.is_null() { &empty } else { default };
         this.default = this
-            .parse(default, None)
+            .parse(given, Some(&zeros))
             .context("invalid default value")?;
         Ok(this)
+    }
+
+    /// Nollvärde för varje fält i schemat.
+    fn zeros(&self) -> DynamicFields {
+        let mut out = DynamicFields::default();
+        for field in &self.schema.fields {
+            let zero = match field.ty {
+                FieldType::F32 => DynamicValue::F32(0.0),
+                FieldType::I32 => DynamicValue::I32(0),
+                FieldType::U32 => DynamicValue::U32(0),
+                FieldType::Bool => DynamicValue::Bool(false),
+                FieldType::F32s(n) => DynamicValue::F32s(vec![0.0; n as usize]),
+                FieldType::I32s(n) => DynamicValue::I32s(vec![0; n as usize]),
+                FieldType::U32s(n) => DynamicValue::U32s(vec![0; n as usize]),
+            };
+            out.0.insert(field.name.clone(), zero);
+        }
+        out
     }
 
     /// Validerar JSON mot schemat. Saknade fält tas från `base`; utan `base`

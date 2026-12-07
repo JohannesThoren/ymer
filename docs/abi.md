@@ -31,6 +31,8 @@ memory (`u32`). Status: draft for 2.0, subject to change until `format` 1 is rel
 }
 ```
 
+`default` may be left out, `null` or partial: missing fields become zero (`0`, `false`, zero arrays).
+
 Field types (fixed size, 4 bytes each unless an array): `f32`, `i32`, `u32`,
 `bool` (stored as `u32` 0/1), and `[f32; N]`, `[i32; N]`, `[u32; N]` with `N` from 1 to 16
 written as `"f32x3"`, `"i32x2"` and so on. A component's binary layout is its fields in
@@ -147,7 +149,7 @@ and must be 1. Unknown fields are errors (strict). Limits: 1 MiB, 2000 nodes, de
 | `padding` | all | number, `[horizontal, vertical]` or `[left, top, right, bottom]` |
 | `gap`, `radius` | all | number >= 0 |
 | `color`, `background` | all | text colour; background fill. `"#rrggbb"` or `"#rrggbbaa"` |
-| `font_size` | all | number > 0 (default 16) |
+| `font_size` | all | number from 1 to 512 (default 16); every UI number must be within +-1e6 |
 | `text_align` | all | `start`, `center`, `middle` |
 | `align`, `justify` | all | `start`/`center`/`end`/`stretch`; `start`/`center`/`end`/`space_between` |
 | `visible`, `hit_test`, `clip` | all | bool. Labels, images, bars and spacers do not take clicks by default; panels with a `background` and buttons do, and block the pointer from the game |
