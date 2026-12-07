@@ -177,10 +177,12 @@ fn time_and_delta_come_from_time_resource_and_step() {
     rt.world_mut()
         .resource_mut::<Time>()
         .advance_by(std::time::Duration::from_millis(2500));
+    // `step` advances `Time` itself (the module sees the time after this frame's advance).
     rt.step(0.25).unwrap();
     let p = probe(&mut rt);
-    assert_eq!(f32::from_bits(p[0]), 2.5);
+    assert_eq!(f32::from_bits(p[0]), 2.75);
     assert_eq!(f32::from_bits(p[1]), 0.25);
+    assert_eq!(rt.world().resource::<Time>().elapsed_seconds(), 2.75);
 }
 
 #[test]

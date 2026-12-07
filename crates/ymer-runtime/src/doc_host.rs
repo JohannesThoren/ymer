@@ -55,6 +55,10 @@ impl DocumentView for WithConsole<'_> {
         self.console.handle(world, events);
         self.game.handle(world, events);
     }
+
+    fn viewport(&mut self, viewport: Rect) {
+        self.game.viewport(viewport);
+    }
 }
 
 /// Vad spelet implementerar.
@@ -63,6 +67,9 @@ pub trait DocumentView {
     fn document(&mut self, world: &mut World) -> Option<Document>;
     /// Klick och andra händelser från dokumentet som `document` just gav.
     fn handle(&mut self, world: &mut World, events: &Events);
+    /// Vyns storlek i logiska punkter, innan `document` anropas den här framen. Vyer som
+    /// bygger sitt träd efter fönstrets storlek (spelmodulens UI) läser den; standard gör inget.
+    fn viewport(&mut self, _viewport: Rect) {}
 }
 
 /// Ligger i världen medan en [`DocumentView`] används.
@@ -173,6 +180,7 @@ pub fn run_ui_frame_with_input(
     input: &ymer_ui::Input,
     text: &dyn TextMeasure,
 ) -> Option<DrawList> {
+    view.viewport(viewport);
     let Some(mut document) = view.document(world) else {
         *state = State::default();
         set_focus(world, false, false);

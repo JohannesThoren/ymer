@@ -1,0 +1,495 @@
+//! UI över modulgränsen: modulen lämnar ett UI-träd som JSON (`ymer_ui`, se `docs/abi.md`),
+//! runtimen bygger ett `ymer-ui`-träd av det, ritar det och skickar tillbaka klick.
+//!
+//! [`parse_ui_tree`] är hela schemat och dess validering. Fel namnger noden och fältet och
+//! ger aldrig panik. [`GameUiView`] är den `DocumentView` som fönstret (`DocHost`) ritar;
+//! den delar tillstånd med [`crate::game_runtime::GameRuntime`] som bygger trädet varje
+//! bildruta och läser klicken nästa gång.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use anyhow::{Result, anyhow, bail, ensure};
+use bevy_ecs::prelude::World;
+use serde_json::{Map, Value};
+use ymer_ui::prelude::*;
+use ymer_ui::style::NineSlice;
+
+use crate::doc_host::DocumentView;
+
+/// Schemaversionen i fältet `version`.
+pub const UI_SCHEMA_VERSION: u64 = 1;
+/// Högsta antal noder i ett träd.
+pub const MAX_NODES: usize = 2000;
+/// Högsta djup (toppnoderna har djup 1).
+pub const MAX_DEPTH: usize = 24;
+/// Största JSON-blob som tas emot, i byte.
+pub const MAX_BYTES: usize = 1 << 20;
+
+/// Namnet på rotnoden runtimen lägger runt modulens toppnoder.
+pub const ROOT_ID: &str = "ymer_ui_root";
+
+// ------------------------------------------------------------------ delat tillstånd
+
+#[derive(Default)]
+pub(crate) struct UiShared {
+    pub document: Option<Document>,
+    pub clicks: Vec<String>,
+    /// Senaste vyn i logiska punkter, om fönstret har gett den.
+    pub viewport: Option<[f32; 2]>,
+}
+
+pub(crate) type SharedUi = Arc<Mutex<UiShared>>;
+
+pub(crate) fn lock(shared: &SharedUi) -> MutexGuard<'_, UiShared> {
+    shared.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Fönstrets vy över modulens UI. Skapas av `GameRuntime::ui_view`.
+#[derive(Clone)]
+pub struct GameUiView {
+    pub(crate) shared: SharedUi,
+}
+
+impl DocumentView for GameUiView {
+    fn document(&mut self, _: &mut World) -> Option<Document> {
+        lock(&self.shared).document.clone()
+    }
+
+    fn handle(&mut self, _: &mut World, events: &Events) {
+        if !events.clicked.is_empty() {
+            lock(&self.shared).clicks.extend(events.clicked.iter().cloned());
+        }
+    }
+
+    fn viewport(&mut self, viewport: Rect) {
+        lock(&self.shared).viewport = Some([viewport.width, viewport.height]);
+    }
+}
+
+// ------------------------------------------------------------------ schema
+
+/// Standardvärden som gör en knapp, en stapel eller en panel användbar utan stil.
+const BUTTON_BG: Color = Color::rgb(0.24, 0.29, 0.40);
+const BAR_BG: Color = Color::rgba(0.0, 0.0, 0.0, 0.5);
+const BAR_FILL: Color = Color::rgb(0.29, 0.64, 0.87);
+
+/// Tolkar modulens JSON till ett nodträd: en helskärms-`stack`-panel (`ROOT_ID`) som bär
+/// toppnoderna, var och en placerad med sitt `anchor`.
+///
+/// ```json
+/// { "version": 1, "nodes": [ { "kind": "label", "text": "Hej", "anchor": "top_left" } ] }
+/// ```
+///
+/// Varje nod har `kind` (`panel`, `row`, `column`, `label`, `button`, `image`, `bar`,
+/// `spacer`) och valfria fält; okända fält är fel. Se `docs/abi.md` för hela listan.
+pub fn parse_ui_tree(json: &[u8]) -> Result<Node> {
+    ensure!(
+        json.len() <= MAX_BYTES,
+        "UI-trädet är {} byte, gränsen är {MAX_BYTES}",
+        json.len()
+    );
+    let value: Value = serde_json::from_slice(json).map_err(|e| anyhow!("ogiltig JSON: {e}"))?;
+    let Value::Object(mut top) = value else {
+        bail!("roten måste vara ett objekt med fältet \"nodes\"");
+    };
+    if let Some(v) = top.remove("version") {
+        ensure!(
+            v.as_u64() == Some(UI_SCHEMA_VERSION),
+            "fältet \"version\": förväntade {UI_SCHEMA_VERSION}, fick {v}"
+        );
+    }
+    let Some(nodes) = top.remove("nodes") else {
+        bail!("fältet \"nodes\" saknas");
+    };
+    if let Some(extra) = top.keys().next() {
+        bail!("okänt fält {extra:?} i roten");
+    }
+    let Value::Array(nodes) = nodes else {
+        bail!("fältet \"nodes\" måste vara en lista");
+    };
+    let mut parser = Parser::default();
+    let mut children = Vec::new();
+    for (i, node) in nodes.iter().enumerate() {
+        children.push(parser.node(node, &format!("nodes[{i}]"), 1)?);
+    }
+    Ok(Node::panel().with_id(ROOT_ID).with_style(
+        Style::stack()
+            .with_size(Size::Fill, Size::Fill)
+            .without_hit_test(),
+    )
+    .with_children(children))
+}
+
+#[derive(Default)]
+struct Parser {
+    count: usize,
+    ids: HashSet<String>,
+}
+
+const KINDS: &[&str] = &[
+    "panel", "row", "column", "label", "button", "image", "bar", "spacer",
+];
+
+impl Parser {
+    fn node(&mut self, value: &Value, path: &str, depth: usize) -> Result<Node> {
+        let Value::Object(map) = value else {
+            bail!("{path}: en nod måste vara ett objekt");
+        };
+        self.count += 1;
+        ensure!(self.count <= MAX_NODES, "{path}: fler än {MAX_NODES} noder");
+        ensure!(depth <= MAX_DEPTH, "{path}: djupare än {MAX_DEPTH} nivåer");
+        let mut f = Fields {
+            map: map.clone(),
+            path: path.to_string(),
+        };
+
+        let kind = match f.take("kind") {
+            Some(Value::String(k)) if KINDS.contains(&k.as_str()) => k,
+            Some(other) => bail!(
+                "{}: fältet \"kind\" ska vara en av {KINDS:?}, fick {other}",
+                f.path
+            ),
+            None => bail!("{}: fältet \"kind\" saknas", f.path),
+        };
+        let id = match f.take("id") {
+            Some(Value::String(s)) => s,
+            Some(other) => bail!("{}: fältet \"id\" ska vara en sträng, fick {other}", f.path),
+            None => String::new(),
+        };
+        if !id.is_empty() {
+            f.path = format!("{path} ({id:?})");
+            ensure!(self.ids.insert(id.clone()), "{}: id:t används redan", f.path);
+        }
+
+        let mut style = match kind.as_str() {
+            "row" => Style::row(),
+            "column" | "panel" | "spacer" => Style::column(),
+            "button" => Style::default()
+                .with_background(BUTTON_BG)
+                .with_padding(Edges::new(12.0, 12.0, 6.0, 6.0))
+                .with_text_align(TextAlign::Center)
+                .with_radius(4.0),
+            "bar" => Style::default()
+                .with_size(Size::Fixed(120.0), Size::Fixed(10.0))
+                .with_background(BAR_BG)
+                .with_radius(2.0),
+            _ => Style::default(),
+        };
+        // Etiketter, bilder och staplar tar inte klick som standard (spelet bakom ska nås).
+        if matches!(kind.as_str(), "label" | "image" | "bar" | "spacer") {
+            style.hit_test = false;
+        }
+
+        // Fält som bara gäller vissa nodslag.
+        let text = f.take("text");
+        let image = f.take("image");
+        let value_field = f.take("value");
+        let fill = f.take("fill");
+        let layout = f.take("layout");
+        let children = f.take("children");
+        let only = |present: bool, field: &str, kinds: &[&str], f: &Fields| -> Result<()> {
+            ensure!(
+                !present || kinds.contains(&kind.as_str()),
+                "{}: fältet {field:?} gäller bara för {kinds:?}, inte {kind:?}",
+                f.path
+            );
+            Ok(())
+        };
+        only(text.is_some(), "text", &["label", "button"], &f)?;
+        only(image.is_some(), "image", &["image"], &f)?;
+        only(value_field.is_some(), "value", &["bar"], &f)?;
+        only(fill.is_some(), "fill", &["bar"], &f)?;
+        only(layout.is_some(), "layout", &["panel"], &f)?;
+        only(children.is_some(), "children", &["panel", "row", "column"], &f)?;
+
+        // Gemensamma stilfält.
+        if let Some(v) = f.take("anchor") {
+            style.anchor = f.choice(
+                "anchor",
+                &v,
+                &[
+                    ("top_left", Anchor::TopLeft),
+                    ("top_center", Anchor::TopCenter),
+                    ("top_right", Anchor::TopRight),
+                    ("center_left", Anchor::CenterLeft),
+                    ("center", Anchor::Center),
+                    ("center_right", Anchor::CenterRight),
+                    ("bottom_left", Anchor::BottomLeft),
+                    ("bottom_center", Anchor::BottomCenter),
+                    ("bottom_right", Anchor::BottomRight),
+                ],
+            )?;
+        }
+        if let Some(v) = f.take("offset") {
+            let [x, y] = f.pair("offset", &v)?;
+            style.offset = Vec2::new(f.number("offset", &x)?, f.number("offset", &y)?);
+        }
+        if let Some(v) = f.take("size") {
+            let [w, h] = f.pair("size", &v)?;
+            style.width = f.size_axis(&w)?;
+            style.height = f.size_axis(&h)?;
+        }
+        if let Some(v) = f.take("padding") {
+            style.padding = f.edges("padding", &v)?;
+        }
+        if let Some(v) = f.take("gap") {
+            style.gap = f.non_negative("gap", &v)?;
+        }
+        if let Some(v) = f.take("color") {
+            style.color = f.color("color", &v)?;
+        }
+        if let Some(v) = f.take("background") {
+            style.background = Some(f.color("background", &v)?);
+        }
+        if let Some(v) = f.take("font_size") {
+            let size = f.number("font_size", &v)?;
+            ensure!(size > 0.0, "{}: fältet \"font_size\" måste vara över 0", f.path);
+            style.font_size = size;
+        }
+        if let Some(v) = f.take("radius") {
+            style.radius = f.non_negative("radius", &v)?;
+        }
+        if let Some(v) = f.take("text_align") {
+            style.text_align = f.choice(
+                "text_align",
+                &v,
+                &[
+                    ("start", TextAlign::Start),
+                    ("center", TextAlign::Center),
+                    ("middle", TextAlign::Middle),
+                ],
+            )?;
+        }
+        if let Some(v) = f.take("align") {
+            style.align = f.choice(
+                "align",
+                &v,
+                &[
+                    ("start", Align::Start),
+                    ("center", Align::Center),
+                    ("end", Align::End),
+                    ("stretch", Align::Stretch),
+                ],
+            )?;
+        }
+        if let Some(v) = f.take("justify") {
+            style.justify = f.choice(
+                "justify",
+                &v,
+                &[
+                    ("start", Justify::Start),
+                    ("center", Justify::Center),
+                    ("end", Justify::End),
+                    ("space_between", Justify::SpaceBetween),
+                ],
+            )?;
+        }
+        if let Some(v) = f.take("visible") {
+            style.visible = f.boolean("visible", &v)?;
+        }
+        if let Some(v) = f.take("hit_test") {
+            style.hit_test = f.boolean("hit_test", &v)?;
+        }
+        if let Some(v) = f.take("clip") {
+            style.clip = f.boolean("clip", &v)?;
+        }
+        if let Some(v) = f.take("nine_slice") {
+            style.background_image = Some(f.nine_slice(&v)?);
+        }
+        if let Some(v) = layout {
+            style.layout = f.choice(
+                "layout",
+                &v,
+                &[
+                    ("column", Layout::Column),
+                    ("row", Layout::Row),
+                    ("stack", Layout::Stack),
+                    ("wrap", Layout::Wrap),
+                ],
+            )?;
+        }
+
+        if let Some(extra) = f.map.keys().next() {
+            bail!("{}: okänt fält {extra:?}", f.path);
+        }
+
+        let mut node = match kind.as_str() {
+            "label" => Node::label(f.string("text", text, "")?),
+            "button" => {
+                ensure!(!id.is_empty(), "{}: en knapp måste ha ett id", f.path);
+                Node::button("", f.string("text", text, "")?)
+            }
+            "image" => {
+                let source = f.string("image", image, "")?;
+                ensure!(!source.is_empty(), "{}: fältet \"image\" saknas", f.path);
+                Node::image(source)
+            }
+            "bar" => {
+                let v = match value_field {
+                    Some(v) => f.number("value", &v)?,
+                    None => 0.0,
+                };
+                let fill = match fill {
+                    Some(v) => f.color("fill", &v)?,
+                    None => BAR_FILL,
+                };
+                Node::bar(v.clamp(0.0, 1.0), fill)
+            }
+            "spacer" => Node::spacer(),
+            _ => Node::panel(),
+        }
+        .with_id(id)
+        .with_style(style);
+
+        if let Some(children) = children {
+            let Value::Array(list) = children else {
+                bail!("{}: fältet \"children\" måste vara en lista", f.path);
+            };
+            for (i, child) in list.iter().enumerate() {
+                node.children
+                    .push(self.node(child, &format!("{path}.children[{i}]"), depth + 1)?);
+            }
+        }
+        Ok(node)
+    }
+}
+
+/// Fälten i ett nodobjekt; det som tas ur kartan är tolkat, resten är okänt.
+struct Fields {
+    map: Map<String, Value>,
+    path: String,
+}
+
+impl Fields {
+    fn take(&mut self, name: &str) -> Option<Value> {
+        self.map.remove(name)
+    }
+
+    fn err(&self, field: &str, msg: impl std::fmt::Display) -> anyhow::Error {
+        anyhow!("{}: fältet {field:?} {msg}", self.path)
+    }
+
+    fn number(&self, field: &str, v: &Value) -> Result<f32> {
+        match v.as_f64() {
+            Some(n) if n.is_finite() => Ok(n as f32),
+            _ => Err(self.err(field, format!("ska vara ett tal, fick {v}"))),
+        }
+    }
+
+    fn non_negative(&self, field: &str, v: &Value) -> Result<f32> {
+        let n = self.number(field, v)?;
+        ensure!(n >= 0.0, "{}: fältet {field:?} får inte vara negativt, fick {n}", self.path);
+        Ok(n)
+    }
+
+    fn boolean(&self, field: &str, v: &Value) -> Result<bool> {
+        v.as_bool()
+            .ok_or_else(|| self.err(field, format!("ska vara true eller false, fick {v}")))
+    }
+
+    fn string(&self, field: &str, v: Option<Value>, default: &str) -> Result<String> {
+        match v {
+            None => Ok(default.to_string()),
+            Some(Value::String(s)) => Ok(s),
+            Some(other) => Err(self.err(field, format!("ska vara en sträng, fick {other}"))),
+        }
+    }
+
+    fn color(&self, field: &str, v: &Value) -> Result<Color> {
+        v.as_str()
+            .and_then(Color::from_hex)
+            .ok_or_else(|| self.err(field, format!("ska vara en färg som \"#rrggbb\" eller \"#rrggbbaa\", fick {v}")))
+    }
+
+    fn choice<T: Copy>(&self, field: &str, v: &Value, options: &[(&str, T)]) -> Result<T> {
+        let found = v
+            .as_str()
+            .and_then(|s| options.iter().find(|(name, _)| *name == s));
+        match found {
+            Some((_, value)) => Ok(*value),
+            None => {
+                let names: Vec<&str> = options.iter().map(|(n, _)| *n).collect();
+                Err(self.err(field, format!("ska vara en av {names:?}, fick {v}")))
+            }
+        }
+    }
+
+    fn pair(&self, field: &str, v: &Value) -> Result<[Value; 2]> {
+        match v.as_array().map(Vec::as_slice) {
+            Some([a, b]) => Ok([a.clone(), b.clone()]),
+            _ => Err(self.err(field, format!("ska vara en lista med två element, fick {v}"))),
+        }
+    }
+
+    /// `"auto"`, `"fill"`, `"50%"` eller ett tal i pixlar.
+    fn size_axis(&self, v: &Value) -> Result<Size> {
+        match v {
+            Value::String(s) if s == "auto" => Ok(Size::Auto),
+            Value::String(s) if s == "fill" => Ok(Size::Fill),
+            Value::String(s) if s.ends_with('%') => {
+                let pct: f32 = s[..s.len() - 1]
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|p: &f32| p.is_finite() && (0.0..=100.0).contains(p))
+                    .ok_or_else(|| self.err("size", format!("har en ogiltig procentsats {v}")))?;
+                Ok(Size::Fraction(pct / 100.0))
+            }
+            Value::Number(_) => Ok(Size::Fixed(self.non_negative("size", v)?)),
+            _ => Err(self.err(
+                "size",
+                format!("ska vara ett tal, \"auto\", \"fill\" eller \"NN%\", fick {v}"),
+            )),
+        }
+    }
+
+    /// Ett tal (alla sidor), `[horisontellt, vertikalt]` eller `[vänster, upp, höger, ner]`.
+    fn edges(&self, field: &str, v: &Value) -> Result<Edges> {
+        match v {
+            Value::Number(_) => Ok(Edges::all(self.non_negative(field, v)?)),
+            Value::Array(a) => {
+                let n: Vec<f32> = a
+                    .iter()
+                    .map(|x| self.non_negative(field, x))
+                    .collect::<Result<_>>()?;
+                match n.as_slice() {
+                    [h, v] => Ok(Edges::new(*h, *h, *v, *v)),
+                    [l, t, r, b] => Ok(Edges::new(*l, *r, *t, *b)),
+                    _ => Err(self.err(field, "ska ha ett, två eller fyra tal")),
+                }
+            }
+            _ => Err(self.err(field, format!("ska vara ett tal eller en lista, fick {v}"))),
+        }
+    }
+
+    fn nine_slice(&self, v: &Value) -> Result<NineSlice> {
+        let Value::Object(m) = v else {
+            return Err(self.err("nine_slice", "ska vara ett objekt"));
+        };
+        if let Some(extra) = m.keys().find(|k| !["image", "size", "border"].contains(&k.as_str())) {
+            return Err(self.err("nine_slice", format!("har okänt fält {extra:?}")));
+        }
+        let Some(Value::String(image)) = m.get("image") else {
+            return Err(self.err("nine_slice", "saknar \"image\" (ett texturnamn)"));
+        };
+        let size = m
+            .get("size")
+            .ok_or_else(|| self.err("nine_slice", "saknar \"size\" ([bredd, höjd] i bildpixlar)"))?;
+        let [w, h] = self.pair("nine_slice.size", size)?;
+        let (w, h) = (
+            self.non_negative("nine_slice.size", &w)?,
+            self.non_negative("nine_slice.size", &h)?,
+        );
+        let border = m
+            .get("border")
+            .ok_or_else(|| self.err("nine_slice", "saknar \"border\" (kantbredd i bildpixlar)"))?;
+        let border = self.non_negative("nine_slice.border", border)?;
+        ensure!(
+            border * 2.0 <= w.min(h) && w > 0.0 && h > 0.0,
+            "{}: fältet \"nine_slice\": border {border} ryms inte i bilden {w}x{h}",
+            self.path
+        );
+        Ok(NineSlice::new(image.clone(), (w, h), border))
+    }
+}

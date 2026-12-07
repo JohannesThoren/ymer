@@ -42,6 +42,30 @@ pub enum Command {
     },
 }
 
+/// Det modulen får veta inför `ymer_ui`: vyns storlek (logiska punkter), skala och
+/// id:n på de noder som klickades sedan förra framen.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct UiInput<'a> {
+    pub viewport: [f32; 2],
+    pub scale: f32,
+    pub clicked: &'a [String],
+}
+
+/// Kodar [`UiInput`] som UI-indata-blobben: `f32 width, f32 height, f32 scale,
+/// u32 click_count`, sedan per klick `u32 len` och UTF-8-bytes. Little-endian.
+pub fn encode_ui_input(input: &UiInput) -> Vec<u8> {
+    let mut out = Vec::new();
+    for v in [input.viewport[0], input.viewport[1], input.scale] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&(input.clicked.len() as u32).to_le_bytes());
+    for id in input.clicked {
+        out.extend_from_slice(&(id.len() as u32).to_le_bytes());
+        out.extend_from_slice(id.as_bytes());
+    }
+    out
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemOutput {
     /// Samma storlek och ordning som indata-rows-blobben.
@@ -91,6 +115,34 @@ impl GameModule {
     /// Hämtar och tömmer loggmeddelanden som modulen skickat via `ymer.log`.
     pub fn take_logs(&mut self) -> Vec<LogMessage> {
         self.guest.take_logs()
+    }
+
+    /// Har modulen exporten `ymer_ui`? (Se `docs/abi.md`.)
+    pub fn has_ui(&self) -> bool {
+        self.guest.has_ui()
+    }
+
+    /// Anropar `ymer_ui` en gång med indata-blobben (se [`encode_ui_input`]) och ger
+    /// modulens UI-träd som rå JSON. `None` om modulen saknar exporten; en tom vektor
+    /// betyder att modulen inte visar något den här framen.
+    pub fn run_ui(&mut self, dt: f32, input: &[u8]) -> Result<Option<Vec<u8>>> {
+        if !self.guest.has_ui() {
+            return Ok(None);
+        }
+        let in_len = u32::try_from(input.len()).context("UI-indatat är för stort")?;
+        let ptr = self.guest.alloc(in_len)?;
+        self.guest.write_memory(ptr, input)?;
+        let packed = self.guest.run_ui(dt, ptr, in_len);
+        let freed = self.guest.dealloc(ptr, in_len);
+        let packed = packed?;
+        freed?;
+        let (optr, olen) = unpack(packed);
+        if olen == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let blob = self.guest.read_memory(optr, olen)?;
+        self.guest.dealloc(optr, olen)?;
+        Ok(Some(blob))
     }
 
     /// Kör system `id` med en rows-blob (se [`crate::rows`]).

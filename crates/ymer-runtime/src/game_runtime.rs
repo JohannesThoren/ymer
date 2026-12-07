@@ -5,8 +5,9 @@
 //! modulens system mot världen: entiteter med systemets komponenter blir en
 //! rows-blob, modulen skriver tillbaka värden och kommandon, runtimen tillämpar dem.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use bevy_ecs::prelude::*;
@@ -16,8 +17,12 @@ use ymer_core::{
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
 use ymer_script::rows::{RowsBuilder, parse_rows};
 use ymer_core::keys;
-use ymer_script::{Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, SystemDesc};
+use ymer_script::{
+    Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, SystemDesc, UiInput, encode_ui_input,
+};
+use ymer_ui::Document;
 
+use crate::game_ui::{GameUiView, SharedUi, UiShared, lock, parse_ui_tree};
 use crate::manifest::{GameManifest, MANIFEST_FILE};
 
 pub mod codec {
@@ -296,6 +301,8 @@ pub struct GameRuntime {
     registry: TypeRegistry,
     world: World,
     source: Arc<dyn AssetSource>,
+    /// Modulens UI-träd och klicken på väg tillbaka; delas med [`GameUiView`].
+    ui: SharedUi,
 }
 
 impl GameRuntime {
@@ -339,6 +346,7 @@ impl GameRuntime {
             registry,
             world,
             source,
+            ui: Arc::new(Mutex::new(UiShared::default())),
         })
     }
 
@@ -372,11 +380,26 @@ impl GameRuntime {
         &self.manifest
     }
 
-    /// Kör modulens system i id-ordning, ett anrop per system. Handle-tabellen
-    /// (index = ABI-entitets-id) byggs om inför varje system, eftersom ett
+    /// Advancerar `Time` med `dt` sekunder och kör sedan en bildruta: modulens system i
+    /// id-ordning, ett anrop per system, och sist modulens UI (`ymer_ui`) om den har något.
+    /// Modulen ser tiden *efter* advanceringen, som när fönstret tickar klockan före steget.
+    /// Handle-tabellen (index = ABI-entitets-id) byggs om inför varje system, eftersom ett
     /// tidigare systems kommandon kan ha spawnat eller tagit bort entiteter.
     /// Vid fel är världen orörd för det systemet; tidigare system är redan tillämpade.
     pub fn step(&mut self, dt: f32) -> Result<()> {
+        let delta = Duration::try_from_secs_f32(dt.max(0.0)).unwrap_or(Duration::ZERO);
+        self.world.resource_mut::<Time>().advance_by(delta);
+        self.run_frame(dt)
+    }
+
+    /// Som [`GameRuntime::step`], men för en värd som redan har tickat `Time` (fönstret gör
+    /// det mot väggklockan): `Time` rörs inte och `dt` är dess senaste delta.
+    pub fn step_ticked(&mut self) -> Result<()> {
+        let dt = self.world.resource::<Time>().delta_seconds();
+        self.run_frame(dt)
+    }
+
+    fn run_frame(&mut self, dt: f32) -> Result<()> {
         // En ögonblicksbild per bildruta: alla system ser samma tid och samma indata.
         let host = FrameHost {
             time: f64::from(self.world.resource::<Time>().elapsed_seconds()),
@@ -392,7 +415,79 @@ impl GameRuntime {
             self.drain_logs();
             result.with_context(|| format!("systemet {:?} (id {})", sys.name, sys.id))?;
         }
+        let ui = self.run_ui(dt);
+        self.drain_logs();
+        ui
+    }
+
+    /// Anropar `ymer_ui` med klicken sedan förra bildrutan och byter ut UI-trädet. Ett
+    /// ogiltigt träd är ett fel och det förra trädet ligger kvar.
+    fn run_ui(&mut self, dt: f32) -> Result<()> {
+        if !self.module.has_ui() {
+            return Ok(());
+        }
+        let (clicked, viewport) = {
+            let mut ui = lock(&self.ui);
+            (std::mem::take(&mut ui.clicks), ui.viewport)
+        };
+        let screen = self
+            .world
+            .get_resource::<ymer_core::Screen>()
+            .map_or([0.0, 0.0], |s| [s.size.x, s.size.y]);
+        let viewport = viewport.unwrap_or(screen);
+        let scale = if viewport[0] > 0.0 && screen[0] > 0.0 {
+            screen[0] / viewport[0]
+        } else {
+            1.0
+        };
+        let blob = encode_ui_input(&UiInput {
+            viewport,
+            scale,
+            clicked: &clicked,
+        });
+        let out = self.module.run_ui(dt, &blob).context("ymer_ui")?;
+        let document = match out {
+            None => return Ok(()),
+            Some(json) if json.is_empty() => None,
+            Some(json) => Some(Document::new(
+                parse_ui_tree(&json).context("ymer_ui lämnade ett ogiltigt UI-träd")?,
+            )),
+        };
+        lock(&self.ui).document = document;
         Ok(())
+    }
+
+    /// Modulens senaste UI-träd (helskärms-`stack` med modulens toppnoder), om den visar något.
+    pub fn ui_document(&self) -> Option<Document> {
+        lock(&self.ui).document.clone()
+    }
+
+    /// Vyn fönstret ritar. Den delar tillstånd med runtimen: klick som den ser levereras
+    /// till modulens `ymer_ui` i nästa `step`. Kan klonas fritt.
+    pub fn ui_view(&self) -> GameUiView {
+        GameUiView {
+            shared: Arc::clone(&self.ui),
+        }
+    }
+
+    /// Lägger ett klick på nod `id` i kön, som om vyn sett det (för headless och tester).
+    pub fn queue_ui_click(&mut self, id: impl Into<String>) {
+        lock(&self.ui).clicks.push(id.into());
+    }
+
+    /// Klick som väntar på nästa `step`.
+    pub fn pending_ui_clicks(&self) -> Vec<String> {
+        lock(&self.ui).clicks.clone()
+    }
+
+    /// Vyns storlek i logiska punkter, om fönstret eller [`GameRuntime::set_ui_viewport`] gett den.
+    pub fn ui_viewport(&self) -> Option<[f32; 2]> {
+        lock(&self.ui).viewport
+    }
+
+    /// Anger vyns storlek utan fönster (headless). Fönstret skriver över den varje bildruta.
+    pub fn set_ui_viewport(&mut self, size: [f32; 2]) {
+        lock(&self.ui).viewport = Some(size);
     }
 
     fn run_one(&mut self, sys: &SystemDesc, dt: f32) -> Result<()> {

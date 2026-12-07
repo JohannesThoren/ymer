@@ -19,6 +19,9 @@
 
 use std::cell::RefCell;
 
+pub mod ui;
+pub use ui::{Anchor, Ui, UiCtx, UiNode};
+
 // ------------------------------------------------------------------ typer
 
 /// Fälttyp i en komponent. Alla fält är 4 byte per element, utan padding.
@@ -193,7 +196,11 @@ pub struct ModuleBuilder {
     /// Motorkomponenternas layouter (`ENGINE_COMPONENTS`), ingår inte i `Description`.
     engine: Vec<ComponentDef>,
     systems: Vec<SystemDef>,
+    /// Funktionen bakom exporten `ymer_ui` (se [`ModuleBuilder::ui`]).
+    ui: Option<UiFn>,
 }
+
+type UiFn = Box<dyn FnMut(&mut UiCtx) -> Ui>;
 
 impl Default for ModuleBuilder {
     fn default() -> Self {
@@ -201,6 +208,7 @@ impl Default for ModuleBuilder {
             components: Vec::new(),
             engine: engine_defs(),
             systems: Vec::new(),
+            ui: None,
         }
     }
 }
@@ -283,6 +291,24 @@ impl ModuleBuilder {
         self
     }
 
+    /// Registrerar modulens UI-funktion: anropas en gång per bildruta efter systemen med
+    /// klicken sedan förra bildrutan och ger hela UI-trädet. Modulen måste också exportera
+    /// `ymer_ui`, med `declare_module!(init, ui)`. Ett nytt anrop ersätter det förra.
+    pub fn ui(&mut self, f: impl FnMut(&mut UiCtx) -> Ui + 'static) -> &mut Self {
+        self.ui = Some(Box::new(f));
+        self
+    }
+
+    /// Kör UI-funktionen på en indata-blob och ger trädets JSON. Utan registrerad funktion
+    /// blir det en tom vektor (inget UI). Ren funktion över bytes, som [`ModuleBuilder::run_system`].
+    pub fn run_ui(&mut self, dt: f32, input: &[u8]) -> Result<Vec<u8>, String> {
+        let Some(f) = self.ui.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let mut ctx = UiCtx::from_blob(dt, input)?;
+        Ok(f(&mut ctx).finish_json().into_bytes())
+    }
+
     /// `Description` som kompakt JSON (se docs/abi.md).
     pub fn description_json(&self) -> String {
         let mut o = String::from("{\"components\":[");
@@ -327,7 +353,7 @@ impl ModuleBuilder {
     /// Kör ett system på en rows-blob och ger output-bloben. Ren funktion över
     /// bytes; `ymer_run_system` är bara ett tunt skal runt den här.
     pub fn run_system(&mut self, id: u32, dt: f32, input: &[u8]) -> Result<Vec<u8>, String> {
-        let Self { components, engine, systems } = self;
+        let Self { components, engine, systems, .. } = self;
         let sys = systems
             .iter_mut()
             .find(|s| s.id == id)
@@ -689,6 +715,22 @@ pub unsafe fn abi_run_system(
     }
 }
 
+/// `ymer_ui`-kroppen. Fel loggas och ger 0 (tom bloc, alltså inget UI den här bildrutan).
+///
+/// # Safety
+/// `ptr`/`len` måste vara ett giltigt minnesområde (som runtime skrev via `alloc`).
+pub unsafe fn abi_ui(init: fn(&mut ModuleBuilder), dt: f32, ptr: u32, len: u32) -> u64 {
+    let input = unsafe { blob_slice(ptr, len) };
+    match with_module(init, |m| m.run_ui(dt, input)) {
+        Ok(out) if out.is_empty() => 0,
+        Ok(out) => leak_blob(out),
+        Err(e) => {
+            log(LogLevel::Error, &format!("ymer_ui: {e}"));
+            0
+        }
+    }
+}
+
 fn install_panic_hook() {
     #[cfg(target_arch = "wasm32")]
     std::panic::set_hook(Box::new(|info| log(LogLevel::Error, &info.to_string())));
@@ -871,9 +913,17 @@ pub mod test_host {
 
 /// Genererar ABI-exporterna (`ymer_abi_version`, `alloc`, `dealloc`,
 /// `ymer_describe`, `ymer_run_system`) för en modul. `$init` är en
-/// `fn(&mut ModuleBuilder)` som deklarerar komponenter och system.
+/// `fn(&mut ModuleBuilder)` som deklarerar komponenter och system. `declare_module!(init, ui)`
+/// exporterar dessutom `ymer_ui` (modulens UI-funktion registreras med [`ModuleBuilder::ui`]).
 #[macro_export]
 macro_rules! declare_module {
+    ($init:path, ui) => {
+        $crate::declare_module!($init);
+        #[unsafe(no_mangle)]
+        pub extern "C" fn ymer_ui(dt: f32, ptr: u32, len: u32) -> u64 {
+            unsafe { $crate::guest::abi_ui($init, dt, ptr, len) }
+        }
+    };
     ($init:path) => {
         #[unsafe(no_mangle)]
         pub extern "C" fn ymer_abi_version() -> u32 {

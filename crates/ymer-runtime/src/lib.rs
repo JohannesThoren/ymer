@@ -26,6 +26,8 @@ pub mod demo;
 pub mod doc_host;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod game_runtime;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod game_ui;
 pub mod manifest;
 pub mod mods;
 #[cfg(not(target_arch = "wasm32"))]
@@ -177,6 +179,13 @@ impl App {
         if !world.contains_resource::<ymer_core::Gravity>() {
             world.insert_resource(ymer_core::Gravity::default());
         }
+        // En modul med `ymer_ui` ritas av fönstrets dokumentvärd; ett eget `with_document` vinner.
+        if game.module().has_ui() && self.doc_host.is_none() {
+            self.doc_host = Some(doc_host::DocHost::new(
+                DEFAULT_FONT.to_vec(),
+                Box::new(game.ui_view()),
+            ));
+        }
         self.game = Some(game);
         self
     }
@@ -254,8 +263,8 @@ impl App {
         let Some(game) = &mut self.game else {
             return;
         };
-        let dt = game.world().resource::<Time>().delta_seconds();
-        if let Err(err) = game.step(dt) {
+        // `Time` är redan tickad ovan; `step_ticked` advancerar den inte en gång till.
+        if let Err(err) = game.step_ticked() {
             log::error!("spelmodulen stoppades: {err:#}");
             self.game_failed = true;
         }

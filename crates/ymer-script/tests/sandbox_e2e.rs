@@ -171,3 +171,56 @@ fn sync_transform_copies_position_into_the_engine_transform() {
     assert_eq!(got[3..6], [1.0, 2.0, 3.0]); // translation
     assert_eq!(got[6..], [0.0, 0.0, 0.0, 1.0, 5.0, 5.0, 5.0]); // rotation, scale untouched
 }
+
+fn hud(m: &mut GameModule, clicked: &[String]) -> serde_json::Value {
+    let input = ymer_script::encode_ui_input(&ymer_script::UiInput {
+        viewport: [800.0, 600.0],
+        scale: 1.0,
+        clicked,
+    });
+    let out = m.run_ui(0.016, &input).unwrap().expect("sandbox exports ymer_ui");
+    serde_json::from_slice(&out).unwrap()
+}
+
+fn texts(v: &serde_json::Value, out: &mut Vec<String>) {
+    if let Some(t) = v["text"].as_str() {
+        out.push(t.to_string());
+    }
+    for c in v["children"].as_array().into_iter().chain(v["nodes"].as_array()).flatten() {
+        texts(c, out);
+    }
+}
+
+#[test]
+fn hud_has_a_clock_a_bar_and_a_reset_button() {
+    let mut m = load();
+    assert!(m.has_ui());
+    let v = hud(&mut m, &[]);
+    assert_eq!(v["version"], 1);
+    let nodes = v["nodes"].as_array().unwrap();
+    assert_eq!(nodes[0]["id"], "clock");
+    assert_eq!(nodes[0]["text"], "time 0.0 s");
+    let mut all = Vec::new();
+    texts(&v, &mut all);
+    assert!(all.contains(&"Reset".to_string()) && all.contains(&"resets 0".to_string()), "{all:?}");
+}
+
+#[test]
+fn clicking_reset_counts_and_restarts_lifetimes() {
+    let mut m = load();
+    let v = hud(&mut m, &["reset".to_string()]);
+    let mut all = Vec::new();
+    texts(&v, &mut all);
+    assert!(all.contains(&"resets 1".to_string()), "{all:?}");
+    // The next lifetime run restarts the timers instead of counting down.
+    let mut rows = RowsBuilder::new();
+    rows.push(3, &f32s(&[0.5])).unwrap();
+    let out = m.run_system(1, 0.1, &rows.finish()).unwrap();
+    assert_eq!(read_f32s(parse_rows(&out.rows, 4).unwrap()[0].1), [3.0]);
+    assert!(out.commands.is_empty());
+    // The flag is consumed: the following run counts down again.
+    let mut rows = RowsBuilder::new();
+    rows.push(3, &f32s(&[3.0])).unwrap();
+    let out = m.run_system(1, 0.5, &rows.finish()).unwrap();
+    assert_eq!(read_f32s(parse_rows(&out.rows, 4).unwrap()[0].1), [2.5]);
+}

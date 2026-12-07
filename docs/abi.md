@@ -15,6 +15,7 @@ memory (`u32`). Status: draft for 2.0, subject to change until `format` 1 is rel
 | `dealloc` | `(ptr: u32, len: u32)` | Free a block from `alloc` or a returned blob. |
 | `ymer_describe` | `() -> u64` | Returns a packed blob `(ptr << 32) \| len` holding UTF-8 JSON, a `Description`. Called once at load. |
 | `ymer_run_system` | `(system_id: u32, dt: f32, ptr: u32, len: u32) -> u64` | Runs one system. Input is a rows blob at `ptr/len`. Returns a packed output blob (see below). Called once per system per frame. |
+| `ymer_ui` (optional) | `(dt: f32, ptr: u32, len: u32) -> u64` | The module's UI for this frame (see "UI export"). Called once per frame after all systems. A module without it has no UI. |
 
 ## `Description` (JSON)
 
@@ -99,6 +100,59 @@ A spawn that carries `Transform` also gets a `GlobalTransform`, as in scene load
 with only engine components gets no (empty) module data. The runtime applies row changes, then commands, after the call returns. Modules never
 hold references into the world.
 
+## UI export
+
+`ymer_ui` is optional and additive (`ymer_abi_version` stays `1`). The runtime calls it once per
+frame after the systems. The runtime draws the tree and handles input; the module only describes
+what to show and reacts to clicks. Guest side: `ymer_core::guest::{Ui, UiNode, UiCtx}`,
+`declare_module!(init, ui)` and `ModuleBuilder::ui`. An export with the wrong signature is refused at load.
+
+**Input blob** (runtime to module), little-endian: `f32 width`, `f32 height` (view size in logical
+points, the unit of `size`/`offset`; 0 before a window exists), `f32 scale` (window pixels per
+point), `u32 click_count`, then per click `u32 len` and `len` bytes of UTF-8: the id of a button
+clicked since the previous frame, in order.
+
+**Output blob**: packed `(ptr << 32) | len` of UTF-8 JSON, freed with `dealloc` after reading.
+`len` 0 means no UI this frame. An invalid tree is an error from `GameRuntime::step` naming the node
+and field (`nodes[1].children[0] ("hp"): field "size": ...`); the previous tree stays on screen.
+
+```json
+{ "version": 1,
+  "nodes": [ { "kind": "label", "id": "clock", "text": "time 3.0 s", "anchor": "top_left", "offset": [12, 10] },
+             { "kind": "panel", "anchor": "bottom_left", "padding": 10, "gap": 8, "background": "#14161ccc",
+               "children": [ { "kind": "bar", "value": 0.4, "size": [160, 8] },
+                             { "kind": "button", "id": "reset", "text": "Reset", "size": [160, 30] } ] } ] }
+```
+
+`nodes` (required) are placed in a full-screen `stack`, each by its `anchor`. `version` is optional
+and must be 1. Unknown fields are errors (strict). Limits: 1 MiB, 2000 nodes, depth 24.
+
+`kind`: `panel` (layout column unless `layout`), `row`, `column`, `label`, `button` (needs a non-empty
+`id`), `image`, `bar`, `spacer`. Ids that are non-empty must be unique.
+
+| Field | Applies to | Value |
+|---|---|---|
+| `id` | all | string; reported in clicks |
+| `text` | label, button | string |
+| `image` | image | texture name in the game package (required) |
+| `value`, `fill` | bar | `value` 0 to 1 (clamped); `fill` colour (default `#4aa3df`) |
+| `layout` | panel | `column`, `row`, `stack`, `wrap`. Children of a `stack` use their `anchor` |
+| `children` | panel, row, column | list of nodes |
+| `anchor` | all | `top_left`, `top_center`, `top_right`, `center_left`, `center`, `center_right`, `bottom_left`, `bottom_center`, `bottom_right` (only in a `stack` parent) |
+| `offset` | all | `[x, y]` points from the anchor |
+| `size` | all | `[w, h]`, each a number (points), `"auto"`, `"fill"` or `"50%"` |
+| `padding` | all | number, `[horizontal, vertical]` or `[left, top, right, bottom]` |
+| `gap`, `radius` | all | number >= 0 |
+| `color`, `background` | all | text colour; background fill. `"#rrggbb"` or `"#rrggbbaa"` |
+| `font_size` | all | number > 0 (default 16) |
+| `text_align` | all | `start`, `center`, `middle` |
+| `align`, `justify` | all | `start`/`center`/`end`/`stretch`; `start`/`center`/`end`/`space_between` |
+| `visible`, `hit_test`, `clip` | all | bool. Labels, images, bars and spacers do not take clicks by default; panels with a `background` and buttons do, and block the pointer from the game |
+| `nine_slice` | all | `{ "image": name, "size": [w, h], "border": b }` background image in nine parts, sizes in image pixels |
+
+Button defaults: background `#3d4a66`, padding `[12, 6]`, centred text, radius 4. Bar defaults:
+size `[120, 10]`, background `#00000080`, radius 2.
+
 ## Host imports (module `"ymer"`)
 
 | Import | Signature | Meaning |
@@ -112,7 +166,9 @@ hold references into the world.
 | `mouse_position` | `(out_ptr: u32)` | Writes two little-endian `f32` (x, y in window pixels) at `out_ptr`. A pointer outside the module's memory traps. |
 | `mouse_down` | `(button: u32) -> u32` | 1 if the button is held down. 0 left, 1 right, 2 middle, 3 back, 4 forward. |
 
-Input and time are a snapshot taken once per `step`: every system in a frame sees the same
+`GameRuntime::step(dt)` advances the `Time` resource by `dt` itself, then takes the snapshot, so
+`time_seconds` includes the current frame's `dt`. A host that ticks `Time` from the wall clock
+(the window) calls `step_ticked` instead. Input and time are a snapshot taken once per `step`: every system in a frame sees the same
 values. A module declares only the imports it calls; it never has to import all of them.
 Importing anything not listed here is rejected at load.
 

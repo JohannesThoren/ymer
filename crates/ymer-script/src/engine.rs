@@ -16,6 +16,10 @@ pub(crate) trait Guest {
     fn dealloc(&mut self, ptr: u32, len: u32) -> Result<()>;
     fn describe(&mut self) -> Result<u64>;
     fn run_system(&mut self, id: u32, dt: f32, ptr: u32, len: u32) -> Result<u64>;
+    /// Finns den valfria exporten `ymer_ui`?
+    fn has_ui(&self) -> bool;
+    /// Anropar `ymer_ui`. Får bara anropas när `has_ui` är sant.
+    fn run_ui(&mut self, dt: f32, ptr: u32, len: u32) -> Result<u64>;
     fn write_memory(&mut self, ptr: u32, data: &[u8]) -> Result<()>;
     fn read_memory(&mut self, ptr: u32, len: u32) -> Result<Vec<u8>>;
     fn take_logs(&mut self) -> Vec<LogMessage>;
@@ -37,6 +41,8 @@ pub(crate) struct WasmtimeGuest {
     f_dealloc: TypedFunc<(u32, u32), ()>,
     f_describe: TypedFunc<(), u64>,
     f_run: TypedFunc<(u32, f32, u32, u32), u64>,
+    /// Valfri: moduler utan gränssnitt saknar `ymer_ui`.
+    f_ui: Option<TypedFunc<(f32, u32, u32), u64>>,
 }
 
 const MAX_LOG_BYTES: usize = 8192;
@@ -94,6 +100,11 @@ impl WasmtimeGuest {
         let f_dealloc = export(&instance, &mut store, "dealloc")?;
         let f_describe = export(&instance, &mut store, "ymer_describe")?;
         let f_run = export(&instance, &mut store, "ymer_run_system")?;
+        let f_ui = if instance.get_export(&mut store, "ymer_ui").is_some() {
+            Some(export(&instance, &mut store, "ymer_ui")?)
+        } else {
+            None
+        };
         Ok(Self {
             store,
             fuel: limits.fuel,
@@ -103,6 +114,7 @@ impl WasmtimeGuest {
             f_dealloc,
             f_describe,
             f_run,
+            f_ui,
         })
     }
 
@@ -224,6 +236,20 @@ impl Guest for WasmtimeGuest {
         self.f_run
             .call(&mut self.store, (id, dt, ptr, len))
             .map_err(|e| trap_context(e, "ymer_run_system"))
+    }
+
+    fn has_ui(&self) -> bool {
+        self.f_ui.is_some()
+    }
+
+    fn run_ui(&mut self, dt: f32, ptr: u32, len: u32) -> Result<u64> {
+        self.refuel()?;
+        let f = self
+            .f_ui
+            .as_ref()
+            .ok_or_else(|| anyhow!("modulen saknar export `ymer_ui`"))?;
+        f.call(&mut self.store, (dt, ptr, len))
+            .map_err(|e| trap_context(e, "ymer_ui"))
     }
 
     fn write_memory(&mut self, ptr: u32, data: &[u8]) -> Result<()> {

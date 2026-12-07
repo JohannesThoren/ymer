@@ -1,0 +1,340 @@
+//! UI across the module boundary: the module returns a JSON UI tree from `ymer_ui`, the runtime
+//! builds a `ymer-ui` tree, and clicks come back on the next frame. WAT modules; no GPU.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bevy_ecs::prelude::World;
+use ymer_core::{AssetSource, Time};
+use ymer_runtime::doc_host::{DocumentView, run_ui_frame};
+use ymer_runtime::game_runtime::GameRuntime;
+use ymer_runtime::game_ui::{ROOT_ID, parse_ui_tree};
+use ymer_ui::prelude::*;
+
+#[derive(Default)]
+struct MemSource(HashMap<String, Vec<u8>>);
+
+impl AssetSource for MemSource {
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.0
+            .get(path)
+            .cloned()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string()))
+    }
+    fn list(&self, prefix: &str, extension: &str) -> Vec<String> {
+        self.0
+            .keys()
+            .filter(|k| k.starts_with(prefix) && k.ends_with(extension))
+            .cloned()
+            .collect()
+    }
+}
+
+const GAME_RON: &str = r#"GameManifest(
+    format: 1,
+    name: "Ui",
+    module: "game.wasm",
+    start_scene: "scenes/main.scene",
+)"#;
+const SCENE: &str = "(entities: [])";
+const DESC: &str = r#"{"components":[],"systems":[]}"#;
+
+fn esc(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("\\{b:02x}")).collect()
+}
+
+/// A module whose `ymer_ui` always returns `tree` (JSON kept at 2048).
+fn fixed_ui(tree: &str) -> Vec<u8> {
+    module(&format!(
+        "(i64.or (i64.shl (i64.const 2048) (i64.const 32)) (i64.const {}))",
+        tree.len()
+    ), tree.as_bytes())
+}
+
+fn module(ui_body: &str, blob: &[u8]) -> Vec<u8> {
+    format!(
+        r#"(module
+  (memory (export "memory") 2)
+  (global $heap (mut i32) (i32.const 8192))
+  (data (i32.const 1024) "{json}")
+  (data (i32.const 2048) "{blob}")
+  (func (export "ymer_abi_version") (result i32) (i32.const 1))
+  (func (export "alloc") (param $n i32) (result i32)
+    (local $p i32)
+    (local.set $p (global.get $heap))
+    (global.set $heap (i32.add (global.get $heap) (local.get $n)))
+    (local.get $p))
+  (func (export "dealloc") (param i32 i32))
+  (func (export "ymer_describe") (result i64)
+    (i64.or (i64.shl (i64.const 1024) (i64.const 32)) (i64.const {jlen})))
+  (func (export "ymer_run_system") (param i32 f32 i32 i32) (result i64) (i64.const 0))
+  (func (export "ymer_ui") (param $dt f32) (param $ptr i32) (param $len i32) (result i64)
+    {ui_body}))"#,
+        json = esc(DESC.as_bytes()),
+        blob = esc(blob),
+        jlen = DESC.len(),
+    )
+    .into_bytes()
+}
+
+/// A module that counts the clicks it is told about: `ymer_ui` adds the click count of its
+/// input (u32 at offset 12) to the ASCII digit that follows `"text":"` of node `n` in `tpl`,
+/// and returns `tpl`, so the label shows the running total (0 to 9).
+fn click_counter(tpl: &str) -> Vec<u8> {
+    let at = 2048 + tpl.find(r#""0""#).expect("template has a \"0\" text") + 1;
+    let body = format!(
+        r#"(i32.store8 (i32.const {at})
+             (i32.add (i32.load8_u (i32.const {at}))
+                      (i32.load (i32.add (local.get $ptr) (i32.const 12)))))
+           (i64.or (i64.shl (i64.const 2048) (i64.const 32)) (i64.const {len}))"#,
+        len = tpl.len()
+    );
+    module(&body, tpl.as_bytes())
+}
+
+const COUNTER: &str = r#"{"nodes":[{"kind":"label","id":"n","text":"0"}]}"#;
+
+fn runtime(wasm: Vec<u8>) -> GameRuntime {
+    let mut files = HashMap::new();
+    files.insert("game.ron".to_string(), GAME_RON.as_bytes().to_vec());
+    files.insert("scenes/main.scene".to_string(), SCENE.as_bytes().to_vec());
+    files.insert("game.wasm".to_string(), wasm);
+    GameRuntime::load(Arc::new(MemSource(files))).unwrap()
+}
+
+fn doc(rt: &GameRuntime) -> Document {
+    rt.ui_document().expect("a UI document")
+}
+
+const HUD: &str = r##"{"version":1,"nodes":[
+  {"kind":"label","id":"clock","text":"t = 0","anchor":"top_left","offset":[8,6],"font_size":20,"color":"#ffeecc"},
+  {"kind":"panel","id":"menu","anchor":"bottom_right","padding":8,"gap":4,"background":"#202030cc","children":[
+     {"kind":"button","id":"reset","text":"Reset","size":[120,32]},
+     {"kind":"bar","id":"hp","value":0.25,"fill":"#aa3333","size":[120,10]}]},
+  {"kind":"image","id":"logo","image":"ui/logo.png","anchor":"top_right","size":[64,64]}
+]}"##;
+
+#[test]
+fn json_becomes_a_node_tree() {
+    let mut rt = runtime(fixed_ui(HUD));
+    rt.step(0.016).unwrap();
+    let d = doc(&rt);
+    assert_eq!(d.root.id, ROOT_ID);
+    assert_eq!(d.root.style.layout, Layout::Stack);
+    assert_eq!(d.root.children.len(), 3);
+
+    let clock = d.find("clock").unwrap();
+    assert_eq!(clock.kind.text(), Some("t = 0"));
+    assert_eq!(clock.style.anchor, Anchor::TopLeft);
+    assert_eq!(clock.style.offset, Vec2::new(8.0, 6.0));
+    assert_eq!(clock.style.font_size, 20.0);
+
+    let menu = d.find("menu").unwrap();
+    assert_eq!(menu.style.anchor, Anchor::BottomRight);
+    assert_eq!(menu.style.padding, Edges::all(8.0));
+    assert_eq!(menu.style.gap, 4.0);
+    assert_eq!(menu.children.len(), 2);
+
+    let reset = d.find("reset").unwrap();
+    assert!(matches!(reset.kind, Kind::Button { .. }));
+    assert_eq!(reset.kind.text(), Some("Reset"));
+    assert_eq!(reset.style.width, Size::Fixed(120.0));
+    let hp = d.find("hp").unwrap();
+    assert!(matches!(hp.kind, Kind::Bar { value, .. } if value == 0.25));
+    assert!(matches!(&d.find("logo").unwrap().kind, Kind::Image { source } if source == "ui/logo.png"));
+}
+
+#[test]
+fn a_module_without_ymer_ui_has_no_ui() {
+    // Same module but without the export: build by renaming the export.
+    let wasm = String::from_utf8(fixed_ui("{}")).unwrap().replace("\"ymer_ui\"", "\"other\"");
+    let mut rt = runtime(wasm.into_bytes());
+    rt.step(0.016).unwrap();
+    assert!(rt.ui_document().is_none());
+}
+
+#[test]
+fn empty_blob_clears_the_ui() {
+    let mut rt = runtime(module("(i64.const 0)", &[]));
+    rt.step(0.016).unwrap();
+    assert!(rt.ui_document().is_none());
+}
+
+#[test]
+fn clicks_reach_the_module_on_the_next_frame() {
+    let mut rt = runtime(click_counter(COUNTER));
+    rt.step(0.016).unwrap();
+    assert_eq!(doc(&rt).find("n").unwrap().kind.text(), Some("0"));
+    rt.queue_ui_click("reset");
+    rt.queue_ui_click("again");
+    rt.step(0.016).unwrap();
+    assert_eq!(doc(&rt).find("n").unwrap().kind.text(), Some("2"));
+    // Clicks are consumed: a frame without clicks adds nothing.
+    rt.step(0.016).unwrap();
+    assert_eq!(doc(&rt).find("n").unwrap().kind.text(), Some("2"));
+}
+
+#[test]
+fn a_real_click_on_the_drawn_button_comes_back() {
+    // Button "go" at the top left, 100x40, and a label counting the clicks the module got.
+    let tpl = r#"{"nodes":[{"kind":"button","id":"go","text":"Go","size":[100,40]},
+        {"kind":"label","id":"n","text":"0","anchor":"bottom_left"}]}"#;
+    let mut rt = runtime(click_counter(tpl));
+    let mut view = rt.ui_view();
+    let mut state = State::default();
+    let mut world = World::new();
+    rt.step(0.016).unwrap();
+
+    let m = MonospaceMetrics::default();
+    let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let at = Vec2::new(50.0, 20.0);
+    let press = Pointer { position: at, down: true, pressed: true, ..Default::default() };
+    let release = Pointer { position: at, released: true, ..Default::default() };
+    assert!(run_ui_frame(&mut view, &mut state, &mut world, viewport, press, &m).is_some());
+    run_ui_frame(&mut view, &mut state, &mut world, viewport, release, &m);
+    assert_eq!(rt.pending_ui_clicks(), ["go"]);
+    rt.step(0.016).unwrap();
+    assert_eq!(doc(&rt).find("n").unwrap().kind.text(), Some("1"));
+    assert!(rt.pending_ui_clicks().is_empty());
+    // A press that misses the button sends nothing.
+    let miss = Pointer { position: Vec2::new(400.0, 300.0), down: true, pressed: true, ..Default::default() };
+    run_ui_frame(&mut view, &mut state, &mut world, viewport, miss, &m);
+    assert!(rt.pending_ui_clicks().is_empty());
+}
+
+#[test]
+fn viewport_from_the_view_is_reported() {
+    let rt = runtime(fixed_ui(HUD));
+    let mut view = rt.ui_view();
+    assert_eq!(rt.ui_viewport(), None);
+    view.viewport(Rect::new(0.0, 0.0, 640.0, 360.0));
+    assert_eq!(rt.ui_viewport(), Some([640.0, 360.0]));
+}
+
+#[test]
+fn time_is_advanced_by_step() {
+    let mut rt = runtime(fixed_ui(HUD));
+    assert_eq!(rt.world().resource::<Time>().elapsed_seconds(), 0.0);
+    rt.step(0.5).unwrap();
+    rt.step(0.25).unwrap();
+    assert_eq!(rt.world().resource::<Time>().elapsed_seconds(), 0.75);
+    assert_eq!(rt.world().resource::<Time>().delta_seconds(), 0.25);
+}
+
+// ---------------------------------------------------------------- validation
+
+fn err_of(json: &str) -> String {
+    format!("{:#}", parse_ui_tree(json.as_bytes()).unwrap_err())
+}
+
+#[test]
+fn malformed_trees_name_the_node_and_the_field() {
+    let e = err_of(r#"{"nodes":[{"kind":"label","text":"a"},{"kind":"panel","children":[{"kind":"blob"}]}]}"#);
+    assert!(e.contains("nodes[1].children[0]") && e.contains("kind"), "{e}");
+
+    let e = err_of(r#"{"nodes":[{"kind":"label","id":"hp","anchor":"middle"}]}"#);
+    assert!(e.contains("nodes[0]") && e.contains("\"hp\"") && e.contains("anchor"), "{e}");
+
+    let e = err_of(r#"{"nodes":[{"kind":"label","size":[10,"huge"]}]}"#);
+    assert!(e.contains("size"), "{e}");
+
+    let e = err_of(r#"{"nodes":[{"kind":"label","color":"red"}]}"#);
+    assert!(e.contains("color") && e.contains("#rrggbb"), "{e}");
+
+    let e = err_of(r#"{"nodes":[{"kind":"button","text":"x"}]}"#);
+    assert!(e.contains("id"), "{e}");
+
+    let e = err_of(r#"{"nodes":[{"kind":"label","id":"a"},{"kind":"label","id":"a"}]}"#);
+    assert!(e.contains("nodes[1]") && e.contains("används redan"), "{e}");
+
+    let e = err_of(r##"{"nodes":[{"kind":"label","colour":"#ffffff"}]}"##);
+    assert!(e.contains("colour") && e.contains("okänt"), "{e}");
+
+    let e = err_of(r#"{"nodes":[{"kind":"label","children":[]}]}"#);
+    assert!(e.contains("children"), "{e}");
+
+    let e = err_of(r#"{"nodes":[{"kind":"image"}]}"#);
+    assert!(e.contains("image"), "{e}");
+
+    let e = err_of(r#"{"version":2,"nodes":[]}"#);
+    assert!(e.contains("version"), "{e}");
+
+    let e = err_of(r#"{"nodes":[{"kind":"label","font_size":-3}]}"#);
+    assert!(e.contains("font_size"), "{e}");
+
+    assert!(err_of("not json").contains("JSON"));
+    assert!(err_of("[]").contains("nodes"));
+    assert!(err_of(r#"{"nodes":5}"#).contains("nodes"));
+    assert!(err_of(r#"{"nodes":[7]}"#).contains("nodes[0]"));
+}
+
+#[test]
+fn limits_are_errors_not_panics() {
+    // Too deep.
+    let mut s = String::from(r#"{"kind":"label"}"#);
+    for _ in 0..40 {
+        s = format!(r#"{{"kind":"panel","children":[{s}]}}"#);
+    }
+    let e = err_of(&format!(r#"{{"nodes":[{s}]}}"#));
+    assert!(e.contains("djupare"), "{e}");
+    // Too many nodes.
+    let many = vec![r#"{"kind":"spacer"}"#; 2100].join(",");
+    let e = err_of(&format!(r#"{{"nodes":[{many}]}}"#));
+    assert!(e.contains("noder"), "{e}");
+    // Too large.
+    let big = format!(r#"{{"nodes":[{{"kind":"label","text":"{}"}}]}}"#, "x".repeat(2 << 20));
+    assert!(err_of(&big).contains("byte"));
+    // Non-UTF-8 and garbage never panic.
+    assert!(parse_ui_tree(&[0xff, 0xfe, 0x00]).is_err());
+}
+
+#[test]
+fn nine_slice_sizes_and_edges_parse() {
+    let t = parse_ui_tree(
+        br##"{"nodes":[{"kind":"panel","id":"p","size":["50%","fill"],"padding":[4,2],
+            "nine_slice":{"image":"ui/frame.png","size":[48,48],"border":12}}]}"##,
+    )
+    .unwrap();
+    let p = t.find("p").unwrap();
+    assert_eq!(p.style.width, Size::Fraction(0.5));
+    assert_eq!(p.style.height, Size::Fill);
+    assert_eq!(p.style.padding, Edges::new(4.0, 4.0, 2.0, 2.0));
+    let ns = p.style.background_image.as_ref().unwrap();
+    assert_eq!((ns.source.as_str(), ns.size, ns.border), ("ui/frame.png", (48.0, 48.0), 12.0));
+    assert!(err_of(r#"{"nodes":[{"kind":"panel","nine_slice":{"image":"a","size":[10,10],"border":8}}]}"#).contains("border"));
+}
+
+#[test]
+fn malformed_tree_from_the_module_is_an_error_and_keeps_the_last_good_ui() {
+    // First call returns a good tree, later calls return garbage: swap the blob in memory by
+    // making the module overwrite its own blob after the first call.
+    let good = r#"{"nodes":[{"kind":"label","id":"ok","text":"x"}]}"#;
+    let body = format!(
+        r#"(local $r i64)
+           (local.set $r (i64.or (i64.shl (i64.const 2048) (i64.const 32)) (i64.const {len})))
+           (if (i32.load8_u (i32.const 3000))
+             (then (i32.store8 (i32.const 2048) (i32.const 0x7b))
+                   (i32.store8 (i32.const 2049) (i32.const 0x7b))))
+           (i32.store8 (i32.const 3000) (i32.const 1))
+           (local.get $r)"#,
+        len = good.len()
+    );
+    // The first call is good; from the second call on the blob starts with "{{" (invalid JSON).
+    let mut rt = runtime(module(&body, good.as_bytes()));
+    rt.step(0.016).unwrap();
+    assert!(rt.ui_document().unwrap().find("ok").is_some());
+    let err = format!("{:#}", rt.step(0.016).unwrap_err());
+    assert!(err.contains("ymer_ui"), "{err}");
+    assert!(rt.ui_document().unwrap().find("ok").is_some(), "last good UI is kept");
+}
+
+#[test]
+fn step_ticked_leaves_time_to_the_host() {
+    let mut rt = runtime(fixed_ui(HUD));
+    rt.world_mut()
+        .resource_mut::<Time>()
+        .advance_by(std::time::Duration::from_millis(100));
+    rt.step_ticked().unwrap();
+    assert_eq!(rt.world().resource::<Time>().elapsed_seconds(), 0.1);
+    assert!(rt.ui_document().is_some());
+}
