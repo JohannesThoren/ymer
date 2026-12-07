@@ -535,7 +535,7 @@ fn the_cargo_runner_reports_a_syntax_error_with_its_line() {
     std::fs::copy(dir.path().join("proj/project.ymer"), dir.path().join("project.ymer")).unwrap();
     std::fs::create_dir_all(dir.path().join("scenes")).unwrap();
     let project = Project::open(dir.path()).unwrap();
-    let outcome = CargoRunner.build(&project);
+    let outcome = CargoRunner::default().build(&project);
     assert!(!outcome.success);
     let first = outcome.diagnostics.iter().find(|d| d.level == Level::Error).expect("an error");
     assert_eq!(first.file.as_deref(), Some("src/lib.rs"));

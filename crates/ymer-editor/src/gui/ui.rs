@@ -586,7 +586,7 @@ impl EditorGui {
             drafts: Drafts::new(),
             mode: Mode::Scene,
             code,
-            runner: Box::new(CargoRunner),
+            runner: Box::new(CargoRunner::default()),
         }
     }
 
@@ -1061,7 +1061,10 @@ impl EditorGui {
         let success = outcome.success;
         self.code.set_diagnostics(outcome.diagnostics);
         if success {
-            self.state.reload_module();
+            match self.runner.artifact() {
+                Some(wasm) => self.state.reload_module_from(&wasm),
+                None => self.state.reload_module(),
+            }
             let loaded = self.state.status().to_string();
             self.code.set_build_status("Build succeeded");
             self.state.set_status(format!("Build succeeded ({warnings} warnings) - {loaded}"));

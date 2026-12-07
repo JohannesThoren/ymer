@@ -134,3 +134,171 @@ fn f6_export_ships_the_edited_scene_not_the_saved_one() {
 
 #[allow(dead_code)]
 fn _unused(_: &Path) {}
+
+// ------------------------------------------------------------------ F7
+
+mod f7 {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+    use std::process::Output;
+
+    use ymer_editor::export::{build_module_with, find_module, parse_wasm_artifact};
+    use ymer_editor::project::Project;
+
+    fn artifact(manifest: &str, kind: &str, files: &[&str]) -> String {
+        let files: Vec<String> = files.iter().map(|f| format!("{f:?}")).collect();
+        format!(
+            r#"{{"reason":"compiler-artifact","package_id":"p 0.1.0 (path+file:///x)","manifest_path":{manifest:?},"target":{{"kind":["{kind}"],"crate_types":["{kind}"],"name":"toy"}},"profile":{{"opt_level":"3"}},"features":[],"filenames":[{}],"executable":null,"fresh":false}}"#,
+            files.join(",")
+        )
+    }
+
+    #[test]
+    fn the_wasm_of_the_module_crate_is_taken_from_the_artifact_lines() {
+        let out = [
+            r#"{"reason":"compiler-message","message":{"level":"warning","message":"unused","spans":[]}}"#.to_string(),
+            "not json at all".to_string(),
+            artifact("/reg/dep/Cargo.toml", "lib", &["/t/wasm32-unknown-unknown/release/deps/libdep.rlib"]),
+            artifact("/p/toy/Cargo.toml", "cdylib", &["/t/wasm32-unknown-unknown/release/deps/toy.wasm", "/t/wasm32-unknown-unknown/release/toy.wasm"]),
+            r#"{"reason":"build-finished","success":true}"#.to_string(),
+        ]
+        .join("\n");
+        let found = parse_wasm_artifact(&out, Path::new("/p/toy/Cargo.toml")).unwrap();
+        assert_eq!(found, PathBuf::from("/t/wasm32-unknown-unknown/release/toy.wasm"));
+    }
+
+    #[test]
+    fn a_path_with_spaces_survives() {
+        let out = artifact("/my proj/Cargo.toml", "cdylib", &["/my target dir/wasm32-unknown-unknown/release/toy game.wasm"]);
+        assert_eq!(
+            parse_wasm_artifact(&out, Path::new("/my proj/Cargo.toml")),
+            Some(PathBuf::from("/my target dir/wasm32-unknown-unknown/release/toy game.wasm"))
+        );
+    }
+
+    #[test]
+    fn no_artifact_lines_means_no_module() {
+        let out = "{\"reason\":\"build-finished\",\"success\":true}\nwarning: plain text\n";
+        assert_eq!(parse_wasm_artifact(out, Path::new("/p/Cargo.toml")), None);
+        let rlib = artifact("/p/Cargo.toml", "lib", &["/t/libtoy.rlib"]);
+        assert_eq!(parse_wasm_artifact(&rlib, Path::new("/p/Cargo.toml")), None);
+    }
+
+    #[test]
+    fn the_module_crate_wins_over_other_wasm_artifacts() {
+        let out = [
+            artifact("/ws/other/Cargo.toml", "cdylib", &["/t/other.wasm"]),
+            artifact("/ws/toy/Cargo.toml", "cdylib", &["/t/toy.wasm"]),
+        ]
+        .join("\n");
+        assert_eq!(parse_wasm_artifact(&out, Path::new("/ws/toy/Cargo.toml")), Some(PathBuf::from("/t/toy.wasm")));
+    }
+
+    #[test]
+    fn a_virtual_workspace_root_accepts_the_single_cdylib() {
+        let one = artifact("/ws/toy/Cargo.toml", "cdylib", &["/t/toy.wasm"]);
+        assert_eq!(parse_wasm_artifact(&one, Path::new("/ws/Cargo.toml")), Some(PathBuf::from("/t/toy.wasm")));
+        let two = [one, artifact("/ws/b/Cargo.toml", "cdylib", &["/t/b.wasm"])].join("\n");
+        assert_eq!(parse_wasm_artifact(&two, Path::new("/ws/Cargo.toml")), None);
+    }
+
+    fn project(dir: &Path) -> Project {
+        let root = dir.join("game");
+        let project = Project::create(&root, "toy").unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"toy\"\n").unwrap();
+        project
+    }
+
+    fn ok_output(stdout: String) -> Output {
+        #[cfg(unix)]
+        let status = std::os::unix::process::ExitStatusExt::from_raw(0);
+        #[cfg(windows)]
+        let status = std::os::windows::process::ExitStatusExt::from_raw(0);
+        Output { status, stdout: stdout.into_bytes(), stderr: Vec::new() }
+    }
+
+    #[test]
+    fn a_custom_target_dir_is_honoured_and_find_module_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path());
+        // Like CARGO_TARGET_DIR: the module is nowhere under <root>/target.
+        let custom = dir.path().join("elsewhere/wasm32-unknown-unknown/release");
+        std::fs::create_dir_all(&custom).unwrap();
+        let wasm = custom.join("toy.wasm");
+        std::fs::write(&wasm, b"\0asm").unwrap();
+        let manifest = project.root().join("Cargo.toml");
+        let line = artifact(manifest.to_str().unwrap(), "cdylib", &[wasm.to_str().unwrap()]);
+        let seen = RefCell::new(Vec::new());
+        let run = |root: &Path| {
+            seen.borrow_mut().push(root.to_path_buf());
+            Ok(ok_output(line.clone()))
+        };
+        assert!(find_module(project.root()).is_err());
+        assert_eq!(build_module_with(&project, &run).unwrap(), wasm);
+        assert_eq!(seen.borrow().len(), 1, "cargo runs once");
+    }
+
+    #[test]
+    fn stale_wasm_files_do_not_confuse_the_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path());
+        let release = project.root().join("target/wasm32-unknown-unknown/release");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::write(release.join("old_name.wasm"), b"\0asm").unwrap();
+        std::fs::write(release.join("toy.wasm"), b"\0asm").unwrap();
+        let manifest = project.root().join("Cargo.toml");
+        let line = artifact(manifest.to_str().unwrap(), "cdylib", &[release.join("toy.wasm").to_str().unwrap()]);
+        let run = |_: &Path| Ok(ok_output(line.clone()));
+        assert_eq!(build_module_with(&project, &run).unwrap(), release.join("toy.wasm"));
+    }
+
+    #[test]
+    fn without_cargo_an_already_built_module_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project(dir.path());
+        let release = project.root().join("target/wasm32-unknown-unknown/release");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::write(release.join("toy.wasm"), b"\0asm").unwrap();
+        let run = |_: &Path| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no cargo"));
+        assert_eq!(build_module_with(&project, &run).unwrap(), release.join("toy.wasm"));
+        std::fs::remove_dir_all(project.root().join("target")).unwrap();
+        let err = build_module_with(&project, &run).unwrap_err();
+        assert!(format!("{err:#}").contains("cannot run cargo"), "{err:#}");
+    }
+}
+
+mod f7_build {
+    use super::*;
+    use ymer_editor::gui::{BuildOutcome, BuildRunner};
+
+    /// A runner that "builds" to a known module file and counts its builds.
+    struct Artifact {
+        wasm: PathBuf,
+        builds: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl BuildRunner for Artifact {
+        fn build(&mut self, _project: &Project) -> BuildOutcome {
+            self.builds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            BuildOutcome { success: true, diagnostics: vec![] }
+        }
+
+        fn artifact(&self) -> Option<PathBuf> {
+            Some(self.wasm.clone())
+        }
+    }
+
+    #[test]
+    fn build_loads_the_artifact_the_runner_reports_without_building_again() {
+        let fx = Fixture::new();
+        // No module override: the schema must come from the reported artifact.
+        let state = EditorState::open(Project::open(&fx.root()).unwrap()).unwrap();
+        let builds = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut gui = EditorGui::new(state).with_runner(Artifact { wasm: fx.module.clone(), builds: builds.clone() });
+        gui.build();
+        let schema = gui.state().module_schema().unwrap_or_else(|| panic!("{}", gui.state().status()));
+        assert!(schema.component_index("Counter").is_some());
+        assert_eq!(builds.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(gui.state().status().starts_with("Build succeeded"), "{}", gui.state().status());
+    }
+}

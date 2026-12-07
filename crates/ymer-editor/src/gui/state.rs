@@ -220,11 +220,22 @@ impl EditorState {
     /// blocks the caller, like Play). A failure clears the schema, is kept in
     /// [`module_error`](Self::module_error) and shown in the status bar; it never panics.
     pub fn reload_module(&mut self) {
+        self.reload(None);
+    }
+
+    /// Like [`reload_module`](Self::reload_module), but loads `built`, the
+    /// `.wasm` a build just produced, instead of building again. A module
+    /// override still takes precedence.
+    pub fn reload_module_from(&mut self, built: &Path) {
+        self.reload(Some(built));
+    }
+
+    fn reload(&mut self, built: Option<&Path>) {
         if self.play == PlayState::Playing {
             self.status = "Stop the game to reload the code".to_string();
             return;
         }
-        match self.load_schema() {
+        match self.load_schema(built) {
             Ok(schema) => {
                 let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
                 self.status = format!(
@@ -244,10 +255,11 @@ impl EditorState {
         }
     }
 
-    fn load_schema(&self) -> Result<Description> {
-        let path = match &self.module_override {
-            Some(path) => path.clone(),
-            None => {
+    fn load_schema(&self, built: Option<&Path>) -> Result<Description> {
+        let path = match (&self.module_override, built) {
+            (Some(path), _) => path.clone(),
+            (None, Some(built)) => built.to_path_buf(),
+            (None, None) => {
                 self.project
                     .game
                     .as_ref()

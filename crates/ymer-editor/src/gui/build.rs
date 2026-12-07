@@ -1,12 +1,11 @@
 //! Building the game module from the editor: a runner trait (so tests need no
 //! cargo) and the parser for cargo's `--message-format=json` output.
 
-use std::path::Path;
-use std::process::Command;
+use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::export::WASM_TARGET;
+use crate::export::{WASM_TARGET, parse_wasm_artifact, run_cargo_build};
 use crate::project::Project;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,15 +67,25 @@ impl BuildOutcome {
 /// Builds the project's game module. The editor owns one; tests give it a fake.
 pub trait BuildRunner {
     fn build(&mut self, project: &Project) -> BuildOutcome;
+
+    /// The `.wasm` the last successful [`build`](Self::build) produced, when
+    /// the runner knows it. The editor loads that file instead of building a
+    /// second time.
+    fn artifact(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Runs `cargo build --release --target wasm32-unknown-unknown --message-format=json`
 /// in the project directory (blocking, like Play).
-#[derive(Debug, Default, Clone, Copy)]
-pub struct CargoRunner;
+#[derive(Debug, Default, Clone)]
+pub struct CargoRunner {
+    artifact: Option<PathBuf>,
+}
 
 impl BuildRunner for CargoRunner {
     fn build(&mut self, project: &Project) -> BuildOutcome {
+        self.artifact = None;
         let root = project.root();
         if !root.join("Cargo.toml").is_file() {
             return failure(format!(
@@ -84,14 +93,9 @@ impl BuildRunner for CargoRunner {
                 root.display()
             ));
         }
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let output = Command::new(&cargo)
-            .args(["build", "--release", "--target", WASM_TARGET, "--message-format=json"])
-            .current_dir(root)
-            .output();
-        let output = match output {
+        let output = match run_cargo_build(root) {
             Ok(output) => output,
-            Err(err) => return failure(format!("cannot run {}: {err}", Path::new(&cargo).display())),
+            Err(err) => return failure(format!("cannot run cargo: {err}")),
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
         let mut diagnostics = parse_cargo_json(&stdout);
@@ -111,7 +115,14 @@ impl BuildRunner for CargoRunner {
                 column: 0,
             });
         }
+        if output.status.success() {
+            self.artifact = parse_wasm_artifact(&stdout, &root.join("Cargo.toml"));
+        }
         BuildOutcome { success: output.status.success(), diagnostics }
+    }
+
+    fn artifact(&self) -> Option<PathBuf> {
+        self.artifact.clone()
     }
 }
 

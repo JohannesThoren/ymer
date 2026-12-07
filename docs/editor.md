@@ -61,9 +61,14 @@ Run the commands from the project directory (`new` from its parent).
 
 `ymer export` (`ymer_editor::export`):
 
-1. builds the module with `cargo build --release --target wasm32-unknown-unknown`
-   in the project root (the root must contain a `Cargo.toml`), unless `--module`
-   points at an already built `.wasm`;
+1. builds the module with `cargo build --release --target wasm32-unknown-unknown
+   --message-format=json` in the project root (the root must contain a
+   `Cargo.toml`), unless `--module` points at an already built `.wasm`. The
+   module is the `.wasm` that cargo reports in its `compiler-artifact` message
+   for the project's package, so `CARGO_TARGET_DIR`, `build.target-dir` and
+   workspaces work. `export::find_module` (the only `.wasm` in
+   `<root>/target/wasm32-unknown-unknown/release`) is just a fallback for an
+   already built module when cargo cannot be started;
 2. writes `<out>/game.pak`: `game.ron` (generated from `project.ymer`), the
    module, and everything under the scenes, textures and prefabs directories.
    The output is deterministic: the same inputs give the same bytes;
@@ -98,6 +103,11 @@ components a system reads or writes (see [abi.md](abi.md)). The editor shows thi
 - `EditorState::reload_module()` loads the module's `Description` without
   starting a game: the `with_module_override` file if set, else the project's
   module built with cargo (same `build_module` as Play and export, blocking).
+  After a successful Build the editor loads the `.wasm` the build reported
+  (`reload_module_from`) instead of running cargo a second time. Play, Reload
+  code and Export first save the dirty source tabs (a failed save is shown in
+  the status bar and stops the action), like Build does; Export, like Play, uses
+  the edited scene, saved or not.
   It is never run by `open`, only by the "Reload code" button or an explicit
   call. `module_schema()` returns the `Description`, `module_error()` the last
   failure; failures also show in the status bar as `Code: ...` and never

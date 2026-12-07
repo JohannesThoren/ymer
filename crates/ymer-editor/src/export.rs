@@ -3,7 +3,7 @@
 use crate::project::Project;
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use ymer_pak::PakWriter;
 
 /// The cargo target the game module is built for.
@@ -50,20 +50,84 @@ pub fn export_pak_with_scene(
     Ok(())
 }
 
+/// Runs `cargo build --release --target wasm32-unknown-unknown --message-format=json`
+/// in `root`. Honours `$CARGO`.
+pub fn run_cargo_build(root: &Path) -> std::io::Result<Output> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    Command::new(&cargo)
+        .args(["build", "--release", "--target", WASM_TARGET, "--message-format=json"])
+        .current_dir(root)
+        .output()
+}
+
+/// The `.wasm` of the package whose manifest is `manifest`, from cargo's
+/// `--message-format=json` lines: the last `compiler-artifact` message that
+/// names it and lists a file ending in `.wasm`. Cargo reports where it put the
+/// file, so `CARGO_TARGET_DIR`, `build.target-dir` and workspaces need no
+/// guessing. When no artifact matches the manifest (a virtual workspace root),
+/// a single `cdylib` `.wasm` artifact is accepted. Other lines are ignored.
+pub fn parse_wasm_artifact(output: &str, manifest: &Path) -> Option<PathBuf> {
+    let norm = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let manifest = norm(manifest);
+    let mut matching = None;
+    let mut cdylibs: Vec<PathBuf> = Vec::new();
+    for line in output.lines() {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if value["reason"] != "compiler-artifact" {
+            continue;
+        }
+        // Prefer the copy cargo links into `release/` over the one in `deps/`.
+        let wasms: Vec<PathBuf> = value["filenames"]
+            .as_array()
+            .map(|names| names.iter().filter_map(|n| n.as_str()).filter(|n| n.ends_with(".wasm")).map(PathBuf::from).collect())
+            .unwrap_or_default();
+        let Some(wasm) = wasms
+            .iter()
+            .find(|p| p.parent().and_then(Path::file_name).is_none_or(|d| d != "deps"))
+            .or(wasms.first())
+            .cloned()
+        else {
+            continue;
+        };
+        if value["manifest_path"].as_str().is_some_and(|m| norm(Path::new(m)) == manifest) {
+            matching = Some(wasm);
+        } else if value["target"]["kind"].as_array().is_some_and(|k| k.iter().any(|k| k == "cdylib"))
+            && !cdylibs.contains(&wasm)
+        {
+            cdylibs.push(wasm);
+        }
+    }
+    matching.or_else(|| if cdylibs.len() == 1 { cdylibs.pop() } else { None })
+}
+
 /// Builds the project's cargo package for wasm32 and returns the `.wasm`.
 pub fn build_module(project: &Project) -> Result<PathBuf> {
+    build_module_with(project, &run_cargo_build)
+}
+
+/// [`build_module`] with the cargo invocation injected (`run` gets the project
+/// root and returns the command's output). The `.wasm` is the path cargo
+/// reports in its JSON messages. Only when cargo cannot be started at all does
+/// this fall back to [`find_module`], for an already built module.
+pub fn build_module_with(
+    project: &Project,
+    run: &dyn Fn(&Path) -> std::io::Result<Output>,
+) -> Result<PathBuf> {
     let root = project.root();
     ensure!(
         root.join("Cargo.toml").is_file(),
         "{} has no Cargo.toml; the game module must be a cargo package (cdylib) in the project root",
         root.display()
     );
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = Command::new(&cargo)
-        .args(["build", "--release", "--target", WASM_TARGET])
-        .current_dir(root)
-        .output()
-        .with_context(|| format!("cannot run {}", Path::new(&cargo).display()))?;
+    let output = match run(root) {
+        Ok(output) => output,
+        Err(err) => {
+            if let Ok(found) = find_module(root) {
+                return Ok(found);
+            }
+            return Err(err).context("cannot run cargo");
+        }
+    };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let lines: Vec<&str> = stderr.lines().collect();
@@ -73,10 +137,18 @@ pub fn build_module(project: &Project) -> Result<PathBuf> {
             output.status
         );
     }
-    find_module(root)
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_wasm_artifact(&stdout, &root.join("Cargo.toml")).with_context(|| {
+        "cargo built no .wasm module for this package; is its crate-type \"cdylib\"?"
+    })
 }
 
 /// Finds the single `.wasm` directly in `<root>/target/wasm32-unknown-unknown/release`.
+///
+/// Only a fallback for an already built module when cargo cannot be run: it
+/// assumes the default target directory, so it misses `CARGO_TARGET_DIR`,
+/// `build.target-dir` and workspace builds, and refuses stale modules left by
+/// a renamed crate. [`build_module`] asks cargo for the path instead.
 pub fn find_module(root: &Path) -> Result<PathBuf> {
     let dir = root.join("target").join(WASM_TARGET).join("release");
     let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
