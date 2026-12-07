@@ -59,7 +59,7 @@ fn description_lists_components_and_systems() {
     assert_eq!(d.components[0].size_bytes(), 12);
 
     let systems: Vec<(u32, &str)> = d.systems.iter().map(|s| (s.id, s.name.as_str())).collect();
-    assert_eq!(systems, [(0, "movement"), (1, "lifetime")]);
+    assert_eq!(systems, [(0, "movement"), (2, "sync_transform"), (1, "lifetime")]);
     assert_eq!(d.systems[0].reads, ["Velocity"]);
     assert_eq!(d.systems[0].writes, ["Position"]);
     // Column order: reads first, then writes not already read.
@@ -151,4 +151,23 @@ fn project_scene_loads_against_module_description() {
 
     let project = std::fs::read_to_string(root.join("project.ymer")).unwrap();
     assert!(project.contains("start_scene: \"scenes/main.scene\""), "{project}");
+}
+
+#[test]
+fn sync_transform_copies_position_into_the_engine_transform() {
+    let mut m = load();
+    let d = m.description().clone();
+    let sys = d.system(2).unwrap();
+    // Columns: Position (12 bytes), then the engine Transform (40 bytes).
+    assert_eq!(d.row_size(sys).unwrap(), 4 + 12 + 40);
+    let mut rows = RowsBuilder::new();
+    let mut payload = f32s(&[1.0, 2.0, 3.0]);
+    payload.extend(f32s(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 5.0, 5.0, 5.0]));
+    rows.push(4, &payload).unwrap();
+    let out = m.run_system(2, 0.016, &rows.finish()).unwrap();
+    let parsed = parse_rows(&out.rows, 52).unwrap();
+    let got = read_f32s(parsed[0].1);
+    assert_eq!(got[..3], [1.0, 2.0, 3.0]); // Position unchanged
+    assert_eq!(got[3..6], [1.0, 2.0, 3.0]); // translation
+    assert_eq!(got[6..], [0.0, 0.0, 0.0, 1.0, 5.0, 5.0, 5.0]); // rotation, scale untouched
 }

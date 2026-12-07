@@ -95,6 +95,77 @@ pub enum Value {
     U32s(Vec<u32>),
 }
 
+/// Motorkomponenter som system får namnge som kolumner (reserverade namn; layouten
+/// står i `docs/abi.md`). Ordningen är ABI:t: index `i` heter `ENGINE_FLAG | i` i
+/// spawn-kommandon. Måste vara identisk med `ymer_script::engine_components()`;
+/// `ymer-runtime` har ett test som jämför dem.
+pub const ENGINE_COMPONENTS: &[(&str, &[(&str, FieldType)])] = &[
+    (
+        "Transform",
+        &[
+            ("translation", FieldType::F32s(3)),
+            ("rotation", FieldType::F32s(4)),
+            ("scale", FieldType::F32s(3)),
+        ],
+    ),
+    (
+        "Sprite",
+        &[
+            ("size", FieldType::F32s(2)),
+            ("color", FieldType::F32s(4)),
+            ("columns", FieldType::U32),
+            ("rows", FieldType::U32),
+            ("index", FieldType::U32),
+            ("flip_x", FieldType::Bool),
+            ("flip_y", FieldType::Bool),
+        ],
+    ),
+];
+
+/// Komponent-id med den här biten satt är ett index i [`ENGINE_COMPONENTS`].
+pub const ENGINE_FLAG: u32 = 0x8000_0000;
+
+fn engine_defs() -> Vec<ComponentDef> {
+    ENGINE_COMPONENTS
+        .iter()
+        .map(|(name, fields)| {
+            let mut offset = 0;
+            let mut out = Vec::new();
+            for (fname, ty) in *fields {
+                out.push((fname.to_string(), *ty, offset));
+                offset += ty.size();
+            }
+            ComponentDef {
+                name: name.to_string(),
+                fields: out,
+                size: offset,
+                default_json: String::new(),
+            }
+        })
+        .collect()
+}
+
+/// Id (modulindex eller `ENGINE_FLAG | index`) för ett komponentnamn.
+fn component_id(components: &[ComponentDef], name: &str) -> Option<usize> {
+    components
+        .iter()
+        .position(|c| c.name == name)
+        .or_else(|| {
+            ENGINE_COMPONENTS
+                .iter()
+                .position(|(n, _)| *n == name)
+                .map(|i| ENGINE_FLAG as usize | i)
+        })
+}
+
+fn def_of<'a>(components: &'a [ComponentDef], engine: &'a [ComponentDef], id: usize) -> &'a ComponentDef {
+    if id & ENGINE_FLAG as usize != 0 {
+        &engine[id & !(ENGINE_FLAG as usize)]
+    } else {
+        &components[id]
+    }
+}
+
 struct ComponentDef {
     name: String,
     fields: Vec<(String, FieldType, usize)>, // namn, typ, offset i komponenten
@@ -109,7 +180,7 @@ struct SystemDef {
     name: String,
     reads: Vec<String>,
     writes: Vec<String>,
-    /// Index i `components`, i kolumnordning (reads, sedan writes som inte redan finns).
+    /// Komponent-id (modulindex eller `ENGINE_FLAG | index`), i kolumnordning (reads, sedan writes som inte redan finns).
     columns: Vec<usize>,
     run: SystemFn,
 }
@@ -117,10 +188,21 @@ struct SystemDef {
 // ------------------------------------------------------------------ builder
 
 /// Samlar komponenter och system; ger `Description` och kör system.
-#[derive(Default)]
 pub struct ModuleBuilder {
     components: Vec<ComponentDef>,
+    /// Motorkomponenternas layouter (`ENGINE_COMPONENTS`), ingår inte i `Description`.
+    engine: Vec<ComponentDef>,
     systems: Vec<SystemDef>,
+}
+
+impl Default for ModuleBuilder {
+    fn default() -> Self {
+        ModuleBuilder {
+            components: Vec::new(),
+            engine: engine_defs(),
+            systems: Vec::new(),
+        }
+    }
 }
 
 impl ModuleBuilder {
@@ -130,13 +212,18 @@ impl ModuleBuilder {
 
     /// Deklarerar en komponent. `default_json` är ett JSON-objekt som skickas
     /// oförändrat vidare i beskrivningen (t.ex. `{"hp":10.0}`).
-    /// Panikar vid dubblettnamn eller ogiltig arraylängd.
+    /// Panikar vid dubblettnamn, ogiltig arraylängd eller om namnet är reserverat
+    /// för en motorkomponent (`Transform`, `Sprite`).
     pub fn component(
         &mut self,
         name: &str,
         fields: &[(&str, FieldType)],
         default_json: &str,
     ) -> &mut Self {
+        assert!(
+            !ENGINE_COMPONENTS.iter().any(|(n, _)| *n == name),
+            "komponentnamnet {name} är reserverat för en motorkomponent"
+        );
         assert!(
             !self.components.iter().any(|c| c.name == name),
             "komponenten {name} är redan deklarerad"
@@ -158,7 +245,8 @@ impl ModuleBuilder {
     }
 
     /// Deklarerar ett system. Komponenterna i `reads`/`writes` måste redan vara
-    /// deklarerade. Kolumnordning: `reads`, sedan de `writes` som inte redan finns.
+    /// deklarerade, eller vara motorkomponenter (`Transform`, `Sprite`) som inte
+    /// deklareras. Kolumnordning: `reads`, sedan de `writes` som inte redan finns.
     pub fn system(
         &mut self,
         id: u32,
@@ -180,9 +268,7 @@ impl ModuleBuilder {
         let columns = names
             .iter()
             .map(|n| {
-                self.components
-                    .iter()
-                    .position(|c| c.name == *n)
+                component_id(&self.components, n)
                     .unwrap_or_else(|| panic!("system {name}: okänd komponent {n}"))
             })
             .collect();
@@ -241,12 +327,16 @@ impl ModuleBuilder {
     /// Kör ett system på en rows-blob och ger output-bloben. Ren funktion över
     /// bytes; `ymer_run_system` är bara ett tunt skal runt den här.
     pub fn run_system(&mut self, id: u32, dt: f32, input: &[u8]) -> Result<Vec<u8>, String> {
-        let Self { components, systems } = self;
+        let Self { components, engine, systems } = self;
         let sys = systems
             .iter_mut()
             .find(|s| s.id == id)
             .ok_or_else(|| format!("okänt system-id {id}"))?;
-        let stride = 4 + sys.columns.iter().map(|&c| components[c].size).sum::<usize>();
+        let stride = 4 + sys
+            .columns
+            .iter()
+            .map(|&c| def_of(components, engine, c).size)
+            .sum::<usize>();
         if input.len() < 4 {
             return Err("rows-blob kortare än 4 byte".into());
         }
@@ -263,6 +353,7 @@ impl ModuleBuilder {
         }
         let mut rows = Rows {
             components,
+            engine,
             columns: &sys.columns,
             stride,
             data: input.to_vec(),
@@ -320,6 +411,7 @@ pub struct Field {
 /// Vy över input-bloben för ett system, med skrivbar kopia och kommandobuffert.
 pub struct Rows<'a> {
     components: &'a [ComponentDef],
+    engine: &'a [ComponentDef],
     columns: &'a [usize],
     stride: usize,
     data: Vec<u8>,
@@ -347,7 +439,7 @@ impl Rows<'_> {
     pub fn field(&self, component: &str, field: &str) -> Field {
         let mut col_off = 4;
         for &ci in self.columns {
-            let c = &self.components[ci];
+            let c = def_of(self.components, self.engine, ci);
             if c.name == component {
                 let (_, ty, off) = c
                     .fields
@@ -454,19 +546,17 @@ impl Rows<'_> {
     }
 
     /// Köar att en ny entitet skapas (kind 2) med de angivna komponenterna.
-    /// Fält som inte anges blir noll. Alla komponenter i modulen får användas.
+    /// Fält som inte anges blir noll. Alla komponenter i modulen och motorkomponenterna
+    /// får användas (en `Transform` utan rotation/skala får alltså nollor; ange dem).
     /// Fel (okänd komponent/fält, fel värdetyp) ger `Err` och köar inget.
     pub fn spawn(&mut self, comps: &[(&str, &[(&str, Value)])]) -> Result<(), String> {
         let mut b = Vec::new();
         b.extend_from_slice(&2u32.to_le_bytes());
         b.extend_from_slice(&(comps.len() as u32).to_le_bytes());
         for (cname, values) in comps {
-            let ci = self
-                .components
-                .iter()
-                .position(|c| c.name == *cname)
+            let ci = component_id(self.components, cname)
                 .ok_or_else(|| format!("spawn: okänd komponent {cname}"))?;
-            let c = &self.components[ci];
+            let c = def_of(self.components, self.engine, ci);
             let mut bytes = vec![0u8; c.size];
             for (fname, v) in *values {
                 let (_, ty, off) = c
@@ -900,6 +990,115 @@ mod tests {
         let mut want = input.clone();
         want.extend(le(0));
         assert_eq!(out, want);
+    }
+
+
+    fn transform_row(id: u32, t: [f32; 3]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend(le(id));
+        for x in t.iter().chain(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]) {
+            v.extend(lef(*x));
+        }
+        v
+    }
+
+    #[test]
+    fn engine_transform_column_reads_and_writes() {
+        let mut m = module();
+        m.system(0, "move", &["Transform"], &["Transform"], |_, rows| {
+            let t = rows.field("Transform", "translation");
+            let r = rows.field("Transform", "rotation");
+            let s = rows.field("Transform", "scale");
+            for i in 0..rows.len() {
+                let mut v = rows.get_f32s::<3>(i, t);
+                v[0] += 1.0;
+                rows.set_f32s(i, t, v);
+                assert_eq!(rows.get_f32s::<4>(i, r), [0.0, 0.0, 0.0, 1.0]);
+                assert_eq!(rows.get_f32s::<3>(i, s), [1.0; 3]);
+            }
+        });
+        let mut input = le(1).to_vec();
+        input.extend(transform_row(7, [1.0, 2.0, 3.0]));
+        let out = m.run_system(0, 0.0, &input).unwrap();
+        let mut want = le(1).to_vec();
+        want.extend(transform_row(7, [2.0, 2.0, 3.0]));
+        want.extend(le(0));
+        assert_eq!(out, want);
+        assert!(m.description_json().contains(r#""reads":["Transform"]"#));
+        assert!(m.description_json().starts_with(r#"{"components":[{"name":"Health""#));
+    }
+
+    #[test]
+    fn engine_column_comes_after_module_columns_in_reads_order() {
+        let mut m = module();
+        m.system(0, "s", &["Health"], &["Transform"], |_, rows| {
+            let hp = rows.field("Health", "hp");
+            let t = rows.field("Transform", "translation");
+            assert_eq!(rows.get_f32(0, hp), 4.0);
+            assert_eq!(rows.get_f32s::<3>(0, t), [9.0, 8.0, 7.0]);
+        });
+        let mut input = le(1).to_vec();
+        input.extend(le(1));
+        input.extend(lef(4.0));
+        input.extend(lef(10.0));
+        input.extend(&transform_row(0, [9.0, 8.0, 7.0])[4..]);
+        m.run_system(0, 0.0, &input).unwrap();
+    }
+
+    #[test]
+    fn spawn_may_name_engine_components() {
+        let mut m = module();
+        m.system(0, "s", &[], &[], |_, rows| {
+            rows.spawn(&[
+                ("Transform", &[("translation", Value::F32s(vec![1.0, 2.0, 3.0]))]),
+                ("Sprite", &[("columns", Value::U32(4)), ("flip_x", Value::Bool(true))]),
+            ])
+            .unwrap();
+            assert!(rows.spawn(&[("Transform", &[("position", Value::F32(1.0))])]).is_err());
+        });
+        let out = m.run_system(0, 0.0, &le(0)).unwrap();
+        let mut want = [le(0), le(1), le(2), le(2)].concat();
+        want.extend(le(0x8000_0000));
+        for x in [1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] {
+            want.extend(lef(x));
+        }
+        want.extend(le(0x8000_0001));
+        for x in [0.0f32; 6] {
+            want.extend(lef(x));
+        }
+        want.extend(le(4)); // columns
+        want.extend(le(0));
+        want.extend(le(0));
+        want.extend(le(1)); // flip_x
+        want.extend(le(0));
+        assert_eq!(out, want);
+    }
+
+    #[test]
+    #[should_panic(expected = "reserverat")]
+    fn declaring_an_engine_name_panics() {
+        ModuleBuilder::new().component("Transform", &[("x", FieldType::F32)], "{}");
+    }
+
+    #[test]
+    #[should_panic(expected = "saknar fältet")]
+    fn unknown_engine_field_panics() {
+        let mut m = module();
+        m.system(0, "s", &["Transform"], &[], |_, rows| {
+            rows.field("Transform", "position");
+        });
+        let mut input = le(0).to_vec();
+        input.truncate(4);
+        let _ = m.run_system(0, 0.0, &input);
+    }
+
+    #[test]
+    fn engine_layouts_match_the_abi_table() {
+        let sizes: Vec<(&str, usize)> = ENGINE_COMPONENTS
+            .iter()
+            .map(|(n, f)| (*n, f.iter().map(|(_, t)| t.size()).sum()))
+            .collect();
+        assert_eq!(sizes, [("Transform", 40), ("Sprite", 44)]);
     }
 
     #[test]

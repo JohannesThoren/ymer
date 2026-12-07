@@ -160,7 +160,7 @@ fn parse_output(desc: &Description, blob: &[u8], rows_len: usize) -> Result<Syst
                 let mut components = Vec::new();
                 for _ in 0..n {
                     let idx = r.u32().with_context(|| format!("spawn-kommando {i}"))?;
-                    let comp = desc.components.get(idx as usize).with_context(|| {
+                    let comp = desc.component(idx as usize).with_context(|| {
                         format!("spawn-kommando {i} nämner okänt komponentindex {idx}")
                     })?;
                     let bytes = r.take(comp.size_bytes()).with_context(|| {

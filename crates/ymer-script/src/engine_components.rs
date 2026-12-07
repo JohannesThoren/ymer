@@ -1,0 +1,61 @@
+//! Motorkomponenter som system kan namnge som kolumner (se `docs/abi.md`).
+//!
+//! Bara data: namn och fasta binära layouter. Runtimen äger komponenterna och
+//! översätter till de riktiga bevy-komponenterna; här finns ingen motorkod.
+//! Tabellens ordning är ABI:t: ett index är stabilt och nya komponenter läggs sist.
+
+use std::sync::OnceLock;
+
+use crate::description::{ComponentDesc, FieldDesc, FieldType, Scalar};
+
+/// Komponent-id med den här biten satt betyder "index i motortabellen" (spawn-kommandon
+/// och [`crate::Description::system_columns`]). Moduler har högst några tusen egna komponenter.
+pub const ENGINE_COMPONENT_FLAG: u32 = 0x8000_0000;
+
+fn field(name: &str, ty: FieldType) -> FieldDesc {
+    FieldDesc { name: name.into(), ty }
+}
+
+fn f32s(n: u8) -> FieldType {
+    FieldType::Array(Scalar::F32, n)
+}
+
+fn build() -> Vec<ComponentDesc> {
+    let u32_ = FieldType::Scalar(Scalar::U32);
+    let boolean = FieldType::Scalar(Scalar::Bool);
+    vec![
+        ComponentDesc {
+            name: "Transform".into(),
+            fields: vec![
+                field("translation", f32s(3)),
+                field("rotation", f32s(4)), // kvaternion x, y, z, w
+                field("scale", f32s(3)),
+            ],
+            default: serde_json::Value::Null,
+        },
+        ComponentDesc {
+            name: "Sprite".into(),
+            fields: vec![
+                field("size", f32s(2)),
+                field("color", f32s(4)), // r, g, b, a (linjär)
+                field("columns", u32_),
+                field("rows", u32_),
+                field("index", u32_),
+                field("flip_x", boolean),
+                field("flip_y", boolean),
+            ],
+            default: serde_json::Value::Null,
+        },
+    ]
+}
+
+/// Alla motorkomponenter i ABI-ordning (index = position).
+pub fn engine_components() -> &'static [ComponentDesc] {
+    static TABLE: OnceLock<Vec<ComponentDesc>> = OnceLock::new();
+    TABLE.get_or_init(build)
+}
+
+/// Index i [`engine_components`] för ett reserverat namn.
+pub fn engine_component_index(name: &str) -> Option<usize> {
+    engine_components().iter().position(|c| c.name == name)
+}

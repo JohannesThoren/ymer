@@ -5,6 +5,8 @@ use serde::de::{self, Deserializer};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
+use crate::engine_components::{ENGINE_COMPONENT_FLAG, engine_component_index, engine_components};
+
 /// Skalär elementtyp (alla är 4 byte).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scalar {
@@ -110,6 +112,18 @@ impl ComponentDesc {
     pub fn size_bytes(&self) -> usize {
         self.fields.iter().map(|f| f.ty.size_bytes()).sum()
     }
+
+    /// Byteoffset och typ för fältet `name`, eller `None` om det inte finns.
+    pub fn field_offset(&self, name: &str) -> Option<(usize, FieldType)> {
+        let mut at = 0;
+        for f in &self.fields {
+            if f.name == name {
+                return Some((at, f.ty));
+            }
+            at += f.ty.size_bytes();
+        }
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -142,15 +156,33 @@ impl Description {
         self.components.iter().position(|c| c.name == name)
     }
 
+    /// Komponent-id för ett namn: modulens index, eller `ENGINE_COMPONENT_FLAG | index`
+    /// för en motorkomponent (`Transform`, `Sprite`).
+    pub fn component_id(&self, name: &str) -> Option<usize> {
+        self.component_index(name).or_else(|| {
+            engine_component_index(name).map(|i| (ENGINE_COMPONENT_FLAG as usize) | i)
+        })
+    }
+
+    /// Schemat för ett komponent-id från [`Description::component_id`].
+    pub fn component(&self, id: usize) -> Option<&ComponentDesc> {
+        if id & (ENGINE_COMPONENT_FLAG as usize) != 0 {
+            engine_components().get(id & !(ENGINE_COMPONENT_FLAG as usize))
+        } else {
+            self.components.get(id)
+        }
+    }
+
     pub fn system(&self, id: u32) -> Option<&SystemDesc> {
         self.systems.iter().find(|s| s.id == id)
     }
 
-    /// Komponentindex i kolumnordning: `reads`, sedan `writes` som inte redan finns i `reads`.
+    /// Komponent-id i kolumnordning: `reads`, sedan `writes` som inte redan finns i `reads`.
+    /// Ett id är modulens komponentindex eller `ENGINE_COMPONENT_FLAG | motorindex`.
     pub fn system_columns(&self, sys: &SystemDesc) -> Result<Vec<usize>> {
         let mut cols = Vec::new();
         for name in sys.reads.iter().chain(sys.writes.iter()) {
-            let idx = self.component_index(name).with_context(|| {
+            let idx = self.component_id(name).with_context(|| {
                 format!("system {:?} nämner okänd komponent {name:?}", sys.name)
             })?;
             if !cols.contains(&idx) {
@@ -165,12 +197,18 @@ impl Description {
         Ok(4 + self
             .system_columns(sys)?
             .iter()
-            .map(|&i| self.components[i].size_bytes())
+            .map(|&i| self.component(i).map_or(0, ComponentDesc::size_bytes))
             .sum::<usize>())
     }
 
     pub fn validate(&self) -> Result<()> {
         for (i, c) in self.components.iter().enumerate() {
+            if engine_component_index(&c.name).is_some() {
+                bail!(
+                    "komponentnamnet {:?} är reserverat för en motorkomponent",
+                    c.name
+                );
+            }
             if self.components[..i].iter().any(|o| o.name == c.name) {
                 bail!("komponenten {:?} deklareras två gånger", c.name);
             }

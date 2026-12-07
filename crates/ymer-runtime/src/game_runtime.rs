@@ -10,11 +10,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
 use bevy_ecs::prelude::*;
-use ymer_core::{AssetSource, ConsoleLog, Input, LogLevel, Time};
+use ymer_core::{
+    AssetSource, ConsoleLog, GlobalTransform, Input, LogLevel, Sprite, Time, Transform,
+};
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
 use ymer_script::rows::{RowsBuilder, parse_rows};
 use ymer_core::keys;
-use ymer_script::{Command, GameModule, HostApi, SystemDesc};
+use ymer_script::{Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, SystemDesc};
 
 use crate::manifest::{GameManifest, MANIFEST_FILE};
 
@@ -27,6 +29,82 @@ pub mod codec {
     use anyhow::{Result, bail, ensure};
     use ymer_scene::{DynamicFields, DynamicValue};
     use ymer_script::{ComponentDesc, FieldType, Scalar};
+
+    use ymer_core::{Color, Quat, Sprite, Transform, Vec2, Vec3};
+
+    fn put(out: &mut Vec<u8>, xs: &[f32]) {
+        xs.iter().for_each(|x| out.extend_from_slice(&x.to_le_bytes()));
+    }
+
+    fn take_f32s<const N: usize>(bytes: &[u8], at: usize) -> [f32; N] {
+        std::array::from_fn(|i| {
+            let p = at + i * 4;
+            f32::from_le_bytes([bytes[p], bytes[p + 1], bytes[p + 2], bytes[p + 3]])
+        })
+    }
+
+    fn take_u32(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    }
+
+    /// `Transform` som 40 byte: translation f32x3, rotation f32x4 (x, y, z, w), scale f32x3.
+    pub fn encode_transform(t: &Transform, out: &mut Vec<u8>) {
+        put(out, &t.translation.to_array());
+        put(out, &t.rotation.to_array());
+        put(out, &t.scale.to_array());
+    }
+
+    /// Tolkar exakt 40 byte. Rotationen normaliseras; en nollängds eller icke-ändlig
+    /// rotation är ett fel (annars skulle ett nollat fält förstöra entitetens transform).
+    pub fn decode_transform(bytes: &[u8]) -> Result<Transform> {
+        ensure!(
+            bytes.len() == 40,
+            "Transform förväntar 40 bytes, fick {}",
+            bytes.len()
+        );
+        let rot = Quat::from_array(take_f32s::<4>(bytes, 12));
+        let len = rot.length();
+        ensure!(
+            len.is_finite() && len > 0.0,
+            "Transform.rotation är ingen giltig kvaternion: {rot:?}"
+        );
+        Ok(Transform {
+            translation: Vec3::from_array(take_f32s::<3>(bytes, 0)),
+            rotation: rot / len,
+            scale: Vec3::from_array(take_f32s::<3>(bytes, 28)),
+        })
+    }
+
+    /// `Sprite` utan texturen som 44 byte: size f32x2, color f32x4 (r, g, b, a),
+    /// columns, rows, index (u32), flip_x, flip_y (bool som u32).
+    pub fn encode_sprite(s: &Sprite, out: &mut Vec<u8>) {
+        put(out, &s.size.to_array());
+        put(out, &[s.color.r, s.color.g, s.color.b, s.color.a]);
+        for v in [s.columns, s.rows, s.index, u32::from(s.flip_x), u32::from(s.flip_y)] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    /// Tolkar exakt 44 byte. Texturen ingår inte i ABI:t; anroparen anger den (den
+    /// befintliga vid skrivning tillbaka, tom vid spawn). `columns` och `rows` blir minst 1.
+    pub fn decode_sprite(bytes: &[u8], texture: &str) -> Result<Sprite> {
+        ensure!(
+            bytes.len() == 44,
+            "Sprite förväntar 44 bytes, fick {}",
+            bytes.len()
+        );
+        let [r, g, b, a] = take_f32s::<4>(bytes, 8);
+        Ok(Sprite {
+            texture: texture.to_string(),
+            size: Vec2::from_array(take_f32s::<2>(bytes, 0)),
+            color: Color { r, g, b, a },
+            columns: take_u32(bytes, 24).max(1),
+            rows: take_u32(bytes, 28).max(1),
+            index: take_u32(bytes, 32),
+            flip_x: take_u32(bytes, 36) != 0,
+            flip_y: take_u32(bytes, 40) != 0,
+        })
+    }
 
     /// Lägger komponentens fält sist i `out`. Fel om ett fält saknas eller har fel typ/längd.
     pub fn encode_component(
@@ -172,6 +250,45 @@ impl HostApi for FrameHost {
     }
 }
 
+/// En kolumn i ett systems rows-blob.
+enum Column {
+    /// Modulens komponent (namn).
+    Module(String),
+    Transform,
+    Sprite,
+}
+
+impl Column {
+    fn of(desc: &ymer_script::Description, id: usize) -> Result<Column> {
+        let comp = desc
+            .component(id)
+            .with_context(|| format!("okänt komponent-id {id}"))?;
+        if id & ENGINE_COMPONENT_FLAG as usize == 0 {
+            return Ok(Column::Module(comp.name.clone()));
+        }
+        match comp.name.as_str() {
+            "Transform" => Ok(Column::Transform),
+            "Sprite" => Ok(Column::Sprite),
+            other => bail!("runtimen saknar kodning för motorkomponenten {other:?}"),
+        }
+    }
+}
+
+enum RowUpdate {
+    Module(String, ymer_scene::DynamicFields),
+    Transform(Transform),
+    Sprite(Sprite),
+}
+
+/// Komponenterna i ett spawn-kommando, sorterade efter ägare.
+#[derive(Default)]
+struct Spawn {
+    dynamic: DynamicComponent,
+    has_dynamic: bool,
+    transform: Option<Transform>,
+    sprite: Option<Sprite>,
+}
+
 pub struct GameRuntime {
     manifest: GameManifest,
     rng: Arc<AtomicU64>,
@@ -281,39 +398,65 @@ impl GameRuntime {
     fn run_one(&mut self, sys: &SystemDesc, dt: f32) -> Result<()> {
         let desc = self.module.description().clone();
         let columns = desc.system_columns(sys)?;
-        let names: Vec<&str> = columns
+        let cols: Vec<Column> = columns
             .iter()
-            .map(|&i| desc.components[i].name.as_str())
-            .collect();
+            .map(|&id| Column::of(&desc, id))
+            .collect::<Result<_>>()?;
 
         // Handle-tabell i Entity-ordning, så att ordningen är stabil mellan körningar.
-        let mut handles: Vec<Entity> = {
-            let mut q = self.world.query::<(Entity, &DynamicComponent)>();
-            q.iter(&self.world)
-                .filter(|(_, dc)| names.iter().all(|n| dc.get(n).is_some()))
-                .map(|(e, _)| e)
-                .collect()
-        };
+        // Utan kolumner gäller som förut: entiteter med dynamiska komponenter.
+        let mut handles: Vec<Entity> = self
+            .world
+            .iter_entities()
+            .filter(|e| {
+                if cols.is_empty() {
+                    return e.contains::<DynamicComponent>();
+                }
+                cols.iter().all(|c| match c {
+                    Column::Module(name) => e
+                        .get::<DynamicComponent>()
+                        .is_some_and(|dc| dc.get(name).is_some()),
+                    Column::Transform => e.contains::<Transform>(),
+                    Column::Sprite => e.contains::<Sprite>(),
+                })
+            })
+            .map(|e| e.id())
+            .collect();
         handles.sort();
 
         let mut builder = RowsBuilder::new();
         let mut payload_size = 0;
         for (handle, &entity) in handles.iter().enumerate() {
-            let dc = self
-                .world
-                .get::<DynamicComponent>(entity)
-                .context("entiteten förlorade sina dynamiska komponenter")?;
+            let e = self.world.entity(entity);
             let mut payload = Vec::new();
-            for &ci in &columns {
-                let comp = &desc.components[ci];
-                let fields = dc.get(&comp.name).context("komponent saknas")?;
-                codec::encode_component(comp, fields, &mut payload)?;
+            for (col, &id) in cols.iter().zip(&columns) {
+                match col {
+                    Column::Module(name) => {
+                        let comp = desc.component(id).context("komponent saknas")?;
+                        let dc = e
+                            .get::<DynamicComponent>()
+                            .context("entiteten förlorade sina dynamiska komponenter")?;
+                        let fields = dc.get(name).context("komponent saknas")?;
+                        codec::encode_component(comp, fields, &mut payload)?;
+                    }
+                    Column::Transform => codec::encode_transform(
+                        e.get::<Transform>().context("Transform saknas")?,
+                        &mut payload,
+                    ),
+                    Column::Sprite => codec::encode_sprite(
+                        e.get::<Sprite>().context("Sprite saknas")?,
+                        &mut payload,
+                    ),
+                }
             }
             payload_size = payload.len();
             builder.push(handle as u32, &payload)?;
         }
         if handles.is_empty() {
-            payload_size = columns.iter().map(|&i| desc.components[i].size_bytes()).sum();
+            payload_size = columns
+                .iter()
+                .map(|&i| desc.component(i).map_or(0, |c| c.size_bytes()))
+                .sum();
         }
         let input = builder.finish();
 
@@ -329,12 +472,29 @@ impl GameRuntime {
                 "modulen ändrade entitets-id på rad {handle} till {id}"
             );
             let mut at = 0;
-            for &ci in &columns {
-                let comp = &desc.components[ci];
+            for (col, &cid) in cols.iter().zip(&columns) {
+                let comp = desc.component(cid).context("komponent saknas")?;
                 let size = comp.size_bytes();
+                let bytes = &payload[at..at + size];
                 if sys.writes.contains(&comp.name) {
-                    let fields = codec::decode_component(comp, &payload[at..at + size])?;
-                    row_updates.push((handle, comp.name.clone(), fields));
+                    row_updates.push((
+                        handle,
+                        match col {
+                            Column::Module(name) => {
+                                RowUpdate::Module(name.clone(), codec::decode_component(comp, bytes)?)
+                            }
+                            Column::Transform => RowUpdate::Transform(codec::decode_transform(bytes)?),
+                            // Texturen följer med: den finns inte i ABI:t, så den läses från entiteten.
+                            Column::Sprite => {
+                                let texture = self
+                                    .world
+                                    .get::<Sprite>(handles[handle])
+                                    .map(|s| s.texture.clone())
+                                    .unwrap_or_default();
+                                RowUpdate::Sprite(codec::decode_sprite(bytes, &texture)?)
+                            }
+                        },
+                    ));
                 }
                 at += size;
             }
@@ -353,25 +513,54 @@ impl GameRuntime {
                     despawns.push(e);
                 }
                 Command::Spawn { components } => {
-                    let mut dc = DynamicComponent::default();
+                    let mut spawn = Spawn::default();
                     for (index, bytes) in components {
                         let comp = desc
-                            .components
-                            .get(*index as usize)
+                            .component(*index as usize)
                             .with_context(|| format!("spawn nämner okänt komponentindex {index}"))?;
-                        dc.insert(&comp.name, codec::decode_component(comp, bytes)?);
+                        if index & ENGINE_COMPONENT_FLAG != 0 {
+                            match Column::of(&desc, *index as usize)? {
+                                Column::Transform => spawn.transform = Some(codec::decode_transform(bytes)?),
+                                Column::Sprite => spawn.sprite = Some(codec::decode_sprite(bytes, "")?),
+                                Column::Module(_) => unreachable!("motorindex ger aldrig en modulkolumn"),
+                            }
+                        } else {
+                            spawn
+                                .dynamic
+                                .insert(&comp.name, codec::decode_component(comp, bytes)?);
+                            spawn.has_dynamic = true;
+                        }
                     }
-                    spawns.push(dc);
+                    spawns.push(spawn);
                 }
             }
         }
 
         // Tillämpa: rader, sedan kommandon.
-        for (handle, name, fields) in row_updates {
-            if let Some(mut dc) = self.world.get_mut::<DynamicComponent>(handles[handle])
-                && let Some(slot) = dc.get_mut(&name)
-            {
-                *slot = fields;
+        for (handle, update) in row_updates {
+            let entity = handles[handle];
+            match update {
+                RowUpdate::Module(name, fields) => {
+                    if let Some(mut dc) = self.world.get_mut::<DynamicComponent>(entity)
+                        && let Some(slot) = dc.get_mut(&name)
+                    {
+                        *slot = fields;
+                    }
+                }
+                RowUpdate::Transform(new) => {
+                    if let Some(mut t) = self.world.get_mut::<Transform>(entity)
+                        && *t != new
+                    {
+                        *t = new;
+                    }
+                }
+                RowUpdate::Sprite(new) => {
+                    if let Some(mut s) = self.world.get_mut::<Sprite>(entity)
+                        && *s != new
+                    {
+                        *s = new;
+                    }
+                }
             }
         }
         for e in despawns {
@@ -379,8 +568,19 @@ impl GameRuntime {
                 entity.despawn();
             }
         }
-        for dc in spawns {
-            self.world.spawn(dc);
+        for spawn in spawns {
+            let mut entity = self.world.spawn_empty();
+            // En spawn utan några komponenter ger som förut en tom DynamicComponent.
+            if spawn.has_dynamic || (spawn.transform.is_none() && spawn.sprite.is_none()) {
+                entity.insert(spawn.dynamic);
+            }
+            if let Some(t) = spawn.transform {
+                // Som vid scenladdning: GlobalTransform räknas ut av propagate_transforms.
+                entity.insert((t, GlobalTransform::default()));
+            }
+            if let Some(s) = spawn.sprite {
+                entity.insert(s);
+            }
         }
         Ok(())
     }

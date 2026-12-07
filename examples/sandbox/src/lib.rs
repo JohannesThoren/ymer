@@ -24,6 +24,17 @@ fn init(m: &mut ModuleBuilder) {
         }
     });
 
+    // Copies Position into the engine's Transform for entities that have both
+    // (an engine component named in a system list, see docs/abi.md).
+    m.system(2, "sync_transform", &["Position"], &["Transform"], |_, rows| {
+        let pos = rows.field("Position", "pos");
+        let translation = rows.field("Transform", "translation");
+        for r in 0..rows.len() {
+            let p = rows.get_f32s::<3>(r, pos);
+            rows.set_f32s(r, translation, p);
+        }
+    });
+
     // Counts Lifetime down and despawns the entity when it reaches zero.
     m.system(1, "lifetime", &["Lifetime"], &["Lifetime"], |dt, rows| {
         let seconds = rows.field("Lifetime", "seconds");

@@ -34,8 +34,38 @@ Field types (fixed size, 4 bytes each unless an array): `f32`, `i32`, `u32`,
 `bool` (stored as `u32` 0/1), and `[f32; N]`, `[i32; N]`, `[u32; N]` with `N` from 1 to 16
 written as `"f32x3"`, `"i32x2"` and so on. A component's binary layout is its fields in
 declaration order with no padding. A component index is its position in `components`.
+Engine components (below) use the same layout rules.
 A system's component list is `reads` followed by any names in `writes` not already in
 `reads`; that order is the column order in the rows blob.
+
+## Engine components
+
+A system may name the runtime's own components in `reads` and `writes`. They are not
+declared in `components`; the names are reserved, and a module that declares a component
+with one of these names is refused at load. Layouts are fixed, little-endian, no padding,
+and the field names work with `Rows::field` like any other component. A table index is
+the position below and never changes; new engine components are added last.
+
+| Index | Name | Layout (offset: field) | Bytes |
+|---|---|---|---|
+| 0 | `Transform` | 0: `translation` `f32x3`, 12: `rotation` `f32x4` (quaternion x, y, z, w), 28: `scale` `f32x3` | 40 |
+| 1 | `Sprite` | 0: `size` `f32x2`, 8: `color` `f32x4` (r, g, b, a, linear), 24: `columns` `u32`, 28: `rows` `u32`, 32: `index` `u32`, 36: `flip_x` `bool`, 40: `flip_y` `bool` | 44 |
+
+`Sprite.texture` is a string and is not part of the ABI: it is left unchanged on write-back,
+and empty for a sprite created by a spawn command. The sprite has no layer field.
+
+Rules the runtime applies:
+
+- A system's rows hold only entities that have every column, engine or module. A system that
+  lists only engine components gets every entity that has them, whether or not it also has
+  module components.
+- Only columns named in `writes` are applied. `Transform.rotation` is normalized on write;
+  a zero-length or non-finite rotation fails the system. `Sprite.columns` and `rows` are
+  raised to at least 1. Nothing else is validated.
+- Column order is unchanged: `reads`, then `writes` not already in `reads`, engine names
+  included (`reads: ["Tag"], writes: ["Transform"]` gives Tag, then Transform).
+- A module without engine names in its systems is unaffected, and `ymer_abi_version`
+  stays `1`.
 
 ## Rows blob (runtime to module)
 
@@ -60,9 +90,13 @@ repeat command_count times:
     u32 kind
     kind 1 (despawn): u32 entity_id
     kind 2 (spawn):   u32 component_count, then for each: u32 component_index, component bytes
+                      (component_index < 0x8000_0000: index in the module's `components`;
+                       component_index >= 0x8000_0000: engine table index `component_index - 0x8000_0000`,
+                       e.g. 0x8000_0000 is `Transform`, 0x8000_0001 is `Sprite`)
 ```
 
-The runtime applies row changes, then commands, after the call returns. Modules never
+A spawn that carries `Transform` also gets a `GlobalTransform`, as in scene loading. A spawn
+with only engine components gets no (empty) module data. The runtime applies row changes, then commands, after the call returns. Modules never
 hold references into the world.
 
 ## Host imports (module `"ymer"`)
@@ -101,7 +135,8 @@ Guest side: `ymer_core::guest::Key`, host side: `ymer_core::keys`. The host matc
 
 ## Versioning
 
-Host imports are additive. `ymer_abi_version` is still `1`: a module built against v1 (only
+Engine components in system lists and spawn commands are additive in the same way: a v1 module
+that does not name them loads and runs unchanged. Host imports are additive. `ymer_abi_version` is still `1`: a module built against v1 (only
 `log`) loads and runs unchanged, and a module that uses the v2 imports above also reports
 `1`. There is no feature export; the runtime always provides every import listed here.
 A future incompatible change (changed signature, changed layout) would bump
