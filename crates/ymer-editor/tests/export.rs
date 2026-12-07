@@ -72,7 +72,7 @@ fn pak_fails_clearly_when_module_missing() {
 #[test]
 fn export_game_writes_runner_copy_and_pak_without_mods_dir() {
     let (dir, project, module) = setup();
-    let runner = dir.path().join("ymer-play");
+    let runner = dir.path().join("ymer-runner");
     fs::write(&runner, b"#!runner").unwrap();
     #[cfg(unix)]
     {

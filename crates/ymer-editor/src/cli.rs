@@ -89,7 +89,7 @@ fn export(rest: &[String], cwd: &Path) -> Result<String> {
 fn default_runner() -> Result<PathBuf> {
     let dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
     if let Some(dir) = &dir {
-        for name in ["ymer-play", "ymer-runner"] {
+        for name in ["ymer-runner"] {
             for file in [name.to_string(), format!("{name}.exe")] {
                 let path = dir.join(file);
                 if path.is_file() {
