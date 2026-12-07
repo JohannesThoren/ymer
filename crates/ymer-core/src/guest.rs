@@ -1,0 +1,949 @@
+//! Gästsidan av modul-ABI v1 (se `docs/abi.md`): hjälpkod som låter en spelmodul
+//! skrivas som vanlig Rust. Ingen serde, inga tunga beroenden; all kodning och
+//! avkodning är ren Rust utan `extern "C"` och därför testbar på native.
+//!
+//! ```ignore
+//! ymer_core::declare_module!(init);
+//!
+//! fn init(m: &mut ymer_core::guest::ModuleBuilder) {
+//!     m.component("Health", &[("hp", FieldType::F32)], r#"{"hp":10.0}"#);
+//!     m.system(0, "regen", &["Health"], &["Health"], |dt, rows| {
+//!         let hp = rows.field("Health", "hp");
+//!         for r in 0..rows.len() {
+//!             let v = rows.get_f32(r, hp);
+//!             rows.set_f32(r, hp, v + dt);
+//!         }
+//!     });
+//! }
+//! ```
+
+use std::cell::RefCell;
+
+// ------------------------------------------------------------------ typer
+
+/// Fälttyp i en komponent. Alla fält är 4 byte per element, utan padding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldType {
+    F32,
+    I32,
+    U32,
+    /// Lagras som `u32` 0/1.
+    Bool,
+    /// `[f32; N]`, N i 1..=16.
+    F32s(u8),
+    I32s(u8),
+    U32s(u8),
+}
+
+impl FieldType {
+    /// Antal element (1 för skalärer).
+    pub fn len(self) -> usize {
+        match self {
+            Self::F32s(n) | Self::I32s(n) | Self::U32s(n) => n as usize,
+            _ => 1,
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        false
+    }
+
+    /// Storlek i byte.
+    pub fn size(self) -> usize {
+        self.len() * 4
+    }
+
+    /// Namn som i `Description`, t.ex. `"f32"` eller `"i32x2"`.
+    pub fn name(self) -> String {
+        match self {
+            Self::F32 => "f32".into(),
+            Self::I32 => "i32".into(),
+            Self::U32 => "u32".into(),
+            Self::Bool => "bool".into(),
+            Self::F32s(n) => format!("f32x{n}"),
+            Self::I32s(n) => format!("i32x{n}"),
+            Self::U32s(n) => format!("u32x{n}"),
+        }
+    }
+
+    fn check(self) {
+        if let Self::F32s(n) | Self::I32s(n) | Self::U32s(n) = self {
+            assert!((1..=16).contains(&n), "arraylängd måste vara 1..=16, fick {n}");
+        }
+    }
+
+    fn is_f32(self) -> bool {
+        matches!(self, Self::F32 | Self::F32s(_))
+    }
+    fn is_i32(self) -> bool {
+        matches!(self, Self::I32 | Self::I32s(_))
+    }
+    fn is_u32(self) -> bool {
+        matches!(self, Self::U32 | Self::U32s(_))
+    }
+}
+
+/// Värde för ett fält när en entitet spawnas.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    F32(f32),
+    I32(i32),
+    U32(u32),
+    Bool(bool),
+    F32s(Vec<f32>),
+    I32s(Vec<i32>),
+    U32s(Vec<u32>),
+}
+
+struct ComponentDef {
+    name: String,
+    fields: Vec<(String, FieldType, usize)>, // namn, typ, offset i komponenten
+    size: usize,
+    default_json: String,
+}
+
+type SystemFn = Box<dyn FnMut(f32, &mut Rows)>;
+
+struct SystemDef {
+    id: u32,
+    name: String,
+    reads: Vec<String>,
+    writes: Vec<String>,
+    /// Index i `components`, i kolumnordning (reads, sedan writes som inte redan finns).
+    columns: Vec<usize>,
+    run: SystemFn,
+}
+
+// ------------------------------------------------------------------ builder
+
+/// Samlar komponenter och system; ger `Description` och kör system.
+#[derive(Default)]
+pub struct ModuleBuilder {
+    components: Vec<ComponentDef>,
+    systems: Vec<SystemDef>,
+}
+
+impl ModuleBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Deklarerar en komponent. `default_json` är ett JSON-objekt som skickas
+    /// oförändrat vidare i beskrivningen (t.ex. `{"hp":10.0}`).
+    /// Panikar vid dubblettnamn eller ogiltig arraylängd.
+    pub fn component(
+        &mut self,
+        name: &str,
+        fields: &[(&str, FieldType)],
+        default_json: &str,
+    ) -> &mut Self {
+        assert!(
+            !self.components.iter().any(|c| c.name == name),
+            "komponenten {name} är redan deklarerad"
+        );
+        let mut offset = 0;
+        let mut out = Vec::new();
+        for (fname, ty) in fields {
+            ty.check();
+            out.push((fname.to_string(), *ty, offset));
+            offset += ty.size();
+        }
+        self.components.push(ComponentDef {
+            name: name.into(),
+            fields: out,
+            size: offset,
+            default_json: default_json.into(),
+        });
+        self
+    }
+
+    /// Deklarerar ett system. Komponenterna i `reads`/`writes` måste redan vara
+    /// deklarerade. Kolumnordning: `reads`, sedan de `writes` som inte redan finns.
+    pub fn system(
+        &mut self,
+        id: u32,
+        name: &str,
+        reads: &[&str],
+        writes: &[&str],
+        run: impl FnMut(f32, &mut Rows) + 'static,
+    ) -> &mut Self {
+        assert!(
+            !self.systems.iter().any(|s| s.id == id),
+            "system-id {id} används redan"
+        );
+        let mut names: Vec<&str> = reads.to_vec();
+        for w in writes {
+            if !names.contains(w) {
+                names.push(w);
+            }
+        }
+        let columns = names
+            .iter()
+            .map(|n| {
+                self.components
+                    .iter()
+                    .position(|c| c.name == *n)
+                    .unwrap_or_else(|| panic!("system {name}: okänd komponent {n}"))
+            })
+            .collect();
+        self.systems.push(SystemDef {
+            id,
+            name: name.into(),
+            reads: reads.iter().map(|s| s.to_string()).collect(),
+            writes: writes.iter().map(|s| s.to_string()).collect(),
+            columns,
+            run: Box::new(run),
+        });
+        self
+    }
+
+    /// `Description` som kompakt JSON (se docs/abi.md).
+    pub fn description_json(&self) -> String {
+        let mut o = String::from("{\"components\":[");
+        for (i, c) in self.components.iter().enumerate() {
+            if i > 0 {
+                o.push(',');
+            }
+            o.push_str("{\"name\":");
+            json_str(&mut o, &c.name);
+            o.push_str(",\"fields\":[");
+            for (j, (n, ty, _)) in c.fields.iter().enumerate() {
+                if j > 0 {
+                    o.push(',');
+                }
+                o.push_str("{\"name\":");
+                json_str(&mut o, n);
+                o.push_str(",\"type\":");
+                json_str(&mut o, &ty.name());
+                o.push('}');
+            }
+            o.push_str("],\"default\":");
+            o.push_str(&c.default_json);
+            o.push('}');
+        }
+        o.push_str("],\"systems\":[");
+        for (i, s) in self.systems.iter().enumerate() {
+            if i > 0 {
+                o.push(',');
+            }
+            o.push_str(&format!("{{\"id\":{},\"name\":", s.id));
+            json_str(&mut o, &s.name);
+            o.push_str(",\"reads\":");
+            json_str_list(&mut o, &s.reads);
+            o.push_str(",\"writes\":");
+            json_str_list(&mut o, &s.writes);
+            o.push('}');
+        }
+        o.push_str("]}");
+        o
+    }
+
+    /// Kör ett system på en rows-blob och ger output-bloben. Ren funktion över
+    /// bytes; `ymer_run_system` är bara ett tunt skal runt den här.
+    pub fn run_system(&mut self, id: u32, dt: f32, input: &[u8]) -> Result<Vec<u8>, String> {
+        let Self { components, systems } = self;
+        let sys = systems
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or_else(|| format!("okänt system-id {id}"))?;
+        let stride = 4 + sys.columns.iter().map(|&c| components[c].size).sum::<usize>();
+        if input.len() < 4 {
+            return Err("rows-blob kortare än 4 byte".into());
+        }
+        let count = u32::from_le_bytes(input[0..4].try_into().unwrap()) as usize;
+        let expected = count
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(4))
+            .ok_or("rows-blob: antal överflödar")?;
+        if input.len() != expected {
+            return Err(format!(
+                "rows-blob har {} byte, väntade {expected} ({count} rader à {stride})",
+                input.len()
+            ));
+        }
+        let mut rows = Rows {
+            components,
+            columns: &sys.columns,
+            stride,
+            data: input.to_vec(),
+            count,
+            commands: Vec::new(),
+        };
+        (sys.run)(dt, &mut rows);
+        let mut out = rows.data;
+        out.extend_from_slice(&(rows.commands.len() as u32).to_le_bytes());
+        for c in &rows.commands {
+            out.extend_from_slice(c);
+        }
+        Ok(out)
+    }
+}
+
+fn json_str(o: &mut String, s: &str) {
+    o.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+}
+
+fn json_str_list(o: &mut String, items: &[String]) {
+    o.push('[');
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 {
+            o.push(',');
+        }
+        json_str(o, s);
+    }
+    o.push(']');
+}
+
+// ------------------------------------------------------------------ rows
+
+/// Handtag till ett fält i en kolumn. Hämtas en gång med [`Rows::field`] och
+/// används sedan för alla rader.
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    /// Byteoffset från radens början (efter entity-id:t ingår).
+    offset: usize,
+    ty: FieldType,
+}
+
+/// Vy över input-bloben för ett system, med skrivbar kopia och kommandobuffert.
+pub struct Rows<'a> {
+    components: &'a [ComponentDef],
+    columns: &'a [usize],
+    stride: usize,
+    data: Vec<u8>,
+    count: usize,
+    commands: Vec<Vec<u8>>,
+}
+
+impl Rows<'_> {
+    /// Antal rader (entiteter).
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Entitetens handtag på rad `row`.
+    pub fn entity(&self, row: usize) -> u32 {
+        self.read_u32(self.row_start(row))
+    }
+
+    /// Slår upp fältet `field` i komponenten `component` (som måste vara en av
+    /// systemets kolumner). Panikar med tydligt meddelande om det saknas.
+    pub fn field(&self, component: &str, field: &str) -> Field {
+        let mut col_off = 4;
+        for &ci in self.columns {
+            let c = &self.components[ci];
+            if c.name == component {
+                let (_, ty, off) = c
+                    .fields
+                    .iter()
+                    .find(|(n, _, _)| n == field)
+                    .unwrap_or_else(|| panic!("komponenten {component} saknar fältet {field}"));
+                return Field { offset: col_off + off, ty: *ty };
+            }
+            col_off += c.size;
+        }
+        panic!("komponenten {component} är ingen kolumn i det här systemet");
+    }
+
+    fn row_start(&self, row: usize) -> usize {
+        assert!(row < self.count, "rad {row} utanför 0..{}", self.count);
+        4 + row * self.stride
+    }
+
+    fn pos(&self, row: usize, f: Field, idx: usize, ok: bool, what: &str) -> usize {
+        assert!(ok, "fältet har typ {}, inte {what}", f.ty.name());
+        assert!(idx < f.ty.len(), "index {idx} utanför fältet ({} element)", f.ty.len());
+        self.row_start(row) + f.offset + idx * 4
+    }
+
+    fn read_u32(&self, p: usize) -> u32 {
+        u32::from_le_bytes(self.data[p..p + 4].try_into().unwrap())
+    }
+
+    fn write_u32(&mut self, p: usize, v: u32) {
+        self.data[p..p + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    pub fn get_f32(&self, row: usize, f: Field) -> f32 {
+        self.get_f32_at(row, f, 0)
+    }
+    pub fn set_f32(&mut self, row: usize, f: Field, v: f32) {
+        self.set_f32_at(row, f, 0, v)
+    }
+    /// Element `i` i ett `f32`-/`f32xN`-fält.
+    pub fn get_f32_at(&self, row: usize, f: Field, i: usize) -> f32 {
+        f32::from_bits(self.read_u32(self.pos(row, f, i, f.ty.is_f32(), "f32")))
+    }
+    pub fn set_f32_at(&mut self, row: usize, f: Field, i: usize, v: f32) {
+        let p = self.pos(row, f, i, f.ty.is_f32(), "f32");
+        self.write_u32(p, v.to_bits());
+    }
+
+    pub fn get_i32(&self, row: usize, f: Field) -> i32 {
+        self.get_i32_at(row, f, 0)
+    }
+    pub fn set_i32(&mut self, row: usize, f: Field, v: i32) {
+        self.set_i32_at(row, f, 0, v)
+    }
+    pub fn get_i32_at(&self, row: usize, f: Field, i: usize) -> i32 {
+        self.read_u32(self.pos(row, f, i, f.ty.is_i32(), "i32")) as i32
+    }
+    pub fn set_i32_at(&mut self, row: usize, f: Field, i: usize, v: i32) {
+        let p = self.pos(row, f, i, f.ty.is_i32(), "i32");
+        self.write_u32(p, v as u32);
+    }
+
+    pub fn get_u32(&self, row: usize, f: Field) -> u32 {
+        self.get_u32_at(row, f, 0)
+    }
+    pub fn set_u32(&mut self, row: usize, f: Field, v: u32) {
+        self.set_u32_at(row, f, 0, v)
+    }
+    pub fn get_u32_at(&self, row: usize, f: Field, i: usize) -> u32 {
+        self.read_u32(self.pos(row, f, i, f.ty.is_u32(), "u32"))
+    }
+    pub fn set_u32_at(&mut self, row: usize, f: Field, i: usize, v: u32) {
+        let p = self.pos(row, f, i, f.ty.is_u32(), "u32");
+        self.write_u32(p, v);
+    }
+
+    pub fn get_bool(&self, row: usize, f: Field) -> bool {
+        self.read_u32(self.pos(row, f, 0, f.ty == FieldType::Bool, "bool")) != 0
+    }
+    pub fn set_bool(&mut self, row: usize, f: Field, v: bool) {
+        let p = self.pos(row, f, 0, f.ty == FieldType::Bool, "bool");
+        self.write_u32(p, v as u32);
+    }
+
+    /// Hela `f32xN`-fältet som array; panikar om `N` inte stämmer med fältet.
+    pub fn get_f32s<const N: usize>(&self, row: usize, f: Field) -> [f32; N] {
+        assert_eq!(f.ty.len(), N, "fältet har {} element, inte {N}", f.ty.len());
+        std::array::from_fn(|i| self.get_f32_at(row, f, i))
+    }
+    pub fn set_f32s<const N: usize>(&mut self, row: usize, f: Field, v: [f32; N]) {
+        assert_eq!(f.ty.len(), N, "fältet har {} element, inte {N}", f.ty.len());
+        for (i, x) in v.into_iter().enumerate() {
+            self.set_f32_at(row, f, i, x);
+        }
+    }
+
+    // ---- kommandon
+
+    /// Köar att entiteten tas bort (kind 1).
+    pub fn despawn(&mut self, entity: u32) {
+        let mut b = Vec::with_capacity(8);
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&entity.to_le_bytes());
+        self.commands.push(b);
+    }
+
+    /// Köar att en ny entitet skapas (kind 2) med de angivna komponenterna.
+    /// Fält som inte anges blir noll. Alla komponenter i modulen får användas.
+    /// Fel (okänd komponent/fält, fel värdetyp) ger `Err` och köar inget.
+    pub fn spawn(&mut self, comps: &[(&str, &[(&str, Value)])]) -> Result<(), String> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&(comps.len() as u32).to_le_bytes());
+        for (cname, values) in comps {
+            let ci = self
+                .components
+                .iter()
+                .position(|c| c.name == *cname)
+                .ok_or_else(|| format!("spawn: okänd komponent {cname}"))?;
+            let c = &self.components[ci];
+            let mut bytes = vec![0u8; c.size];
+            for (fname, v) in *values {
+                let (_, ty, off) = c
+                    .fields
+                    .iter()
+                    .find(|(n, _, _)| n == fname)
+                    .ok_or_else(|| format!("spawn: {cname} saknar fältet {fname}"))?;
+                encode_value(&mut bytes[*off..*off + ty.size()], *ty, v)
+                    .map_err(|e| format!("spawn: {cname}.{fname}: {e}"))?;
+            }
+            b.extend_from_slice(&(ci as u32).to_le_bytes());
+            b.extend_from_slice(&bytes);
+        }
+        self.commands.push(b);
+        Ok(())
+    }
+
+    /// Råvariant av [`Rows::spawn`]: komponentindex och färdiga komponentbytes.
+    pub fn spawn_raw(&mut self, comps: &[(u32, &[u8])]) {
+        let mut b = Vec::new();
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&(comps.len() as u32).to_le_bytes());
+        for (idx, bytes) in comps {
+            b.extend_from_slice(&idx.to_le_bytes());
+            b.extend_from_slice(bytes);
+        }
+        self.commands.push(b);
+    }
+}
+
+fn encode_value(dst: &mut [u8], ty: FieldType, v: &Value) -> Result<(), String> {
+    let words: Vec<u32> = match (ty, v) {
+        (FieldType::F32, Value::F32(x)) => vec![x.to_bits()],
+        (FieldType::I32, Value::I32(x)) => vec![*x as u32],
+        (FieldType::U32, Value::U32(x)) => vec![*x],
+        (FieldType::Bool, Value::Bool(x)) => vec![*x as u32],
+        (FieldType::F32s(n), Value::F32s(xs)) if xs.len() == n as usize => {
+            xs.iter().map(|x| x.to_bits()).collect()
+        }
+        (FieldType::I32s(n), Value::I32s(xs)) if xs.len() == n as usize => {
+            xs.iter().map(|x| *x as u32).collect()
+        }
+        (FieldType::U32s(n), Value::U32s(xs)) if xs.len() == n as usize => xs.clone(),
+        _ => return Err(format!("värdet passar inte fälttypen {}", ty.name())),
+    };
+    for (i, w) in words.iter().enumerate() {
+        dst[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ ABI-skal
+
+/// Packar `(ptr << 32) | len`.
+pub fn pack_blob(ptr: u32, len: u32) -> u64 {
+    ((ptr as u64) << 32) | len as u64
+}
+
+/// Lämnar över en bloc till runtime: läcker en boxad slice och ger dess packade
+/// adress. Runtime frigör den med `dealloc`.
+pub fn leak_blob(bytes: Vec<u8>) -> u64 {
+    let len = bytes.len() as u32;
+    let ptr = Box::into_raw(bytes.into_boxed_slice()) as *mut u8 as usize as u32;
+    pack_blob(ptr, len)
+}
+
+/// `alloc` från ABI:t.
+pub fn abi_alloc(len: u32) -> u32 {
+    Box::into_raw(vec![0u8; len as usize].into_boxed_slice()) as *mut u8 as usize as u32
+}
+
+/// `dealloc` från ABI:t.
+///
+/// # Safety
+/// `ptr`/`len` måste komma från `abi_alloc` eller [`leak_blob`] och bara frigöras en gång.
+pub unsafe fn abi_dealloc(ptr: u32, len: u32) {
+    let s = std::ptr::slice_from_raw_parts_mut(ptr as usize as *mut u8, len as usize);
+    drop(unsafe { Box::from_raw(s) });
+}
+
+/// Ger runtime-bytes som en slice.
+///
+/// # Safety
+/// `ptr`/`len` måste vara ett giltigt, levande minnesområde.
+pub unsafe fn blob_slice<'a>(ptr: u32, len: u32) -> &'a [u8] {
+    unsafe { std::slice::from_raw_parts(ptr as usize as *const u8, len as usize) }
+}
+
+thread_local! {
+    static MODULE: RefCell<Option<ModuleBuilder>> = const { RefCell::new(None) };
+}
+
+/// Bygger modulen en gång (via `init`) och ger sedan `f` tillgång till den.
+pub fn with_module<R>(init: fn(&mut ModuleBuilder), f: impl FnOnce(&mut ModuleBuilder) -> R) -> R {
+    MODULE.with(|m| {
+        let mut m = m.borrow_mut();
+        let module = m.get_or_insert_with(|| {
+            install_panic_hook();
+            let mut b = ModuleBuilder::new();
+            init(&mut b);
+            b
+        });
+        f(module)
+    })
+}
+
+/// `ymer_describe`-kroppen.
+pub fn abi_describe(init: fn(&mut ModuleBuilder)) -> u64 {
+    leak_blob(with_module(init, |m| m.description_json()).into_bytes())
+}
+
+/// `ymer_run_system`-kroppen. Fel loggas och ger 0 (tom bloc).
+///
+/// # Safety
+/// `ptr`/`len` måste vara ett giltigt minnesområde (som runtime skrev via `alloc`).
+pub unsafe fn abi_run_system(
+    init: fn(&mut ModuleBuilder),
+    id: u32,
+    dt: f32,
+    ptr: u32,
+    len: u32,
+) -> u64 {
+    let input = unsafe { blob_slice(ptr, len) };
+    match with_module(init, |m| m.run_system(id, dt, input)) {
+        Ok(out) => leak_blob(out),
+        Err(e) => {
+            log(LogLevel::Error, &format!("ymer_run_system({id}): {e}"));
+            0
+        }
+    }
+}
+
+fn install_panic_hook() {
+    #[cfg(target_arch = "wasm32")]
+    std::panic::set_hook(Box::new(|info| log(LogLevel::Error, &info.to_string())));
+}
+
+// ------------------------------------------------------------------ loggning
+
+/// Nivåer för värd-importen `ymer::log`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum LogLevel {
+    Error = 0,
+    Warn = 1,
+    Info = 2,
+    Debug = 3,
+}
+
+#[cfg(target_arch = "wasm32")]
+mod host {
+    #[link(wasm_import_module = "ymer")]
+    unsafe extern "C" {
+        #[link_name = "log"]
+        pub fn ymer_log(level: u32, ptr: u32, len: u32);
+    }
+}
+
+/// Loggar via värden. På native (tester) skrivs raden till stderr.
+pub fn log(level: LogLevel, msg: &str) {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        host::ymer_log(level as u32, msg.as_ptr() as usize as u32, msg.len() as u32)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("[ymer {level:?}] {msg}");
+}
+
+/// Genererar ABI-exporterna (`ymer_abi_version`, `alloc`, `dealloc`,
+/// `ymer_describe`, `ymer_run_system`) för en modul. `$init` är en
+/// `fn(&mut ModuleBuilder)` som deklarerar komponenter och system.
+#[macro_export]
+macro_rules! declare_module {
+    ($init:path) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn ymer_abi_version() -> u32 {
+            1
+        }
+        #[unsafe(no_mangle)]
+        pub extern "C" fn alloc(len: u32) -> u32 {
+            $crate::guest::abi_alloc(len)
+        }
+        #[unsafe(no_mangle)]
+        pub extern "C" fn dealloc(ptr: u32, len: u32) {
+            unsafe { $crate::guest::abi_dealloc(ptr, len) }
+        }
+        #[unsafe(no_mangle)]
+        pub extern "C" fn ymer_describe() -> u64 {
+            $crate::guest::abi_describe($init)
+        }
+        #[unsafe(no_mangle)]
+        pub extern "C" fn ymer_run_system(system_id: u32, dt: f32, ptr: u32, len: u32) -> u64 {
+            unsafe { $crate::guest::abi_run_system($init, system_id, dt, ptr, len) }
+        }
+    };
+}
+
+// ------------------------------------------------------------------ tester
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn le(v: u32) -> [u8; 4] {
+        v.to_le_bytes()
+    }
+    fn lef(v: f32) -> [u8; 4] {
+        v.to_le_bytes()
+    }
+
+    fn module() -> ModuleBuilder {
+        let mut m = ModuleBuilder::new();
+        m.component(
+            "Health",
+            &[("hp", FieldType::F32), ("max", FieldType::F32)],
+            r#"{"hp":10.0,"max":10.0}"#,
+        );
+        m.component(
+            "Body",
+            &[
+                ("pos", FieldType::F32s(2)),
+                ("layer", FieldType::U32),
+                ("alive", FieldType::Bool),
+                ("n", FieldType::I32),
+            ],
+            r#"{}"#,
+        );
+        m
+    }
+
+    #[test]
+    fn description_json_exact() {
+        let mut m = module();
+        m.system(0, "regen", &["Health"], &["Health"], |_, _| {});
+        m.system(7, "move \"x\"", &["Body"], &["Health"], |_, _| {});
+        assert_eq!(
+            m.description_json(),
+            concat!(
+                r#"{"components":["#,
+                r#"{"name":"Health","fields":[{"name":"hp","type":"f32"},{"name":"max","type":"f32"}],"default":{"hp":10.0,"max":10.0}},"#,
+                r#"{"name":"Body","fields":[{"name":"pos","type":"f32x2"},{"name":"layer","type":"u32"},{"name":"alive","type":"bool"},{"name":"n","type":"i32"}],"default":{}}"#,
+                r#"],"systems":["#,
+                r#"{"id":0,"name":"regen","reads":["Health"],"writes":["Health"]},"#,
+                r#"{"id":7,"name":"move \"x\"","reads":["Body"],"writes":["Health"]}"#,
+                r#"]}"#
+            )
+        );
+    }
+
+    #[test]
+    fn rows_parse_and_typed_getters() {
+        let mut m = module();
+        m.system(1, "s", &["Health", "Body"], &[], |_, rows| {
+            assert_eq!(rows.len(), 2);
+            let hp = rows.field("Health", "hp");
+            let pos = rows.field("Body", "pos");
+            let layer = rows.field("Body", "layer");
+            let alive = rows.field("Body", "alive");
+            let n = rows.field("Body", "n");
+            assert_eq!(rows.entity(0), 42);
+            assert_eq!(rows.entity(1), 43);
+            assert_eq!(rows.get_f32(1, hp), 7.5);
+            assert_eq!(rows.get_f32_at(0, pos, 1), 2.0);
+            assert_eq!(rows.get_f32s::<2>(1, pos), [3.0, 4.0]);
+            assert_eq!(rows.get_u32(0, layer), 9);
+            assert!(rows.get_bool(0, alive));
+            assert!(!rows.get_bool(1, alive));
+            assert_eq!(rows.get_i32(1, n), -5);
+        });
+        let mut input = Vec::new();
+        input.extend(le(2));
+        for (e, hp, p, layer, alive, n) in [
+            (42u32, 1.0f32, [1.0f32, 2.0], 9u32, 1u32, 0i32),
+            (43, 7.5, [3.0, 4.0], 0, 0, -5),
+        ] {
+            input.extend(le(e));
+            input.extend(lef(hp));
+            input.extend(lef(10.0));
+            input.extend(lef(p[0]));
+            input.extend(lef(p[1]));
+            input.extend(le(layer));
+            input.extend(le(alive));
+            input.extend((n as u32).to_le_bytes());
+        }
+        let out = m.run_system(1, 0.0, &input).unwrap();
+        // inget ändrat, inga kommandon
+        let mut want = input.clone();
+        want.extend(le(0));
+        assert_eq!(out, want);
+    }
+
+    #[test]
+    fn set_writes_back_byte_for_byte() {
+        let mut m = module();
+        m.system(0, "regen", &["Health"], &["Health"], |dt, rows| {
+            let hp = rows.field("Health", "hp");
+            for r in 0..rows.len() {
+                let v = rows.get_f32(r, hp);
+                rows.set_f32(r, hp, v + dt);
+            }
+        });
+        let mut input = Vec::new();
+        input.extend(le(2));
+        input.extend(le(5));
+        input.extend(lef(1.0));
+        input.extend(lef(10.0));
+        input.extend(le(6));
+        input.extend(lef(2.0));
+        input.extend(lef(10.0));
+        let out = m.run_system(0, 0.5, &input).unwrap();
+        let mut want = Vec::new();
+        want.extend(le(2));
+        want.extend(le(5));
+        want.extend(lef(1.5));
+        want.extend(lef(10.0));
+        want.extend(le(6));
+        want.extend(lef(2.5));
+        want.extend(lef(10.0));
+        want.extend(le(0));
+        assert_eq!(out, want);
+    }
+
+    #[test]
+    fn setters_for_every_type() {
+        let mut m = module();
+        m.system(0, "s", &[], &["Body"], |_, rows| {
+            let pos = rows.field("Body", "pos");
+            let layer = rows.field("Body", "layer");
+            let alive = rows.field("Body", "alive");
+            let n = rows.field("Body", "n");
+            rows.set_f32s(0, pos, [1.0, -2.0]);
+            rows.set_u32(0, layer, 0xdead_beef);
+            rows.set_bool(0, alive, true);
+            rows.set_i32(0, n, -1);
+        });
+        let mut input = Vec::new();
+        input.extend(le(1));
+        input.extend(le(1));
+        input.extend([0u8; 20]);
+        let out = m.run_system(0, 0.0, &input).unwrap();
+        let mut want = Vec::new();
+        want.extend(le(1));
+        want.extend(le(1));
+        want.extend(lef(1.0));
+        want.extend(lef(-2.0));
+        want.extend(le(0xdead_beef));
+        want.extend(le(1));
+        want.extend((-1i32 as u32).to_le_bytes());
+        want.extend(le(0));
+        assert_eq!(out, want);
+    }
+
+    #[test]
+    fn column_order_is_reads_then_extra_writes() {
+        let mut m = module();
+        // reads Body, writes Health -> kolumner: Body, Health
+        m.system(0, "s", &["Body"], &["Health", "Body"], |_, rows| {
+            let hp = rows.field("Health", "hp");
+            rows.set_f32(0, hp, 99.0);
+        });
+        let mut input = Vec::new();
+        input.extend(le(1));
+        input.extend(le(1));
+        input.extend([0u8; 20]); // Body
+        input.extend([0u8; 8]); // Health
+        let out = m.run_system(0, 0.0, &input).unwrap();
+        assert_eq!(&out[4 + 4 + 20..4 + 4 + 24], &lef(99.0));
+        assert_eq!(out.len(), input.len() + 4);
+    }
+
+    #[test]
+    fn commands_serialize_exactly() {
+        let mut m = module();
+        m.system(0, "s", &["Health"], &[], |_, rows| {
+            rows.despawn(5);
+            rows.spawn(&[
+                ("Health", &[("hp", Value::F32(3.0))]),
+                (
+                    "Body",
+                    &[
+                        ("pos", Value::F32s(vec![1.0, 2.0])),
+                        ("alive", Value::Bool(true)),
+                        ("n", Value::I32(-1)),
+                    ],
+                ),
+            ])
+            .unwrap();
+            rows.spawn_raw(&[(0, &[1, 2, 3, 4, 5, 6, 7, 8])]);
+        });
+        let out = m.run_system(0, 0.0, &le(0)).unwrap();
+        let mut want = Vec::new();
+        want.extend(le(0)); // rows: count 0
+        want.extend(le(3)); // command_count
+        want.extend(le(1)); // despawn
+        want.extend(le(5));
+        want.extend(le(2)); // spawn
+        want.extend(le(2));
+        want.extend(le(0)); // Health
+        want.extend(lef(3.0));
+        want.extend(lef(0.0));
+        want.extend(le(1)); // Body
+        want.extend(lef(1.0));
+        want.extend(lef(2.0));
+        want.extend(le(0)); // layer
+        want.extend(le(1)); // alive
+        want.extend((-1i32 as u32).to_le_bytes());
+        want.extend(le(2)); // raw spawn
+        want.extend(le(1));
+        want.extend(le(0));
+        want.extend([1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(out, want);
+    }
+
+    #[test]
+    fn spawn_errors_queue_nothing() {
+        let mut m = module();
+        m.system(0, "s", &[], &[], |_, rows| {
+            assert!(rows.spawn(&[("Nope", &[])]).is_err());
+            assert!(rows.spawn(&[("Health", &[("zzz", Value::F32(1.0))])]).is_err());
+            assert!(rows.spawn(&[("Health", &[("hp", Value::U32(1))])]).is_err());
+            assert!(
+                rows.spawn(&[("Body", &[("pos", Value::F32s(vec![1.0]))])])
+                    .is_err()
+            );
+        });
+        let out = m.run_system(0, 0.0, &le(0)).unwrap();
+        assert_eq!(out, [le(0), le(0)].concat());
+    }
+
+    #[test]
+    fn run_system_rejects_bad_input() {
+        let mut m = module();
+        m.system(0, "s", &["Health"], &[], |_, _| {});
+        assert!(m.run_system(9, 0.0, &le(0)).unwrap_err().contains("okänt system"));
+        assert!(m.run_system(0, 0.0, &[1, 2]).is_err());
+        // count 1 men ingen rad
+        assert!(m.run_system(0, 0.0, &le(1)).is_err());
+        // count som överflödar
+        assert!(m.run_system(0, 0.0, &le(u32::MAX)).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "inte u32")]
+    fn wrong_type_accessor_panics() {
+        let mut m = module();
+        m.system(0, "s", &["Health"], &[], |_, rows| {
+            let hp = rows.field("Health", "hp");
+            rows.get_u32(0, hp);
+        });
+        let mut input = Vec::new();
+        input.extend(le(1));
+        input.extend([0u8; 12]);
+        let _ = m.run_system(0, 0.0, &input);
+    }
+
+    #[test]
+    #[should_panic(expected = "okänd komponent")]
+    fn system_with_unknown_component_panics() {
+        module().system(0, "s", &["Nope"], &[], |_, _| {});
+    }
+
+    #[test]
+    fn json_escapes_control_chars() {
+        let mut s = String::new();
+        json_str(&mut s, "a\"b\\c\n\u{1}");
+        assert_eq!(s, r#""a\"b\\c\n\u0001""#);
+    }
+
+    #[test]
+    fn pack_blob_layout() {
+        assert_eq!(pack_blob(0x10, 0x20), 0x10_0000_0020);
+    }
+
+    #[test]
+    fn field_type_names_and_sizes() {
+        assert_eq!(FieldType::U32s(16).name(), "u32x16");
+        assert_eq!(FieldType::I32s(3).size(), 12);
+        assert_eq!(FieldType::Bool.size(), 4);
+    }
+}

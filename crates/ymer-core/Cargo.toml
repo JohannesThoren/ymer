@@ -12,3 +12,7 @@ glam = { workspace = true }
 serde = { workspace = true }
 log = { workspace = true }
 web-time = { workspace = true }
+
+[features]
+# Gästhjälpkod för Rust-moduler (docs/abi.md). Inga extra beroenden.
+guest = []

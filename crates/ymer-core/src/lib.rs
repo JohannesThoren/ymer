@@ -3,6 +3,8 @@
 //! ingenting om GPU eller fönster.
 
 pub mod physics;
+#[cfg(feature = "guest")]
+pub mod guest;
 pub use physics::{Collider, Gravity, RigidBody, step_physics, step_physics_dt};
 
 pub use bevy_ecs;
