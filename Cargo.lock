@@ -5009,6 +5009,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ymer-editor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ron",
+ "serde",
+ "tempfile",
+ "ymer-runtime",
+ "ymer-scene",
+]
+
+[[package]]
 name = "ymer-gfx"
 version = "0.1.0"
 dependencies = [

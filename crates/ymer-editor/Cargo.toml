@@ -1,0 +1,25 @@
+[package]
+name = "ymer-editor"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+
+[lib]
+name = "ymer_editor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ymer"
+path = "src/main.rs"
+
+[dependencies]
+# Only for the `GameManifest` type; nothing from the runtime is started here.
+ymer-runtime = { workspace = true }
+ymer-scene = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+ron = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
