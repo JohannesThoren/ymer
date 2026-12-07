@@ -147,6 +147,7 @@ fn engine_defs() -> Vec<ComponentDef> {
                 fields: out,
                 size: offset,
                 default_json: String::new(),
+                public: false,
             }
         })
         .collect()
@@ -179,6 +180,8 @@ struct ComponentDef {
     fields: Vec<(String, FieldType, usize)>, // namn, typ, offset i komponenten
     size: usize,
     default_json: String,
+    /// `"public": true` i beskrivningen: ett mod får läsa och skriva komponenten.
+    public: bool,
 }
 
 type SystemFn = Box<dyn FnMut(f32, &mut Rows)>;
@@ -253,8 +256,28 @@ impl ModuleBuilder {
             fields: out,
             size: offset,
             default_json: default_json.into(),
+            public: false,
         });
         self
+    }
+
+    /// Markerar en redan deklarerad komponent som `public`: modmoduler får läsa och
+    /// skriva den (som `game:<Namn>`, se `docs/mods.md`). Panikar om den inte finns.
+    pub fn public(&mut self, name: &str) -> &mut Self {
+        let def = self
+            .components
+            .iter_mut()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("komponenten {name} är inte deklarerad"));
+        def.public = true;
+        self
+    }
+
+    /// För en modmodul: deklarerar spelets `public`-komponent `name` under namnet
+    /// `game:<name>`, med exakt samma fält som spelet (värden kontrollerar det vid
+    /// laddning). Systemen nämner den som `"game:<name>"` i `reads`/`writes`.
+    pub fn game_component(&mut self, name: &str, fields: &[(&str, FieldType)]) -> &mut Self {
+        self.component(&format!("game:{name}"), fields, "{}")
     }
 
     /// Deklarerar ett system. Komponenterna i `reads`/`writes` måste redan vara
@@ -336,6 +359,9 @@ impl ModuleBuilder {
             }
             o.push_str("],\"default\":");
             o.push_str(&c.default_json);
+            if c.public {
+                o.push_str(",\"public\":true");
+            }
             o.push('}');
         }
         o.push_str("],\"systems\":[");
@@ -1084,6 +1110,24 @@ mod tests {
                 r#"]}"#
             )
         );
+    }
+
+    #[test]
+    fn public_and_game_components_in_the_description() {
+        let mut m = module();
+        m.public("Health");
+        m.game_component("Pos", &[("pos", FieldType::F32s(3))]);
+        m.system(0, "s", &["game:Pos"], &["game:Pos"], |_, _| {});
+        let json = m.description_json();
+        assert!(json.contains(r#""default":{"hp":10.0,"max":10.0},"public":true}"#));
+        assert!(json.contains(r#"{"name":"game:Pos","fields":[{"name":"pos","type":"f32x3"}],"default":{}}"#));
+        assert!(json.contains(r#""reads":["game:Pos"]"#));
+    }
+
+    #[test]
+    #[should_panic(expected = "inte deklarerad")]
+    fn public_on_an_unknown_component_panics() {
+        ModuleBuilder::new().public("Nope");
     }
 
     #[test]

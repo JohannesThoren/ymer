@@ -35,6 +35,7 @@ fn build() -> Vec<ComponentDesc> {
                 field("scale", f32s(3)),
             ],
             default: serde_json::Value::Null,
+            public: false,
         },
         ComponentDesc {
             name: "Sprite".into(),
@@ -48,6 +49,7 @@ fn build() -> Vec<ComponentDesc> {
                 field("flip_y", boolean),
             ],
             default: serde_json::Value::Null,
+            public: false,
         },
     ]
 }

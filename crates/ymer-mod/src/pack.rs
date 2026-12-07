@@ -21,6 +21,10 @@ pub struct ModManifest {
     /// Lägsta motorversion (`1`, `1.2` eller `1.2.3`; förledet `-rc1` och `+bygge` ignoreras).
     #[serde(default)]
     pub ymer: Option<String>,
+    /// Sökväg till modets egen wasm-modul (samma ABI som spelmodulen), om modet har kod.
+    /// Filen måste finnas i paketet. Utan fältet är modet bara data.
+    #[serde(default)]
+    pub module: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -144,6 +148,18 @@ impl ModPack {
         let manifest: ModManifest =
             serde_json::from_slice(&raw.1).map_err(|e| ModError::BadManifest(e.to_string()))?;
         validate_manifest(&manifest)?;
+        if let Some(module) = &manifest.module {
+            if !is_safe_path(module) {
+                return Err(ModError::BadManifest(format!(
+                    "module {module:?} är ingen säker sökväg"
+                )));
+            }
+            if !files.iter().any(|(p, _)| p == module) {
+                return Err(ModError::BadManifest(format!(
+                    "module {module:?} finns inte i paketet"
+                )));
+            }
+        }
         Ok(ModPack { manifest, files })
     }
 

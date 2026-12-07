@@ -153,3 +153,43 @@ fn os_junk_files_are_not_part_of_a_directory_pack() {
     assert_eq!(dirty.hash(), clean);
     assert_eq!(dirty.files.len(), 2);
 }
+
+fn code_files(module_bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let manifest = r#"{"id":"code","version":"1.0.0","api":1,"name":"Code","module":"code/mod.wasm"}"#;
+    vec![
+        ("mod.json".to_string(), manifest.as_bytes().to_vec()),
+        ("code/mod.wasm".to_string(), module_bytes.to_vec()),
+    ]
+}
+
+#[test]
+fn the_digest_covers_the_module_bytes() {
+    let a = ModPack::from_files(code_files(b"\0asm-one")).unwrap();
+    let b = ModPack::from_files(code_files(b"\0asm-two")).unwrap();
+    assert_eq!(a.manifest.module.as_deref(), Some("code/mod.wasm"));
+    assert_ne!(a.digest(), b.digest());
+    assert_ne!(a.hash(), b.hash());
+    // The same bytes in a .pak give the same digest.
+    let again = ModPack::from_pak_bytes(a.to_pak_bytes().unwrap()).unwrap();
+    assert_eq!(a.digest(), again.digest());
+}
+
+#[test]
+fn module_must_name_a_file_in_the_mod() {
+    let manifest = |m: &str| {
+        format!(r#"{{"id":"code","version":"1","api":1,"name":"C","module":{m}}}"#).into_bytes()
+    };
+    let with = |m: &str| vec![("mod.json".to_string(), manifest(m))];
+    assert!(matches!(
+        ModPack::from_files(with(r#""missing.wasm""#)),
+        Err(ModError::BadManifest(_))
+    ));
+    for bad in [r#""../x.wasm""#, r#""""#, r#""a\\b.wasm""#] {
+        assert!(
+            matches!(ModPack::from_files(with(bad)), Err(ModError::BadManifest(_))),
+            "{bad}"
+        );
+    }
+    // A mod without `module` is data only.
+    assert_eq!(ModPack::from_files(files(&[])).unwrap().manifest.module, None);
+}

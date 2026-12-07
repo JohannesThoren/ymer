@@ -265,3 +265,19 @@ fn rows_helpers() {
     assert!(parse_rows(&blob[..3], 2).is_err());
     assert!(parse_rows(&u32s(&[u32::MAX]), usize::MAX).is_err());
 }
+
+#[test]
+fn component_public_flag_defaults_to_false_and_round_trips() {
+    use ymer_script::Description;
+    let d = Description::from_json(
+        br#"{"components":[
+        {"name":"A","fields":[{"name":"v","type":"f32"}],"public":true},
+        {"name":"B","fields":[{"name":"v","type":"f32"}]}]}"#,
+    )
+    .unwrap();
+    assert!(d.components[0].public);
+    assert!(!d.components[1].public);
+    let json = serde_json::to_value(&d.components[1]).unwrap();
+    assert!(json.get("public").is_none(), "a false flag is not written");
+    assert_eq!(serde_json::to_value(&d.components[0]).unwrap()["public"], true);
+}

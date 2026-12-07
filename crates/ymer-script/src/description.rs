@@ -105,6 +105,13 @@ pub struct ComponentDesc {
     pub fields: Vec<FieldDesc>,
     #[serde(default)]
     pub default: serde_json::Value,
+    /// Om en modmodul får läsa och skriva komponenten (som `game:<Namn>`). Standard false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub public: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl ComponentDesc {
