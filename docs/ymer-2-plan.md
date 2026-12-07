@@ -411,6 +411,85 @@ Inte beslutat vad som måste in i 2.0: ljud, spelkontroller, ångra/gör om i
 editorn, och annat som Ymer 1 inte har. Fas 0 listar vad som saknas; Johannes
 väljer vad som hör till 2.0.
 
+## Krav för att kunna porta ett stort spel (från Askr-analysen)
+
+Underlag: genomgång av Askr (multiplayer-roguelike, ca 9 900 rader spelkod, 11 400 rader tester,
+relay och kontoserver) mot `abi.md` och koden på `ymer-2` (2026-12-07). Detaljerna och portens
+etapper står i Askrs `docs/ymer-2-migration.md`. Listan nedan är allmän: ingenting i den är
+specifikt för Askr, och varje punkt hade behövts av vilket spel av den storleken som helst.
+Timmarna är mina, omätta och ligger i samma osäkerhetsklass som planens övriga (räkna med
+±50 %). Prioriteter:
+
+- **P0** blockerar varje spelbar port (ett rum, en spelare som rör sig, bild på skärmen).
+- **P1** behövs innan spelet kan nå funktionsparitet med Ymer 1 (strid, flerspelare, konton, mods).
+- **P2** behövs för spelets visuella och ljudmässiga mål men inte för paritet.
+
+Inga av punkterna ändrar `ymer_abi_version`: de är additiva (nya imports, nya motorkomponenter
+sist i tabellen, nya valfria fält i `game.ron` med standardvärden), som lagringen var.
+
+### P0 (ca 28 h)
+
+| # | Förmåga | Förslag (form, i `abi.md`s stil) | h |
+|---|---|---|---|
+| E-1 | Sprite med textur från modulen | Idag lämnas `Sprite.texture` oförändrad vid skrivning och är tom vid spawn, så en modul kan inte välja bild. Import `texture_id(name_ptr, name_len) -> u32` (0 = vit ruta, annars ett stabilt handtag; namn slås upp i spelets `AssetSource` med mods ovanpå, laddas vid första användning) och en ny motorkomponent `SpriteTexture { texture_id: u32 }` sist i tabellen (`Sprite` behåller sin layout, så ingen version höjs). Scener fortsätter att lagra namnet. | 6 |
+| E-2 | Filåtkomst för moduler | `abi.md` har ingen import för att läsa spelets eller modens filer, trots att mods är datapaket. `asset_read(path_ptr, path_len, out_ptr, out_cap) -> i32` (samma returkoder som `storage_read`: storlek, `-1` saknas, `-2` för liten, `-3` ogiltig sökväg), `asset_exists(path_ptr, path_len) -> i32` och `asset_list(prefix_ptr, prefix_len, out_ptr, out_cap) -> i32` (nollseparerade namn, sorterade). Går genom `OverlayAssets`, så en mod som skuggar en fil syns. Samma sökvägsregler som lagringsnycklarna (inga `..`, `\`, `:`), gränser och bränslekostnad per byte. | 6 |
+| E-3 | Kamera som motorkomponent | `Camera` (`orthographic`, `ortho_height`, `fov_y_radians`, `z_near`, `z_far`) som motorkolumn (nytt index sist) och spawn-komponent, så att en modul kan flytta och zooma den via `Transform`. Kameran får finnas i scenen (finns redan i scenformatet). Första kameran gäller, som idag; `Camera.priority: i32` läggs till. | 4 |
+| E-4 | Presentation i `game.ron` | Valfria fält med standardvärden: `window: (title, width, height, resizable)`, `texture_filter: Linear|Nearest` (pixelart), `clear_color`, `ui_font: Option<String>` (sökväg i spelpaketet; modulens UI behöver ett typsnitt med spelets tecken, till exempel å, ä, ö). `GameManifest.format` förblir 1; okända fält är fel som idag. | 6 |
+| E-5 | Headless bild av hela bildrutan | `GameRuntime::render_image(width, height) -> RgbaImage`: världens `RenderList` med `ymer-render-soft` plus modulens UI-träd ritat med `ymer-ui`s mjukvarurenderare, utan fönster och GPU. Behövs för att varje etapp ska kunna ha en testbar utgång och en bild att visa. | 6 |
+
+### P1 (ca 112 h, utöver webben nedan)
+
+| # | Förmåga | Förslag | h |
+|---|---|---|---|
+| E-6 | Flera frågor i ett system | Ett system får idag en enda radmängd (entiteter med alla kolumner). Spelregler som rör två sorters objekt (rör sig mot närmaste X, skadar närmaste Y) tvingas då gå via modulens egna statiska tillstånd mellan systemen. Utöka `systems[]` i `Description` med `queries: [{ name, reads, writes }]`: input blobben får en radmängd per fråga i deklarationsordning, utdata likaså. Gamla `reads`/`writes` blir fråga 0 (additivt). Skrivning till rader i en annan fråga än den egna är tillåten (en entitet i högst en fråga som skriver samma kolumn: annars fel som namnger systemet). | 14 |
+| E-7 | Filter och markörkomponenter | `with`, `without` (och valfri kolumn) per fråga, så att tomma markörkomponenter (noll fält) går att deklarera och användas. Idag är bara "har alla kolumner" möjligt. | 6 |
+| E-8 | Spawn-handtag | Kommandot `spawn` ger modulen aldrig tillbaka ett entitets-id. `spawn` får ett valfritt `token: u32` och nästa bildrutas rows-blob (eller en `ymer_spawned(token, entity)`-callback) rapporterar vilket id token fick. Behövs för att kunna avlasta det man skapade. | 4 |
+| E-9 | Hierarki och entitetsreferenser | Motorkomponenten `Parent` (entitetsreferens) i tabellen, `despawn` av en förälder tar barnen, spawn med förälder. Nytt fälttyp `entity` (4 byte) som scener och `load_scene` ommappar vid laddning. Behövs för lagerklädda figurer (en bild per utrustningsdel) och för referenser mellan spelobjekt. | 8 |
+| E-10 | Scenstyrning från modulen | De uppskjutna `scene_load(path_ptr, path_len) -> i32` (byter scen vid slutet av bildrutan), `scene_save(path_ptr, path_len) -> i32` (via `GameRuntime::save_scene`, till lagringen eller en mapp som spelet äger), `scene_spawn(path_ptr, path_len, parent) -> u32` (instansierar en scen/prefab under en förälder) och `scene_current(out_ptr, out_cap) -> i32` (namnet på den laddade scenen). Gör varje nivå, meny och körning till en scen enligt Johannes beslut 8. | 10 |
+| E-11 | Nätverks-importer | `net_connect(url_ptr, url_len) -> u32` (handtag, icke-blockerande), `net_state(h) -> u32` (0 ansluter, 1 öppen, 2 stängd, 3 fel), `net_send(h, ptr, len) -> i32` (binär ram), `net_recv(h, out_ptr, out_cap) -> i32` (nästa ram, `-1` ingen, `-2` för liten), `net_close(h)`. Gränser: ram 64 KiB, köer 256 ramar, högst 4 handtag, bränsle per byte. Native över `ymer-net`; testbar bakom en `NetBackend`-trait med en minnesimplementation (loopback) så att flerspelare kan testas headless. Spelet anger tillåtna scheman i `game.ron` (`net: ["ws", "wss"]`). | 16 |
+| E-12 | HTTP-importer | `http_start(method, url, headers_json, body) -> u32`, `http_poll(id, out_ptr, out_cap) -> i32` (status och kropp i en blob), `http_cancel(id)`. Över `ymer_net::http`. Samma gränser och schemalista som E-11. | 8 |
+| E-13 | Textinmatning | Importen `text_input(out_ptr, out_cap) -> i32` (UTF-8-tecken skrivna sedan förra bildrutan), nya tangentkoder (Backspace, Tab, Delete, Home, End, F1 till F12 och numeriska tangenter; koder tilldelas sist) och UI-noden `text_field` (id, värde, platshållare, `password`) som rapporterar ändrat värde tillbaka som en händelse. | 8 |
+| E-14 | Mus och pekare | `mouse_pressed(button)`, `mouse_wheel(out_ptr)`, `ui_has_pointer() -> u32` (pekaren är över en UI-nod som tar klick) och `screen_to_world(x, y, out_ptr)` via aktiv kamera. | 4 |
+| E-15 | Fysik och kollision åt modulen | `Collider` och `RigidBody` som motorkolumner (nya index sist) plus frågor: `overlap_aabb(x, y, hx, hy, out_ptr, out_cap) -> i32` och `raycast(...)`. Gör att modulen kan lita på motorns svepta AABB i stället för egen kollision. Måste ha en rent funktionell variant som en modul kan anropa om och om igen med samma resultat (förutsägelse och omspelning i nätspel). | 10 |
+| E-16 | Tilemap | Motorkomponent `TileLayer` (tileset-textur, cellstorlek, bredd, höjd, tile-index per cell, flaggor per tile, till exempel solid), ritas som en batch i stället för en entitet per ruta, och ger kollisionsfrågor (E-15). Host: `tilemap_set(entity, x, y, tile)` och `tilemap_fill(entity, ptr, len)`. Mäts mot en entitet per ruta (2 500 sprites) innan det byggs. | 12 |
+| E-17 | Mods för moduler | `mods_list(out_ptr, out_cap) -> i32` (JSON: id, version, digest, aktiv), `mods_digest(out_ptr)` (SHA-256 över aktiva mods i en ordning som är oberoende av filsystemet, `ModPack::digest` finns) och `mods_set_enabled(id_ptr, id_len, on)` (gäller vid nästa laddning). Runnern behåller mapphantering och lagrar valet. | 8 |
+| E-18 | Start-argument och tid | `launch_arg(key_ptr, key_len, out_ptr, out_cap) -> i32` (kommandorad `--nyckel värde` och webbadressens `?nyckel=värde`), `unix_seconds() -> u64` (väggklocka, till skillnad från `time_seconds`) och `platform() -> u32` (native eller webb). | 4 |
+
+### P1 för webben (ca 30 h)
+
+| # | Förmåga | Förslag | h |
+|---|---|---|---|
+| E-19 | Moduler och runtime i webbläsaren | `engine::Guest` får en andra implementation, `wasmi` (ren Rust, kompilerar själv till wasm), så att runtimen kan byggas för `wasm32` och köra modulen utan JS-brygga. Webb-runnern ger canvas, `MemoryStorage` ersatt av localStorage eller IndexedDB, nätimporterna (E-11, E-12) över webbläsarens WebSocket och `fetch` (`ymer-net` har redan båda), och uppladdning av mods som `.pak`. Hör ihop med öppna fråga 4 och 5; är webben inte ett krav faller punkten. | 30 |
+
+### P2 (ca 80 h)
+
+| # | Förmåga | Förslag | h |
+|---|---|---|---|
+| E-20 | Ljud | `audio_load(path) -> u32`, `audio_play(handle, volume, pan, looping) -> u32`, `audio_stop(voice)`, `audio_set_bus_volume(bus, v)`, musik med övertoning; inget finns i motorn idag. Native (cpal eller rodio), webben via WebAudio. Headless: en tyst backend som loggar anrop så att tester kan kontrollera dem. | 16 |
+| E-21 | 2D-ljus, skuggor och efterbehandling | Komponenter `Light2D` (punktljus: färg, radie, intensitet, flimmer), `Occluder2D`, `Shadow2D` (mjuk markskugga under en sprite), global omgivningsfärg och vinjett. Ljus är en effekt i renderaren, inte inbakad i texturer. Båda backends (wgpu och soft). | 24 |
+| E-22 | Fast tidssteg | System markerade `fixed: true` körs 0..n gånger per bildruta med ett fast `dt` (valbart i `game.ron`), för förutsägelse och omspelning i nätspel och för reproducerbara tester. | 6 |
+| E-23 | Fler sprite- och UI-egenskaper | Motorkolumner för `SpriteAnimation` och en `Visibility`-flagga, `Sprite.pivot`, tint; UI: hover-id (`hover` i indata), textbrytning, rullande paneler och verktygstips. | 10 |
+| E-24 | Variabel data i komponenter | Fälttyperna `bytes` och `string` (längdprefix, högst en gräns i schemat) som scener och editor kan lagra, så att ett spelobjekts egna listor inte måste ligga i modulens osparade minne. | 8 |
+| E-25 | Editor: tilemapp och prefabs | Målarverktyg för `TileLayer`, instansiering av prefabs/scener (E-10) i vyn och inspektör för array- och entitetsfält. Rumsredigerare utanför Ymer kan ersättas först när detta finns. | 14 |
+| E-26 | Fönster och app | `quit()`, `set_window_title`, helskärm. | 2 |
+
+### Summering
+
+| Prioritet | Timmar |
+|---|---|
+| P0 | 28 |
+| P1 (utan webb) | 112 |
+| P1 webb | 30 |
+| P2 | 80 |
+| **Totalt** | **ca 250** |
+
+Ett första spelbart rum (en spelare som rör sig i ett rum, med bild) kräver bara P0. Det som
+behövs inför varje etapp av en port står i portplanen; ordningen i motorn bör följa den, inte
+tabellen ovan.
+
+Det här är inte beslutat: vilka av punkterna som hör till 2.0 och vilka som blir 2.1 avgör
+Johannes (jämför "Det som saknas i motorn" och öppna fråga 7).
+
 ## Öppna frågor till Johannes
 
 1. Varför 2.0 och inte en ombyggnad av 1.x, och vad räknar du som misslyckande?
