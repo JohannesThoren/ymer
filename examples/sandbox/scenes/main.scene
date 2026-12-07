@@ -2,7 +2,19 @@ Scene(
   entities: [
     SceneEntity(
       id: 1,
-      components: {},
+      components: {
+        "Name": ("Walker"),
+        "Sprite": (
+          texture: "",
+          size: (1.6, 1.6),
+          color: (r: 0.12, g: 0.38, b: 0.85, a: 1.0),
+        ),
+        "Transform": (
+          translation: (0.0, 0.0, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+      },
       dynamic: {
         "Position": {"pos":[0.0,0.0,0.0]},
         "Velocity": {"vel":[1.0,0.0,0.0]},
@@ -10,7 +22,19 @@ Scene(
     ),
     SceneEntity(
       id: 2,
-      components: {},
+      components: {
+        "Name": ("Drifter"),
+        "Sprite": (
+          texture: "",
+          size: (1.2, 1.2),
+          color: (r: 0.85, g: 0.33, b: 0.08, a: 1.0),
+        ),
+        "Transform": (
+          translation: (0.0, 2.0, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+      },
       dynamic: {
         "Lifetime": {"seconds":3.0},
         "Position": {"pos":[0.0,2.0,0.0]},
@@ -19,14 +43,38 @@ Scene(
     ),
     SceneEntity(
       id: 3,
-      components: {},
+      components: {
+        "Name": ("Marker"),
+        "Sprite": (
+          texture: "textures/checker.png",
+          size: (2.0, 2.0),
+          color: (r: 1.0, g: 1.0, b: 1.0, a: 1.0),
+        ),
+        "Transform": (
+          translation: (-4.0, 1.0, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+      },
       dynamic: {
         "Position": {"pos":[-4.0,1.0,2.0]},
       },
     ),
     SceneEntity(
       id: 4,
-      components: {},
+      components: {
+        "Name": ("Timer"),
+        "Sprite": (
+          texture: "",
+          size: (1.0, 2.4),
+          color: (r: 0.45, g: 0.52, b: 0.62, a: 1.0),
+        ),
+        "Transform": (
+          translation: (3.5, -1.5, 0.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+      },
       dynamic: {
         "Lifetime": {"seconds":10.0},
       },

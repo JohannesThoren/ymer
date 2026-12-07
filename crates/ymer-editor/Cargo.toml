@@ -14,7 +14,7 @@ name = "ymer"
 path = "src/main.rs"
 
 [dependencies]
-# Only for the `GameManifest` type; nothing from the runtime is started here.
+# `GameRuntime` runs the game in play mode; `GameManifest` describes exports.
 ymer-runtime = { workspace = true }
 ymer-scene = { workspace = true }
 ymer-core = { workspace = true }
@@ -25,6 +25,9 @@ anyhow = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
 ymer-pak = { workspace = true }
-
-[dev-dependencies]
+ymer-gfx = { workspace = true }
+ymer-render = { workspace = true }
+ymer-render-soft = { workspace = true }
+bevy_ecs = { workspace = true }
+# The play session lives in a temporary game directory.
 tempfile = "3"

@@ -106,23 +106,12 @@ fn viewport() -> Node {
                         .with_background(theme::BORDER),
                 )
                 .with_child(
-                    Node::panel()
-                        .with_style(
-                            Style::stack()
-                                .with_size(Size::Fill, Size::Fill)
-                                .with_background(theme::VIEWPORT),
-                        )
-                        .with_child(
-                            Node::label("Viewport").with_style(
-                                text(13.0, theme::DIM)
-                                    .with_anchor(Anchor::TopLeft)
-                                    .with_offset(Vec2::new(12.0, 10.0)),
-                            ),
-                        )
-                        .with_child(
-                            Node::label("Scene view will appear here")
-                                .with_style(text(13.0, theme::FAINT).with_anchor(Anchor::Center)),
-                        ),
+                    // The rendered scene is blitted over this node (see `render_image`).
+                    Node::panel().with_id("viewport_view").with_style(
+                        Style::stack()
+                            .with_size(Size::Fill, Size::Fill)
+                            .with_background(theme::VIEWPORT),
+                    ),
                 ),
         )
 }
@@ -322,6 +311,12 @@ impl EditorGui {
         &self.state
     }
 
+    /// Mutable access for stepping the game between frames. Call
+    /// [`EditorGui::rebuild`] afterwards if the status text changed.
+    pub fn state_mut(&mut self) -> &mut EditorState {
+        &mut self.state
+    }
+
     /// Selects an entity and refreshes the document.
     pub fn select(&mut self, index: usize) {
         self.state.select(index);
@@ -382,7 +377,7 @@ impl EditorGui {
         } else if id == "play" {
             self.state.toggle_play();
         } else if id == "export" {
-            self.state.set_status("Export is not wired up yet");
+            self.state.export();
         }
     }
 

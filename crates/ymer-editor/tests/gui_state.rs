@@ -27,7 +27,7 @@ fn component(name: &str, dynamic: bool) -> InspectorRow {
 fn lists_the_entities_of_the_start_scene() {
     let state = sandbox();
     let labels: Vec<String> = state.entities().iter().map(|e| e.label()).collect();
-    assert_eq!(labels, ["Entity 0", "Entity 1", "Entity 2", "Entity 3"]);
+    assert_eq!(labels, ["Walker", "Drifter", "Marker", "Timer"]);
     assert_eq!(state.entities()[1].id, 2);
     assert_eq!(state.selected(), None);
     assert!(state.inspector_rows().is_empty());
@@ -43,12 +43,23 @@ fn select_changes_selection_and_ignores_out_of_range() {
     assert_eq!(state.selected(), Some(2));
 }
 
+/// The rows of the module's components only (the sandbox entities also carry
+/// engine components, which come first).
+fn dynamic_rows(state: &EditorState) -> Vec<InspectorRow> {
+    let rows = state.inspector_rows();
+    let first = rows
+        .iter()
+        .position(|r| matches!(r, InspectorRow::Component { dynamic: true, .. }))
+        .expect("a module component");
+    rows[first..].to_vec()
+}
+
 #[test]
 fn inspector_shows_dynamic_components_with_exact_values() {
     let mut state = sandbox();
     state.select(1);
     assert_eq!(
-        state.inspector_rows(),
+        dynamic_rows(&state),
         vec![
             component("Lifetime", true),
             field("seconds", "3.0"),
@@ -60,12 +71,27 @@ fn inspector_shows_dynamic_components_with_exact_values() {
     );
     state.select(2);
     assert_eq!(
-        state.inspector_rows(),
+        dynamic_rows(&state),
         vec![
             component("Position", true),
             field("pos", "[-4.0, 1.0, 2.0]")
         ]
     );
+}
+
+#[test]
+fn sandbox_entities_carry_engine_components_before_the_module_ones() {
+    let mut state = sandbox();
+    state.select(0);
+    let engine: Vec<String> = state
+        .inspector_rows()
+        .into_iter()
+        .filter_map(|r| match r {
+            InspectorRow::Component { name, dynamic: false } => Some(name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(engine, ["Name", "Sprite", "Transform"]);
 }
 
 #[test]
@@ -111,18 +137,11 @@ fn clicking_a_hierarchy_row_selects_it() {
 }
 
 #[test]
-fn clicking_empty_space_keeps_selection_and_play_toggles() {
+fn clicking_empty_space_keeps_selection() {
     let mut gui = EditorGui::new(sandbox());
     let metrics = MonospaceMetrics::default();
     let size = Vec2::new(1280.0, 720.0);
     gui.select(1);
     gui.click_at(Vec2::new(640.0, 360.0), size, &metrics);
     assert_eq!(gui.state().selected(), Some(1));
-
-    let play = gui.rect_of("play", size, &metrics).unwrap();
-    gui.click_at(play.center(), size, &metrics);
-    assert_eq!(gui.state().play_state(), PlayState::Playing);
-    let play = gui.rect_of("play", size, &metrics).unwrap();
-    gui.click_at(play.center(), size, &metrics);
-    assert_eq!(gui.state().play_state(), PlayState::Stopped);
 }

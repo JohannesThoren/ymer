@@ -5,7 +5,8 @@
 mod render;
 mod state;
 mod ui;
+mod viewport;
 
-pub use render::{DEFAULT_FONT, render_image, render_png};
-pub use state::{EditorState, EntityInfo, InspectorRow, PlayState};
+pub use render::{DEFAULT_FONT, render_gui, render_image, render_png};
+pub use state::{EditorState, RUNNER_NAME, EntityInfo, InspectorRow, PlayState};
 pub use ui::{EditorGui, build_document};

@@ -6,7 +6,7 @@ use image::RgbaImage;
 use ymer_ui::prelude::*;
 use ymer_ui::{Command, FontAtlas};
 
-use super::state::EditorState;
+use super::state::{EditorState, PlayState};
 use super::ui::EditorGui;
 
 /// The font bundled with the repository (DejaVu Sans, see `assets/fonts/LICENSE.md`).
@@ -66,6 +66,23 @@ impl Canvas {
                 }
                 self.blend(x, y, color, coverage);
             }
+        }
+    }
+
+    /// Copies `image` opaquely to (`x`, `y`).
+    fn blit(&mut self, image: &RgbaImage, x: i64, y: i64) {
+        for (px, py, pixel) in image.enumerate_pixels() {
+            let (dx, dy) = (x + px as i64, y + py as i64);
+            if dx < 0 || dy < 0 || dx >= self.width as i64 || dy >= self.height as i64 {
+                continue;
+            }
+            let dst = &mut self.pixels[(dy as u32 * self.width + dx as u32) as usize];
+            *dst = [
+                pixel[0] as f32 / 255.0,
+                pixel[1] as f32 / 255.0,
+                pixel[2] as f32 / 255.0,
+                1.0,
+            ];
         }
     }
 
@@ -151,13 +168,54 @@ impl Canvas {
 
 /// Renders the editor for `state` at `width` x `height`, with the bundled font.
 pub fn render_image(state: EditorState, width: u32, height: u32) -> Result<(EditorGui, RgbaImage)> {
+    render_gui(EditorGui::new(state), width, height)
+}
+
+/// Renders an existing GUI (keeping its state, e.g. a running game).
+pub fn render_gui(
+    mut gui: EditorGui,
+    width: u32,
+    height: u32,
+) -> Result<(EditorGui, RgbaImage)> {
     let mut atlas = FontAtlas::from_font_bytes(DEFAULT_FONT.to_vec(), 1024, 1024)
         .map_err(|e| anyhow!("could not load the font: {e}"))?;
-    let mut gui = EditorGui::new(state);
     let size = Vec2::new(width as f32, height as f32);
+    // The caller may have changed the state through `state_mut`.
+    gui.rebuild();
+
+    // The scene is rendered first so a failure can reach the status bar.
+    let view = gui.rect_of("viewport_view", size, &atlas);
+    let mut scene = None;
+    if let Some(view) = view {
+        match gui
+            .state_mut()
+            .render_viewport(view.width.round() as u32, view.height.round() as u32)
+        {
+            Ok(image) => scene = Some(image),
+            Err(err) => {
+                gui.state_mut().set_status(format!("Viewport: {err:#}"));
+                gui.rebuild();
+            }
+        }
+    }
+
     let list = gui.draw(size, &atlas, Vec2::new(-1.0, -1.0));
     let mut canvas = Canvas::new(width, height, Color::rgb(0.1, 0.1, 0.12));
     canvas.run(&list, &mut atlas);
+
+    // The scene goes into the viewport node, with a small tag on top of it.
+    if let (Some(view), Some(scene)) = (view, scene) {
+        canvas.blit(&scene, view.x.round() as i64, view.y.round() as i64);
+        canvas.clip = Rect::EVERYTHING;
+        let playing = gui.state().play_state() == PlayState::Playing;
+        let (tag, color) = if playing {
+            ("Playing", Color::rgb(0.45, 0.80, 0.60))
+        } else {
+            ("Scene", Color::rgb(0.62, 0.66, 0.74))
+        };
+        let rect = Rect::new(view.x + 12.0, view.y + 8.0, 200.0, 18.0);
+        canvas.text(rect, tag, 13.0, color, TextAlign::Start, &mut atlas);
+    }
     Ok((gui, canvas.into_image()?))
 }
 
