@@ -6,12 +6,16 @@
 //! `/tmp/sandbox-target-editor`) it also writes `editor_play0.png` (just after
 //! pressing Play) and `editor_play60.png` (after 60 steps of 1/60 s), and
 //! `editor_code.png` / `editor_code_added.png` (the inspector's Code section,
-//! before and after adding a component that makes a system apply).
+//! before and after adding a component that makes a system apply), and
+//! `editor_source.png` (Code mode with the sandbox source open, a selection,
+//! highlighting and a diagnostic from a fake build in the Problems panel).
 
 use std::path::PathBuf;
 
 use anyhow::Result;
-use ymer_editor::gui::{EditorGui, EditorState, render_gui, render_png};
+use ymer_editor::gui::{
+    BuildOutcome, BuildRunner, Diagnostic, EditorGui, EditorState, Level, Mode, Pos, render_gui, render_png,
+};
 use ymer_editor::project::Project;
 
 fn main() -> Result<()> {
@@ -36,6 +40,7 @@ fn main() -> Result<()> {
     println!("wrote {}", path.display());
 
     edit_shot(&root, &out)?;
+    source_shot(&root, &out)?;
 
     let wasm = args.next().map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from("/tmp/sandbox-target-editor/wasm32-unknown-unknown/release/sandbox.wasm")
@@ -117,6 +122,70 @@ fn code_shots(root: &std::path::Path, wasm: &std::path::Path, out: &std::path::P
     gui.rebuild();
     let (_, image) = render_gui(gui, 1280, 720)?;
     let path = out.join("editor_code_added.png");
+    image.save(&path)?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+/// A build that "fails" with fixed messages, so the shot needs no cargo.
+struct FakeBuild(Vec<Diagnostic>);
+
+impl BuildRunner for FakeBuild {
+    fn build(&mut self, _project: &Project) -> BuildOutcome {
+        BuildOutcome { success: false, diagnostics: self.0.clone() }
+    }
+}
+
+/// `editor_source.png`: Code mode with `src/lib.rs` open, the movement system
+/// selected, and two diagnostics from a fake build. Nothing is saved.
+fn source_shot(root: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    use ymer_script::Description;
+    use ymer_ui::{MonospaceMetrics, Vec2};
+
+    let source = std::fs::read_to_string(root.join("src/lib.rs"))?;
+    let line_of = |needle: &str| source.lines().position(|l| l.contains(needle)).expect(needle);
+    let diagnostics = vec![
+        Diagnostic {
+            level: Level::Error,
+            message: "mismatched types: expected `f32`, found `[f32; 3]` [E0308]".into(),
+            file: Some("src/lib.rs".into()),
+            line: line_of("p[i] += v[i] * dt;") + 1,
+            column: 17,
+        },
+        Diagnostic {
+            level: Level::Warning,
+            message: "unused variable: `t` [unused_variables]".into(),
+            file: Some("src/lib.rs".into()),
+            line: line_of("let t = guest::time_seconds();") + 1,
+            column: 13,
+        },
+    ];
+    let schema = Description::from_json(
+        br#"{"components":[
+        {"name":"Position","fields":[{"name":"pos","type":"f32x3"}],"default":{"pos":[0.0,0.0,0.0]}},
+        {"name":"Velocity","fields":[{"name":"vel","type":"f32x3"}],"default":{"vel":[0.0,0.0,0.0]}},
+        {"name":"Lifetime","fields":[{"name":"seconds","type":"f32"}],"default":{"seconds":1.0}}],
+        "systems":[{"id":0,"name":"movement","reads":["Velocity"],"writes":["Position"]},
+        {"id":2,"name":"sync_transform","reads":["Position"],"writes":["Transform"]},
+        {"id":1,"name":"lifetime","reads":["Lifetime"],"writes":["Lifetime"]}]}"#,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let state = EditorState::open(Project::open(root)?)?.with_module_schema(schema);
+    let mut gui = EditorGui::new(state).with_runner(FakeBuild(diagnostics));
+    gui.select(0);
+    // The inspector's system link opens the source at its registration.
+    gui.jump_to_system("movement");
+    gui.set_mode(Mode::Code);
+    gui.build();
+    let (metrics, size) = (MonospaceMetrics::default(), Vec2::new(1280.0, 720.0));
+    // The movement system's loop, selected.
+    let start = line_of("for r in 0..rows.len() {");
+    let file = gui.code_mut().active_mut().expect("src/lib.rs is open");
+    file.select_range(Pos { line: start, col: 8 }, Pos { line: start + 5, col: 9 });
+    gui.rebuild();
+    gui.draw(size, &metrics, Vec2::new(-1.0, -1.0));
+    let (_, image) = render_gui(gui, 1280, 720)?;
+    let path = out.join("editor_source.png");
     image.save(&path)?;
     println!("wrote {}", path.display());
     Ok(())

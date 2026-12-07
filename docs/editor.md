@@ -119,6 +119,59 @@ components a system reads or writes (see [abi.md](abi.md)). The editor shows thi
   and in range, `bool` `true` or `false`, arrays need the declared length.
   Without a schema the edit follows the shape of the current value.
 
+### Code mode: editing the module's Rust source
+
+The top bar has a **Scene | Code** switch. Code mode replaces the hierarchy and
+the viewport with the module crate's source: a file list (`src/**/*.rs` of the
+project directory) on the left, tabs and a text editor with line numbers in the
+middle, and a **Problems** panel at the bottom. The inspector stays, so its Code
+section still works.
+
+- Model (pure, no window): `CodeEditor` holds the file list, the open tabs and an
+  internal clipboard string; `SourceFile` is one buffer with cursor, selection,
+  insert/newline/backspace/delete/Tab (4 spaces, a multi-line selection indents;
+  Shift+Tab dedents), arrows, Home (first non-blank, then column 0), End,
+  PageUp/PageDown, word and document moves, and its own undo/redo (separate from
+  the scene's; a run of typed characters is one step). A file is dirty when its
+  undo depth differs from the saved one. Newline keeps the indentation and adds a
+  level after `{`. Only `.rs` files under `src/` can be opened.
+- Keys (headless API on `EditorGui`): `type_text`, `press_key`, `press_code_key(key,
+  shift, ctrl)`, `code_move(Move, extend)`, `scroll_code`. A click in the text
+  places the cursor, a drag selects. Shortcuts in Code mode: Ctrl+Z/Y undo/redo the
+  text, Ctrl+C/X/V/A, Ctrl+S saves the dirty source files and then the scene,
+  Ctrl+B builds.
+- Syntax colouring: `highlight(line)` / `highlight_with(line, &mut LexState)` is a
+  small pure lexer returning gap-free char ranges with a `TokenKind` (keyword,
+  string, comment, number, type, function, macro, lifetime, attribute). Block
+  comments and strings carry over lines through `LexState`.
+- The text view is a clipped stack of absolutely placed `ymer-ui` nodes (one label
+  per token, selection bands, caret) on a fixed grid: 8 px columns, 18 px lines
+  (`CHAR_W`, `LINE_H`). Text of exactly `CODE_FONT_SIZE` is drawn in the bundled
+  DejaVu Sans Mono by the software renderer (`MONO_FONT`); the font size is a line
+  height in `ab_glyph`, which is why it is 15.47 and not 13.3. A windowed frontend
+  must do the same mapping.
+- Build: the **Build** button / Ctrl+B saves the dirty files, then calls the
+  `BuildRunner` (`EditorGui::with_runner`; the default `CargoRunner` runs `cargo
+  build --release --target wasm32-unknown-unknown --message-format=json` in the
+  project directory, blocking). `parse_cargo_json` turns the compiler messages
+  into `Diagnostic { level, message, file, line, column }` (one-based; `file`
+  relative to the crate; the summary lines "aborting due to..." are dropped).
+  They fill the Problems panel and mark lines in the gutter; clicking a problem
+  opens the file with the cursor there. A successful build calls
+  `reload_module()` so the Code section and the schema update; a failed one keeps
+  the old schema. Builds are refused while the game plays.
+- Jump from systems: a system line in the inspector's Code section is a button.
+  `jump_to_system(name)` finds `.system(<id>, "name", ...)` (the string may be on a
+  later line) and puts the cursor on the name; if there is no registration it
+  falls back to `fn name`.
+- Scaffolding: **New component** and **New system** insert, below the cursor line
+  (or on it if it is blank), indented like the code above it, the guest API's
+  declarations and select the new name: `m.component("NewComponent", &[("value",
+  FieldType::F32)], r#"{"value":0.0}"#);` and `m.system(<next free id>,
+  "new_system", &[], &[], |_dt, rows| { ... });`. Names get a number suffix when
+  taken; the id is one more than the highest used in the source and the schema.
+  The templates assume `FieldType` is imported, as in the sandbox.
+
 ## Planned
 
 - The windowed editor (built on `ymer-ui` and `GameRuntime`, in English): show all
