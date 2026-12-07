@@ -418,3 +418,20 @@ fn f17_delete_in_code_mode_keeps_the_selected_entity() {
     gui.press_key(Key::Delete, SCREEN, &metrics());
     assert_eq!(gui.state().entities().len(), 0, "Delete still works in Scene mode");
 }
+
+// ------------------------------------------------------------------ F19
+
+#[cfg(unix)]
+#[test]
+fn f19_a_symlink_loop_in_src_is_not_followed() {
+    use ymer_editor::gui::CodeEditor;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("lib.rs"), "").unwrap();
+    std::fs::write(src.join("sub/inner.rs"), "").unwrap();
+    std::os::unix::fs::symlink(&src, src.join("sub/loop")).unwrap();
+    std::os::unix::fs::symlink(src.join("lib.rs"), src.join("linked.rs")).unwrap();
+    let editor = CodeEditor::open(dir.path());
+    assert_eq!(editor.files(), ["src/lib.rs", "src/sub/inner.rs"]);
+}

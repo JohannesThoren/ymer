@@ -649,9 +649,12 @@ fn collect_rust_files(dir: &Path, prefix: &str, out: &mut Vec<String>) {
         let name = entry.file_name().to_string_lossy().to_string();
         let rel = format!("{prefix}/{name}");
         let path = entry.path();
-        if path.is_dir() {
+        // `DirEntry::file_type` does not follow symlinks, so a link (and with it
+        // a link loop) is neither a directory nor a file here and is skipped.
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
             collect_rust_files(&path, &rel, out);
-        } else if name.ends_with(".rs") {
+        } else if kind.is_file() && name.ends_with(".rs") {
             out.push(rel);
         }
     }
