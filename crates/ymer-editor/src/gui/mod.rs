@@ -2,9 +2,12 @@
 //! from it with `ymer-ui`, and a software renderer that writes the result to a
 //! PNG without a window or a GPU.
 
+mod build;
 mod code;
 mod edit;
+mod highlight;
 mod render;
+mod source;
 mod state;
 mod ui;
 mod viewport;
@@ -15,3 +18,6 @@ pub use edit::{EditKind, EditWidget, InspectorItem};
 pub use viewport::{Bounds, Pickable, pick, sprite_corners, view_to_world, world_to_view};
 pub use state::{EditorState, RUNNER_NAME, EntityInfo, InspectorRow, PlayState};
 pub use ui::{EditorGui, build_document};
+pub use build::{BuildOutcome, BuildRunner, CargoRunner, Diagnostic, Level, parse_cargo_json};
+pub use highlight::{LexState, TokenKind, highlight, highlight_with};
+pub use source::{CodeEditor, INDENT, Move, Pos, SourceFile};
