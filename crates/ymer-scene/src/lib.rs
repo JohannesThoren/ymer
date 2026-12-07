@@ -329,6 +329,18 @@ impl Scene {
             .map(|(index, entity)| (*entity, index as u32))
             .collect();
 
+        // Först avgörs vilka entiteter som sparas, så att en förälder som hoppas över
+        // (inga kända komponenter) aldrig lämnar en hängande länk efter sig.
+        let kept: std::collections::BTreeSet<Entity> = entities
+            .iter()
+            .copied()
+            .filter(|entity| {
+                registry
+                    .iter()
+                    .any(|component_type| component_type.read(world, *entity).is_some())
+            })
+            .collect();
+
         let mut scene = Scene::default();
         for entity in &entities {
             let mut components = BTreeMap::new();
@@ -351,9 +363,19 @@ impl Scene {
 
             // Föräldrar utanför urvalet hoppas över – en prefab ska kunna
             // instansieras var som helst.
-            let parent = world
-                .get::<ChildOf>(*entity)
-                .and_then(|c| index.get(&c.0).copied());
+            // En förälder som inte sparas ersätts av närmaste sparade förfader.
+            let mut parent = None;
+            let mut cursor = world.get::<ChildOf>(*entity).map(|c| c.0);
+            while let Some(candidate) = cursor {
+                if !index.contains_key(&candidate) {
+                    break;
+                }
+                if kept.contains(&candidate) {
+                    parent = index.get(&candidate).copied();
+                    break;
+                }
+                cursor = world.get::<ChildOf>(candidate).map(|c| c.0);
+            }
 
             scene.entities.push(SceneEntity {
                 id: index[entity],
@@ -371,6 +393,25 @@ impl Scene {
         world: &mut World,
         registry: &TypeRegistry,
     ) -> anyhow::Result<BTreeMap<u32, Entity>> {
+        // En scenfil kan vara handredigerad: kontrollera id:n och länkar innan något
+        // skapas, så att en trasig scen ger fel och inte rör världen.
+        let mut seen = std::collections::BTreeSet::new();
+        for entity in &self.entities {
+            if !seen.insert(entity.id) {
+                anyhow::bail!("scene has duplicate entity id {}", entity.id);
+            }
+        }
+        for entity in &self.entities {
+            if let Some(parent_id) = entity.parent {
+                if !seen.contains(&parent_id) {
+                    anyhow::bail!(
+                        "scene entity {} has parent {parent_id}, which is not in the scene",
+                        entity.id
+                    );
+                }
+            }
+        }
+
         // Alla entiteter måste finnas innan föräldralänkarna kan sättas.
         let mut mapping = BTreeMap::new();
         for entity in &self.entities {

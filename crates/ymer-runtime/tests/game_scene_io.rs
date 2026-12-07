@@ -221,3 +221,34 @@ fn loading_an_empty_scene_clears_the_world_content() {
     assert!(counters(&mut rt).is_empty());
     rt.step(0.5).unwrap();
 }
+
+#[test]
+fn save_then_load_with_an_unregistered_parent_entity_does_not_panic() {
+    let mut rt = runtime();
+    // A bare entity (nothing the registry knows) with a scene entity under it.
+    let bare = rt.world_mut().spawn_empty().id();
+    let child = rt.world_mut().spawn(Transform::default()).id();
+    rt.world_mut().entity_mut(child).insert(ChildOf(bare));
+    let saved = rt.save_scene();
+    rt.load_scene(saved).unwrap();
+    assert_eq!(counters(&mut rt), [1.0, 2.0]);
+}
+
+#[test]
+fn a_scene_with_a_dangling_parent_is_refused_and_the_world_is_untouched() {
+    let mut rt = runtime();
+    rt.step(0.5).unwrap();
+    let before = counters(&mut rt);
+    let entities = entity_count(&mut rt);
+    let bad = Scene::from_ron(
+        r#"(entities: [
+          (id: 0, components: {}, dynamic: {"Counter": {"v": 9.0}}),
+          (id: 1, parent: Some(99), components: {}, dynamic: {"Counter": {"v": 9.0}}),
+        ])"#,
+    )
+    .unwrap();
+    let err = rt.load_scene(bad).unwrap_err();
+    assert!(format!("{err:#}").contains("99"), "{err:#}");
+    assert_eq!(counters(&mut rt), before);
+    assert_eq!(entity_count(&mut rt), entities);
+}
