@@ -465,3 +465,9 @@ Det som finns på grenen `ymer-2` (en rad per levererad sak, commit-hash först;
 - `989a212` `GameRuntime::save_scene` och `load_scene`.
 - `792f416` Headless rökprov av runnerns väg (spelmapp, mod som skuggar en scen, 120 bildrutor); `FileStorage` skapar sin mapp först vid första skrivningen.
 - `68ad2fb` Vyns storlek (`viewport`) når spelvyn genom konsolen och `wrap_view`; testad.
+- `63240cd`, `646bbd7` Editorn: Code-läge med textredigerare, Problems-panel, bygg, hopp från system och mallar.
+- Granskningen av hela grenen (en opus-granskare) och ett fixpass (2026-12-07): `161dee5` scenfel i stället för panik vid saknad förälder, `966f763` gränser och bränsle för lagring och logg, `8a4ca69` minnes-, tabell- och instansgränser, `918ba98` UI-tal kontrolleras, `bfd0a2e` saknad `default` fylls med nollor, `d87823c` Play/Reload/Export sparar osparad källkod, `536b857` modulens sökväg tas från cargos artefakt, `2b7f236`, `30b8bdc`, `a4a7845`, `1040637`, `f9230d8` mindre editorfixar, `9d5f580` `cargo fmt` och wasm32 i CI.
+
+### Uppskjutet efter granskningen
+- Moduler kan inte byta eller spara scener (`scene_load` och `scene_save` saknas som host-funktioner) och nätfunktioner saknas.
+- `OverlayAssets` normaliserar inte `./` och `\` i sökvägar; lagringsnycklar på skiftlägesokänsliga filsystem och Windows-reserverade namn; blandade radslut skrivs om vid sparning; varje Play läcker en `DynamicType`; oanvänd `wasmtime-wasi` i `Cargo.toml`.
