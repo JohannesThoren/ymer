@@ -400,3 +400,21 @@ mod f12 {
         assert!(format!("{err:#}").contains("start_scene"), "{err:#}");
     }
 }
+
+// ------------------------------------------------------------------ F17
+
+#[test]
+fn f17_delete_in_code_mode_keeps_the_selected_entity() {
+    use ymer_ui::Key;
+    let fx = Fixture::new();
+    let mut state = fx.state();
+    let index = state.add_entity().unwrap();
+    state.select(index);
+    let mut gui = EditorGui::new(state);
+    gui.set_mode(Mode::Code); // no file open, no focused field
+    gui.press_key(Key::Delete, SCREEN, &metrics());
+    assert_eq!(gui.state().entities().len(), 1);
+    gui.set_mode(Mode::Scene);
+    gui.press_key(Key::Delete, SCREEN, &metrics());
+    assert_eq!(gui.state().entities().len(), 0, "Delete still works in Scene mode");
+}

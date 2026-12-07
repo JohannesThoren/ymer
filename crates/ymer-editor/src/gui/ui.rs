@@ -819,14 +819,14 @@ impl EditorGui {
         self.feed(input, size, measure);
     }
 
-    /// Presses an editing key. With no field focused, Delete removes the
+    /// Presses an editing key. In Scene mode with no field focused, Delete removes the
     /// selected entity.
     pub fn press_key(&mut self, key: Key, size: Vec2, measure: &dyn TextMeasure) {
         if self.code_active() {
             self.press_code_key(key, false, false);
             return;
         }
-        if key == Key::Delete && self.ui.focused.is_none() {
+        if key == Key::Delete && self.ui.focused.is_none() && self.mode == Mode::Scene {
             if let Some(selected) = self.state.selected() {
                 let _ = self.state.delete_entity(selected);
             }
