@@ -29,8 +29,11 @@ pub mod mod_store;
 pub mod screenshot;
 pub mod settings;
 pub mod ui_backend;
+pub mod ui_resources;
 #[cfg(target_arch = "wasm32")]
 pub mod web_mods;
+
+pub use ui_resources::{UiDocument, UiEvents};
 
 pub mod prelude {
     pub use crate::{App, AppConfig, Update, build_render_list};
