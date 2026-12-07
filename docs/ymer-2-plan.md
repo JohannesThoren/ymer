@@ -49,6 +49,9 @@ Det här är hans krav, i hans ordning. Allt i resten av planen bygger på dem.
 12. Processen: design, plan och sedan TDD i samma session. En ny opus-granskare
     för hela grenen i slutet och ett enda fixpass. Inget pusha utan att han
     skriver "pusha". Disken är trång: städa bara egna byggcachar.
+13. Kod ska kunna kopplas till ett objekt i editorn, eller åtminstone synas
+    (2026-12-07). Först: se vilken kod som är kopplad. Sedan: redigera och
+    skriva koden i editorn.
 
 ## Mål
 
@@ -394,6 +397,13 @@ Totalt ca 58 h utan Fas 0, med stor osäkerhet.
   dem), inklusive modulens komponenter.
 - Play kör modulen i samma runtime. Export packar spelet (se Paketering).
 - Vilka tre funktioner som kommer först är inte bestämt (se Öppna frågor).
+- Kod och objekt (Johannes, 2026-12-07): kod är modulens system och komponenter.
+  Steg 1 (pågår): inspektorn har en Code-sektion som visar vilka system som
+  gäller för det markerade objektet (läser/skriver), samt lägg till och ta bort
+  komponent, med modulens schema inläst utan att spelet startas.
+  Steg 2 (efter steg 1): redigera och skriva modulens Rust-källa i editorn
+  (filträd, textredigerare, bygg och ladda om modulen med felrader tillbaka i
+  editorn). Design görs när steg 1 är klart.
 
 ## Det som saknas i motorn (att avgöra)
 
