@@ -4,7 +4,9 @@
 //!
 //! With a prebuilt game module (third argument, or the sandbox build in
 //! `/tmp/sandbox-target-editor`) it also writes `editor_play0.png` (just after
-//! pressing Play) and `editor_play60.png` (after 60 steps of 1/60 s).
+//! pressing Play) and `editor_play60.png` (after 60 steps of 1/60 s), and
+//! `editor_code.png` / `editor_code_added.png` (the inspector's Code section,
+//! before and after adding a component that makes a system apply).
 
 use std::path::PathBuf;
 
@@ -39,6 +41,7 @@ fn main() -> Result<()> {
         PathBuf::from("/tmp/sandbox-target-editor/wasm32-unknown-unknown/release/sandbox.wasm")
     });
     if wasm.is_file() {
+        code_shots(&root, &wasm, &out)?;
         let state = EditorState::open(Project::open(&root)?)?.with_module_override(&wasm);
         let mut gui = EditorGui::new(state);
         gui.select(0);
@@ -87,6 +90,33 @@ fn edit_shot(root: &std::path::Path, out: &std::path::Path) -> Result<()> {
     gui.click_at(Vec2::new(view.x.round() + x, view.y.round() + y), size, &metrics);
     let (_, image) = render_gui(gui, 1280, 720)?;
     let path = out.join("editor_edit.png");
+    image.save(&path)?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+/// `editor_code.png`: the Walker with the Code section. `editor_code_added.png`:
+/// the Marker after giving it `Velocity`, which makes `movement` run on it.
+/// Nothing is saved.
+fn code_shots(root: &std::path::Path, wasm: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    let mut state = EditorState::open(Project::open(root)?)?.with_module_override(wasm);
+    state.reload_module();
+    println!("{}", state.status());
+    let mut gui = EditorGui::new(state);
+    gui.select(0);
+    let (_, image) = render_gui(gui, 1280, 720)?;
+    let path = out.join("editor_code.png");
+    image.save(&path)?;
+    println!("wrote {}", path.display());
+
+    let mut state = EditorState::open(Project::open(root)?)?.with_module_override(wasm);
+    state.reload_module();
+    let mut gui = EditorGui::new(state);
+    gui.select(2);
+    gui.state_mut().add_component(2, "Velocity").map_err(anyhow::Error::msg)?;
+    gui.rebuild();
+    let (_, image) = render_gui(gui, 1280, 720)?;
+    let path = out.join("editor_code_added.png");
     image.save(&path)?;
     println!("wrote {}", path.display());
     Ok(())

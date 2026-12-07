@@ -4,12 +4,15 @@
 //! Engine components (stored as RON) are edited through their real Rust
 //! types, so every edit is validated and written back in the format the
 //! scene loader reads. Module components (stored as JSON) are edited by the
-//! shape of their current value: the editor does not load the module's schema.
+//! declared type of the field when the module's schema is loaded (`u32`,
+//! `i32`, `f32`, `bool`, and arrays of them, with range checks), and by the
+//! shape of their current value when it is not.
 
 use ron::value::RawValue;
 use serde_json::Value;
 use ymer_core::{EntityName, Quat, Sprite, Transform, Vec2, Vec3};
 use ymer_scene::SceneEntity;
+use ymer_script::{Description, FieldType, Scalar};
 
 /// Which of the entity's two component maps a component lives in.
 pub(crate) type Edited = (bool, Box<RawValue>);
@@ -21,12 +24,13 @@ pub(crate) fn edited_component(
     component: &str,
     field: &str,
     text: &str,
+    schema: Option<&Description>,
 ) -> Result<Edited, String> {
     if let Some(raw) = entity.components.get(component) {
         return edit_engine(component, raw, field, text).map(|raw| (false, raw));
     }
     if let Some(raw) = entity.dynamic.get(component) {
-        return edit_dynamic(component, raw, field, text).map(|raw| (true, raw));
+        return edit_dynamic(component, raw, field, text, schema).map(|raw| (true, raw));
     }
     Err(format!("the entity has no component {component}"))
 }
@@ -201,10 +205,20 @@ fn edit_dynamic(
     raw: &RawValue,
     field: &str,
     text: &str,
+    schema: Option<&Description>,
 ) -> Result<Box<RawValue>, String> {
     let mut root: Value = serde_json::from_str(raw.get_ron())
         .map_err(|e| format!("cannot read {component}: {e}"))?;
     let (name, index) = split_field(field)?;
+    let declared = schema
+        .and_then(|s| s.component_index(component).map(|i| &s.components[i]))
+        .map(|c| (c, c.fields.iter().find(|f| f.name == name).map(|f| f.ty)));
+    if let Some((_, None)) = declared
+        && matches!(&root, Value::Object(map) if map.contains_key(name))
+    {
+        // In the scene but not in the schema: the module changed since the scene was saved.
+        return Err(format!("{component} has no field {name} in the game module"));
+    }
     let slot = match &mut root {
         Value::Object(map) => map
             .get_mut(name)
@@ -212,22 +226,103 @@ fn edit_dynamic(
         other if name == "value" => other,
         _ => return Err(format!("{component} has no field {name}")),
     };
-    match index {
-        None => *slot = parse_like(slot, text, field)?,
-        Some(i) => {
-            let items = slot
-                .as_array_mut()
-                .ok_or_else(|| format!("{field} is not a list"))?;
-            let item = items
-                .get_mut(i)
-                .ok_or_else(|| format!("{name} has no element {i}"))?;
-            *item = parse_like(item, text, field)?;
+    if let Some((_, Some(ty))) = declared {
+        *slot = parse_typed(ty, slot, index, text, field)?;
+    } else {
+        match index {
+            None => *slot = parse_like(slot, text, field)?,
+            Some(i) => {
+                let items = slot
+                    .as_array_mut()
+                    .ok_or_else(|| format!("{field} is not a list"))?;
+                let item = items
+                    .get_mut(i)
+                    .ok_or_else(|| format!("{name} has no element {i}"))?;
+                *item = parse_like(item, text, field)?;
+            }
         }
     }
     let text = serde_json::to_string(&root).map_err(|e| e.to_string())?;
     RawValue::from_ron(&text)
         .map(ToOwned::to_owned)
         .map_err(|e| format!("cannot write the value: {e}"))
+}
+
+/// One value of the declared scalar type, range checked.
+fn parse_scalar(scalar: Scalar, text: &str) -> Result<Value, String> {
+    let t = text.trim();
+    match scalar {
+        Scalar::F32 => {
+            let v = parse_number(t)?;
+            if v.abs() > f32::MAX as f64 {
+                return Err(format!("'{t}' is out of range for f32"));
+            }
+            serde_json::Number::from_f64(v)
+                .map(Value::Number)
+                .ok_or_else(|| format!("'{t}' is not a finite number"))
+        }
+        Scalar::I32 | Scalar::U32 => {
+            let (low, high, kind) = if scalar == Scalar::I32 {
+                (i32::MIN as i64, i32::MAX as i64, "i32")
+            } else {
+                (0, u32::MAX as i64, "u32")
+            };
+            let v: i64 = t
+                .parse()
+                .map_err(|_| format!("'{t}' is not a whole number ({kind})"))?;
+            if v < low || v > high {
+                return Err(format!("'{t}' must be between {low} and {high} ({kind})"));
+            }
+            Ok(Value::Number(v.into()))
+        }
+        Scalar::Bool => match t {
+            "true" => Ok(Value::Bool(true)),
+            "false" => Ok(Value::Bool(false)),
+            other => Err(format!("'{other}' is not true or false")),
+        },
+    }
+}
+
+/// The new value of a field of the declared type `ty`: the whole field, or
+/// element `index` of an array field (`current` is the field's present value).
+fn parse_typed(
+    ty: FieldType,
+    current: &Value,
+    index: Option<usize>,
+    text: &str,
+    field: &str,
+) -> Result<Value, String> {
+    match (ty, index) {
+        (FieldType::Scalar(scalar), None) => parse_scalar(scalar, text),
+        (FieldType::Scalar(_), Some(_)) => Err(format!("{field} is not a list")),
+        (FieldType::Array(scalar, n), Some(i)) => {
+            let n = n as usize;
+            if i >= n {
+                return Err(format!("{} has no element {i}", field.split('.').next().unwrap_or(field)));
+            }
+            let mut items = match current {
+                Value::Array(items) if items.len() == n => items.clone(),
+                _ => return Err(format!("{field} is not a list of {n}")),
+            };
+            items[i] = parse_scalar(scalar, text)?;
+            Ok(Value::Array(items))
+        }
+        (FieldType::Array(scalar, n), None) => {
+            let inner = text.trim().trim_matches(|c| matches!(c, '[' | ']' | '(' | ')'));
+            let parts: Vec<&str> = inner
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|p| !p.is_empty())
+                .collect();
+            if parts.len() != n as usize {
+                return Err(format!("{field} expects {n} numbers, got {}", parts.len()));
+            }
+            parts
+                .into_iter()
+                .map(|p| parse_scalar(scalar, p))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array)
+        }
+    }
 }
 
 /// Parses `text` into the JSON shape `like` has.

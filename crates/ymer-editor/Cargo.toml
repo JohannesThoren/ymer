@@ -19,6 +19,8 @@ ymer-runtime = { workspace = true }
 ymer-scene = { workspace = true }
 ymer-core = { workspace = true }
 ymer-ui = { workspace = true }
+# The module `Description` (components and systems) shown in the inspector.
+ymer-script = { workspace = true }
 image = { workspace = true }
 glam = { workspace = true }
 serde_json = { workspace = true }

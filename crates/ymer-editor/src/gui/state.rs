@@ -11,7 +11,9 @@ use ymer_core::{AssetSource, EntityName, GlobalTransform, Sprite, Transform, Vec
 use ymer_pak::{LooseFiles, PakArchive};
 use ymer_runtime::game_runtime::GameRuntime;
 use ymer_scene::{Scene, SceneEntity, TypeRegistry, register_builtin_types};
+use ymer_script::{ComponentDesc, Description, FieldType, GameModule, Scalar};
 
+use super::code::{self, SystemMatch};
 use super::edit::{self, InspectorItem};
 use super::viewport::{self, Bounds, Pickable};
 use crate::export::{ExportOptions, build_module, export_game, export_pak_with_scene};
@@ -24,6 +26,9 @@ pub const RUNNER_NAME: &str = "ymer-runner";
 pub const HISTORY_LIMIT: usize = 200;
 
 const PLAYING_MSG: &str = "Stop the game to edit the scene";
+
+/// Engine components the editor can add to an entity.
+const ENGINE_ADDABLE: [&str; 2] = ["Transform", "Sprite"];
 
 /// One undoable change to the scene. Entities are addressed by their file id,
 /// which stays valid while list positions shift.
@@ -41,6 +46,14 @@ enum Command {
     Insert(Vec<(usize, SceneEntity)>),
     /// Entities removed from these positions (ascending).
     Remove(Vec<(usize, SceneEntity)>),
+    /// A component added (`before` is `None`) or removed (`after` is `None`).
+    Presence {
+        id: u32,
+        component: String,
+        dynamic: bool,
+        before: Option<Box<RawValue>>,
+        after: Option<Box<RawValue>>,
+    },
 }
 
 fn clone_entity(e: &SceneEntity) -> SceneEntity {
@@ -128,7 +141,7 @@ pub struct EditorState {
     play: PlayState,
     status: String,
     /// The edited scene's engine components as an ECS world, for the viewport.
-    /// Module components are left out; the editor does not load the module.
+    /// Module components are left out; they have no picture.
     edit_world: World,
     /// The `edit_world` entity of each scene entity, by scene position.
     edit_entities: Vec<Entity>,
@@ -141,6 +154,10 @@ pub struct EditorState {
     playing: Option<Playing>,
     module_override: Option<PathBuf>,
     runner_override: Option<PathBuf>,
+    /// The game module's components and systems, loaded without playing.
+    schema: Option<Description>,
+    /// Why the last `reload_module` failed.
+    module_error: Option<String>,
 }
 
 impl EditorState {
@@ -174,7 +191,75 @@ impl EditorState {
             playing: None,
             module_override: None,
             runner_override: None,
+            schema: None,
+            module_error: None,
         })
+    }
+
+    /// Uses `schema` as the game module's description (tests, examples)
+    /// instead of loading the module.
+    pub fn with_module_schema(mut self, schema: Description) -> Self {
+        self.schema = Some(schema);
+        self.module_error = None;
+        self
+    }
+
+    /// The game module's components and systems, once loaded by
+    /// [`reload_module`](Self::reload_module). `None` before that and after a failure.
+    pub fn module_schema(&self) -> Option<&Description> {
+        self.schema.as_ref()
+    }
+
+    /// Why the module could not be loaded, after a failed reload.
+    pub fn module_error(&self) -> Option<&str> {
+        self.module_error.as_deref()
+    }
+
+    /// Loads the module's description without starting a game: the override if
+    /// there is one, otherwise the project's module built with cargo (the build
+    /// blocks the caller, like Play). A failure clears the schema, is kept in
+    /// [`module_error`](Self::module_error) and shown in the status bar; it never panics.
+    pub fn reload_module(&mut self) {
+        if self.play == PlayState::Playing {
+            self.status = "Stop the game to reload the code".to_string();
+            return;
+        }
+        match self.load_schema() {
+            Ok(schema) => {
+                let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+                self.status = format!(
+                    "Code loaded: {}, {}",
+                    plural(schema.components.len(), "component"),
+                    plural(schema.systems.len(), "system")
+                );
+                self.schema = Some(schema);
+                self.module_error = None;
+            }
+            Err(err) => {
+                let text = format!("{err:#}");
+                self.status = format!("Code: {text}");
+                self.schema = None;
+                self.module_error = Some(text);
+            }
+        }
+    }
+
+    fn load_schema(&self) -> Result<Description> {
+        let path = match &self.module_override {
+            Some(path) => path.clone(),
+            None => {
+                self.project
+                    .game
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("the project has no game module; add `game` to project.ymer"))?;
+                build_module(&self.project)?
+            }
+        };
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("cannot read the game module {}", path.display()))?;
+        let module = GameModule::load(&bytes)
+            .with_context(|| format!("cannot load the game module {}", path.display()))?;
+        Ok(module.description().clone())
     }
 
     /// Play and export use this prebuilt module instead of building the
@@ -490,7 +575,7 @@ impl EditorState {
             return self.fail(format!("there is no entity {entity_index}"));
         };
         let id = entity.id;
-        let (dynamic, after) = match edit::edited_component(entity, component, field, value) {
+        let (dynamic, after) = match edit::edited_component(entity, component, field, value, self.schema.as_ref()) {
             Ok(edited) => edited,
             Err(err) => return self.fail(err),
         };
@@ -687,6 +772,135 @@ impl EditorState {
         }
     }
 
+    // --------------------------------------------------------- components
+
+    /// The names of the entity's components: engine ones, then the module's.
+    pub fn entity_component_names(&self, entity_index: usize) -> Vec<String> {
+        self.scene.entities.get(entity_index).map_or_else(Vec::new, |e| {
+            e.components.keys().chain(e.dynamic.keys()).cloned().collect()
+        })
+    }
+
+    /// The module systems that run on the entity (empty without a schema).
+    pub fn entity_systems(&self, entity_index: usize) -> Vec<SystemMatch> {
+        let names = self.entity_component_names(entity_index);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.schema.as_ref().map_or_else(Vec::new, |s| code::systems_for_entity(s, &names))
+    }
+
+    /// The module systems that would run on the entity with one more component.
+    pub fn entity_systems_nearly(&self, entity_index: usize) -> Vec<SystemMatch> {
+        let names = self.entity_component_names(entity_index);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.schema.as_ref().map_or_else(Vec::new, |s| code::systems_needing_one(s, &names))
+    }
+
+    /// True for a module component that no system reads or writes. False for
+    /// engine components and when no schema is loaded.
+    pub fn component_is_unused(&self, component: &str) -> bool {
+        self.schema
+            .as_ref()
+            .is_some_and(|s| s.component_index(component).is_some() && !code::component_is_used(s, component))
+    }
+
+    /// The components the entity lacks and could get: `Transform` and `Sprite`,
+    /// then the module's, in schema order.
+    pub fn addable_components(&self, entity_index: usize) -> Vec<String> {
+        let Some(entity) = self.scene.entities.get(entity_index) else { return Vec::new() };
+        let lacks = |name: &str| !entity.components.contains_key(name) && !entity.dynamic.contains_key(name);
+        let engine = ENGINE_ADDABLE.iter().copied().filter(|n| lacks(n)).map(String::from);
+        let module = self
+            .schema
+            .iter()
+            .flat_map(|s| s.components.iter())
+            .map(|c| c.name.as_str())
+            .filter(|n| lacks(n))
+            .map(String::from);
+        engine.chain(module).collect()
+    }
+
+    /// Gives the entity a component: `Transform` and `Sprite` with their engine
+    /// defaults, a module component with the default from the module's schema
+    /// (load it first with `reload_module`). Undoable.
+    pub fn add_component(&mut self, entity_index: usize, name: &str) -> Result<(), String> {
+        if self.play == PlayState::Playing {
+            return self.fail(PLAYING_MSG);
+        }
+        let Some(entity) = self.scene.entities.get(entity_index) else {
+            return self.fail(format!("there is no entity {entity_index}"));
+        };
+        if entity.components.contains_key(name) || entity.dynamic.contains_key(name) {
+            let label = self.entities[entity_index].label();
+            return self.fail(format!("{label} already has {name}"));
+        }
+        let id = entity.id;
+        let (dynamic, value) = match name {
+            "Transform" => (false, RawValue::from_rust(&Transform::IDENTITY).map_err(|e| e.to_string())?),
+            "Sprite" => (false, RawValue::from_rust(&Sprite::default()).map_err(|e| e.to_string())?),
+            _ => {
+                let Some(schema) = &self.schema else {
+                    return self.fail(format!(
+                        "cannot add {name}: the game module is not loaded; press Reload code"
+                    ));
+                };
+                let Some(desc) = schema.component_index(name).map(|i| &schema.components[i]) else {
+                    return self.fail(format!("the game module has no component named {name}"));
+                };
+                match default_raw(desc) {
+                    Ok(raw) => (true, raw),
+                    Err(err) => return self.fail(err),
+                }
+            }
+        };
+        self.change_presence(entity_index, id, name, dynamic, None, Some(value));
+        let label = self.entities[entity_index].label();
+        self.status = format!("Added {name} to {label}");
+        Ok(())
+    }
+
+    /// Takes a component off the entity. Undoable; the values come back with undo.
+    pub fn remove_component(&mut self, entity_index: usize, name: &str) -> Result<(), String> {
+        if self.play == PlayState::Playing {
+            return self.fail(PLAYING_MSG);
+        }
+        let Some(entity) = self.scene.entities.get(entity_index) else {
+            return self.fail(format!("there is no entity {entity_index}"));
+        };
+        let id = entity.id;
+        let (dynamic, before) = match (entity.components.get(name), entity.dynamic.get(name)) {
+            (Some(raw), _) => (false, raw.clone()),
+            (None, Some(raw)) => (true, raw.clone()),
+            (None, None) => {
+                let label = self.entities[entity_index].label();
+                return self.fail(format!("{label} has no component {name}"));
+            }
+        };
+        self.change_presence(entity_index, id, name, dynamic, Some(before), None);
+        let label = self.entities[entity_index].label();
+        self.status = format!("Removed {name} from {label}");
+        Ok(())
+    }
+
+    fn change_presence(
+        &mut self,
+        entity_index: usize,
+        id: u32,
+        name: &str,
+        dynamic: bool,
+        before: Option<Box<RawValue>>,
+        after: Option<Box<RawValue>>,
+    ) {
+        let entity = &mut self.scene.entities[entity_index];
+        let map = if dynamic { &mut entity.dynamic } else { &mut entity.components };
+        match &after {
+            Some(value) => map.insert(name.to_string(), value.clone()),
+            None => map.remove(name),
+        };
+        self.push(Command::Presence { id, component: name.to_string(), dynamic, before, after });
+        self.group_open = false;
+        self.refresh();
+    }
+
     pub fn can_undo(&self) -> bool {
         self.play == PlayState::Stopped && !self.undo.is_empty()
     }
@@ -732,6 +946,17 @@ impl EditorState {
                 if let Some(entity) = self.scene.entities.iter_mut().find(|e| e.id == *id) {
                     let map = if *dynamic { &mut entity.dynamic } else { &mut entity.components };
                     map.insert(component.clone(), value);
+                }
+                self.refresh();
+            }
+            Command::Presence { id, component, dynamic, before, after } => {
+                let value = if forward { after } else { before }.clone();
+                if let Some(entity) = self.scene.entities.iter_mut().find(|e| e.id == *id) {
+                    let map = if *dynamic { &mut entity.dynamic } else { &mut entity.components };
+                    match value {
+                        Some(value) => map.insert(component.clone(), value),
+                        None => map.remove(component),
+                    };
                 }
                 self.refresh();
             }
@@ -859,6 +1084,35 @@ fn edit_world(scene: &mut Scene) -> Result<(World, Vec<Entity>)> {
     let mapping = result?;
     let entities = scene.entities.iter().map(|e| mapping[&e.id]).collect();
     Ok((world, entities))
+}
+
+/// A new module component's value: the schema's default, or zeros of the declared types.
+fn default_raw(desc: &ComponentDesc) -> Result<Box<RawValue>, String> {
+    use serde_json::{Map, Value};
+    let zero = |scalar: Scalar| match scalar {
+        Scalar::F32 => Value::from(0.0),
+        Scalar::I32 | Scalar::U32 => Value::from(0),
+        Scalar::Bool => Value::Bool(false),
+    };
+    let value = match &desc.default {
+        Value::Object(_) => desc.default.clone(),
+        _ => Value::Object(
+            desc.fields
+                .iter()
+                .map(|f| {
+                    let v = match f.ty {
+                        FieldType::Scalar(s) => zero(s),
+                        FieldType::Array(s, n) => Value::Array(vec![zero(s); n as usize]),
+                    };
+                    (f.name.clone(), v)
+                })
+                .collect::<Map<_, _>>(),
+        ),
+    };
+    let text = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+    RawValue::from_ron(&text)
+        .map(ToOwned::to_owned)
+        .map_err(|e| format!("cannot write the default of {}: {e}", desc.name))
 }
 
 fn entity_infos(scene: &Scene) -> Vec<EntityInfo> {

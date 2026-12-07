@@ -1,14 +1,18 @@
 //! The editor's UI as a `ymer-ui` document, built from [`EditorState`].
 //!
 //! Node ids used for interaction: `entity:<index>` (hierarchy rows),
-//! `entity_add`, `entity_duplicate`, `entity_delete`, `save`, `play`, `export`
-//! and `edit:<Component>.<field>[.<element>]` (inspector input widgets).
+//! `entity_add`, `entity_duplicate`, `entity_delete`, `save`, `play`, `export`,
+//! `reload_code`, `edit:<Component>.<field>[.<element>]` (inspector input
+//! widgets), `component_remove:<Component>` (header button), `add_component`
+//! (dropdown), and in the Code section `code:<system>`, `code_near:<system>`,
+//! `code_status` and `unused:<Component>`.
 
 use std::collections::HashMap;
 
 use ymer_ui::prelude::*;
 use ymer_ui::{Input, Key};
 
+use super::code::describe_system;
 use super::edit::{EditKind, EditWidget, InspectorItem};
 use super::state::{EditorState, InspectorRow, PlayState};
 
@@ -157,11 +161,12 @@ fn viewport() -> Node {
 }
 
 fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
-    let mut body = Node::panel().with_style(
+    let mut body = Node::scroll("inspector_scroll").with_style(
         Style::column()
             .with_size(Size::Fill, Size::Fill)
             .with_clip(true),
     );
+    let editable = state.play_state() == PlayState::Stopped;
     match state.selected().and_then(|i| state.entities().get(i)) {
         None => {
             body = body.with_child(
@@ -177,6 +182,9 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
                         text(15.0, theme::TEXT).with_padding(Edges::new(12.0, 12.0, 10.0, 8.0)),
                     ),
             );
+            if let Some(selected) = state.selected() {
+                body = code_section(body, state, selected);
+            }
             let mut component = String::new();
             if state.play_state() == PlayState::Playing {
                 // The running world's values, read-only.
@@ -184,7 +192,10 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
                     match row {
                         InspectorRow::Component { name, dynamic } => {
                             component = name.clone();
-                            body = body.with_child(component_header(&name, dynamic));
+                            body = body.with_child(component_header(&name, dynamic, false));
+                            if dynamic && state.component_is_unused(&name) {
+                                body = body.with_child(unused_hint(&name));
+                            }
                         }
                         InspectorRow::Field { name, value } => {
                             body = body.with_child(field_row(&component, &name, &value));
@@ -196,7 +207,10 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
                     match item {
                         InspectorItem::Component { name, dynamic } => {
                             component = name.clone();
-                            body = body.with_child(component_header(&name, dynamic));
+                            body = body.with_child(component_header(&name, dynamic, editable));
+                            if dynamic && state.component_is_unused(&name) {
+                                body = body.with_child(unused_hint(&name));
+                            }
                         }
                         InspectorItem::Static { name, value } => {
                             body = body.with_child(field_row(&component, &name, &value));
@@ -204,6 +218,12 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
                         InspectorItem::Field { name, widgets } => {
                             body = body.with_child(edit_row(&component, &name, &widgets, drafts));
                         }
+                    }
+                }
+                if let Some(selected) = state.selected() {
+                    let addable = state.addable_components(selected);
+                    if !addable.is_empty() {
+                        body = body.with_child(add_row(addable));
                     }
                 }
             }
@@ -218,6 +238,84 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
         )
         .with_child(panel_header("Inspector"))
         .with_child(body)
+}
+
+/// The "Code" section: the module systems that run on the entity, those one
+/// component short, or why there is nothing to show.
+fn code_section(mut body: Node, state: &EditorState, selected: usize) -> Node {
+    let line = |id: String, content: String, color: Color| {
+        Node::label(content)
+            .with_id(id)
+            .with_style(text(12.0, color).with_padding(Edges::new(12.0, 12.0, 3.0, 3.0)))
+    };
+    body = body.with_child(section_header("code_header", "Code", "systems that run on this entity"));
+    match state.module_schema() {
+        None => {
+            let text = match state.module_error() {
+                Some(error) => format!("Code not loaded: {}", error.lines().next().unwrap_or("")),
+                None => "Code not loaded. Press Reload code.".to_string(),
+            };
+            body = body.with_child(line("code_status".into(), text, theme::FAINT));
+        }
+        Some(_) => {
+            let applying = state.entity_systems(selected);
+            if applying.is_empty() {
+                body = body.with_child(line(
+                    "code_none".into(),
+                    "No system runs on this entity".into(),
+                    theme::FAINT,
+                ));
+            }
+            for system in &applying {
+                body = body.with_child(line(format!("code:{}", system.name), describe_system(system), theme::TEXT));
+            }
+            for system in state.entity_systems_nearly(selected) {
+                let text = format!("{} - needs {}", system.name, system.missing.join(", "));
+                body = body.with_child(line(format!("code_near:{}", system.name), text, theme::FAINT));
+            }
+        }
+    }
+    body
+}
+
+fn section_header(id: &str, title: &str, note: &str) -> Node {
+    Node::panel()
+        .with_id(id)
+        .with_style(
+            Style::row()
+                .with_size(Size::Fill, Size::Fixed(26.0))
+                .with_padding(Edges::symmetric(12.0, 0.0))
+                .with_align(Align::Center)
+                .with_background(theme::SECTION),
+        )
+        .with_child(Node::label(title).with_style(text(13.0, theme::TAG_MODULE)))
+        .with_child(
+            Node::spacer().with_style(Style::default().with_size(Size::Fill, Size::Fixed(1.0))),
+        )
+        .with_child(Node::label(note).with_style(text(11.0, theme::FAINT)))
+}
+
+fn unused_hint(component: &str) -> Node {
+    Node::label("no system uses this component")
+        .with_id(format!("unused:{component}"))
+        .with_style(text(11.0, theme::FAINT).with_padding(Edges::new(12.0, 12.0, 4.0, 2.0)))
+}
+
+/// The "Add component" dropdown, listing what the entity lacks.
+fn add_row(options: Vec<String>) -> Node {
+    Node::panel()
+        .with_id("add_row")
+        .with_style(
+            Style::row()
+                .with_size(Size::Fill, Size::Fixed(ROW_HEIGHT + 12.0))
+                .with_padding(Edges::symmetric(12.0, 0.0))
+                .with_align(Align::Center),
+        )
+        .with_child(
+            Node::dropdown("add_component", options, None)
+                .with_placeholder("Add component...")
+                .with_style(input_style()),
+        )
 }
 
 fn input_style() -> Style {
@@ -269,13 +367,14 @@ fn edit_row(component: &str, name: &str, widgets: &[EditWidget], drafts: &Drafts
     row
 }
 
-fn component_header(name: &str, dynamic: bool) -> Node {
-    Node::panel()
+fn component_header(name: &str, dynamic: bool, removable: bool) -> Node {
+    let header = Node::panel()
         .with_id(format!("component:{name}"))
         .with_style(
             Style::row()
                 .with_size(Size::Fill, Size::Fixed(26.0))
                 .with_padding(Edges::symmetric(12.0, 0.0))
+                .with_gap(8.0)
                 .with_align(Align::Center)
                 .with_background(theme::SECTION),
         )
@@ -292,7 +391,12 @@ fn component_header(name: &str, dynamic: bool) -> Node {
                     theme::FAINT
                 },
             )),
-        )
+        );
+    if removable {
+        header.with_child(small_button(&format!("component_remove:{name}"), "x", 20.0))
+    } else {
+        header
+    }
 }
 
 fn field_row(component: &str, name: &str, value: &str) -> Node {
@@ -321,7 +425,7 @@ fn top_bar(state: &EditorState) -> Node {
     let button = |id: &str, label: &str, color: Color| {
         Node::button(id, label).with_style(
             Style::default()
-                .with_size(Size::Fixed(76.0), Size::Fixed(26.0))
+                .with_size(Size::Fixed(if id == "reload_code" { 100.0 } else { 76.0 }), Size::Fixed(26.0))
                 .with_text_align(TextAlign::Center)
                 .with_font_size(13.0)
                 .with_color(theme::TEXT)
@@ -348,6 +452,7 @@ fn top_bar(state: &EditorState) -> Node {
         .with_child(
             Node::spacer().with_style(Style::default().with_size(Size::Fill, Size::Fixed(1.0))),
         )
+        .with_child(button("reload_code", "Reload code", theme::BUTTON))
         .with_child(button("save", "Save", theme::BUTTON))
         .with_child(button(
             "play",
@@ -481,6 +586,14 @@ impl EditorGui {
             }
         }
         for id in &events.changed {
+            if id == "add_component" {
+                if let Some(NodeValue::Index(Some(choice))) =
+                    self.document.find(id).and_then(|n| n.value())
+                {
+                    self.add_chosen_component(choice);
+                }
+                continue;
+            }
             if !id.starts_with("edit:") {
                 continue;
             }
@@ -503,6 +616,16 @@ impl EditorGui {
                 self.edit_widget(&id, &text, false);
             }
         }
+    }
+
+    /// Adds the `choice`th entry of the "Add component" list to the selected entity.
+    fn add_chosen_component(&mut self, choice: usize) {
+        let Some(selected) = self.state.selected() else { return };
+        let Some(name) = self.state.addable_components(selected).into_iter().nth(choice) else {
+            return;
+        };
+        // Errors reach the status bar from `add_component`.
+        let _ = self.state.add_component(selected, &name);
     }
 
     /// Applies an inspector widget's value to the selected entity.
@@ -625,6 +748,12 @@ impl EditorGui {
             self.state.select(index);
         } else if id == "play" {
             self.state.toggle_play();
+        } else if id == "reload_code" {
+            self.state.reload_module();
+        } else if let Some(name) = id.strip_prefix("component_remove:") {
+            if let Some(selected) = self.state.selected() {
+                let _ = self.state.remove_component(selected, name);
+            }
         } else if id == "export" {
             self.state.export();
         } else if id == "save" {

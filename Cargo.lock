@@ -4958,6 +4958,7 @@ dependencies = [
  "ymer-render-soft",
  "ymer-runtime",
  "ymer-scene",
+ "ymer-script",
  "ymer-ui",
 ]
 
