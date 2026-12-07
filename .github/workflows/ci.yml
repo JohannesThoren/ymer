@@ -65,7 +65,7 @@ jobs:
           cargo run -p ymer-runtime --example sprites2d
 
   # Webbygget: bara kompilering. Rendering i webbläsare testas för hand
-  # (se docs/bygga.md), eftersom CI saknar WebGPU.
+  # (se docs/building.md), eftersom CI saknar WebGPU.
   web:
     runs-on: ubuntu-latest
     steps:
@@ -78,10 +78,6 @@ jobs:
         run: >
           cargo check --target wasm32-unknown-unknown
           -p ymer-core -p ymer-render -p ymer-scene -p ymer-pak -p ymer-net
-          -p web-sprite
-      # ymer-runtime måste byggas utan standardfeatures (skript) för wasm32.
+      # ymer-script (wasmtime) är bara beroende på native, så runtime ska gå att bygga för wasm32.
       - name: wasm32-check runtime
-        run: cargo check --target wasm32-unknown-unknown -p ymer-runtime --no-default-features
-      # Native utan skript: workspace-jobben slår ihop features och ser aldrig den här grenen.
-      - name: native utan skript
-        run: cargo check -p ymer-runtime --no-default-features
+        run: cargo check --target wasm32-unknown-unknown -p ymer-runtime

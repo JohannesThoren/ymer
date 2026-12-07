@@ -11,12 +11,7 @@ target/
 /*-export
 *.pak
 
-# Genererade av editorn, hör till din kodeditor snarare än till projektet
-**/engine.d.ts
-**/tsconfig.json
-
 # Vanligt skräp
 .DS_Store
 *.swp
 .superpowers/
-games/web-sprite/pkg/

@@ -6,14 +6,12 @@ motorns egen kod. De flesta (MIT, Apache-2.0, BSD) kräver att
 upphovsrättsnotisen följer med i binärdistributioner – det gäller alltså
 även exporterade spel.
 
-Tre saker värda att notera särskilt:
+Två saker värda att notera särskilt:
 
 - **DejaVu Sans** (`assets/fonts/DejaVuSans.ttf`) följer med editorn, och
   därmed med varje kopia av motorn. Bitstream Vera-licensen tillåter
   vidaredistribution; se `assets/fonts/LICENSE.md`.
 
-- **QuickJS** (MIT) är inbakad i `script_host.wasm` och följer därför med i
-  varje exporterat spel.
 - **zstd** (BSD-3-Clause / GPL-2.0 dual) används för .pak-arkiv. BSD-grenen
   gäller vid normal användning.
 
@@ -31,7 +29,6 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | ahash | 0.8.12 | MIT OR Apache-2.0 |
 | aho-corasick | 1.1.5 | Unlicense OR MIT |
 | allocator-api2 | 0.2.21 | MIT OR Apache-2.0 |
-| ambient-authority | 0.0.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | android-activity | 0.6.1 | MIT OR Apache-2.0 |
 | android-properties | 0.2.2 | MIT |
 | android_system_properties | 0.1.6 | MIT OR Apache-2.0 |
@@ -54,8 +51,6 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | autocfg | 1.5.1 | Apache-2.0 OR MIT |
 | base64 | 0.13.1 | MIT/Apache-2.0 |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |
-| base64 | 0.23.1 | MIT OR Apache-2.0 |
-| base64-simd | 0.8.0 | MIT |
 | bevy_ecs | 0.19.1 | MIT OR Apache-2.0 |
 | bevy_ecs_macro_logic | 0.19.1 | MIT OR Apache-2.0 |
 | bevy_ecs_macros | 0.19.1 | MIT OR Apache-2.0 |
@@ -75,7 +70,6 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | block2 | 0.5.1 | MIT |
 | block2 | 0.6.2 | MIT |
 | bumpalo | 3.20.3 | MIT OR Apache-2.0 |
-| bytecount | 0.6.9 | Apache-2.0/MIT |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
 | bytemuck_derive | 1.12.0 | Zlib OR Apache-2.0 OR MIT |
 | byteorder | 1.5.0 | Unlicense OR MIT |
@@ -83,9 +77,7 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | bytes | 1.12.1 | MIT |
 | calloop | 0.13.0 | MIT |
 | calloop-wayland-source | 0.3.0 | MIT |
-| cap-primitives | 4.0.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | cast | 0.3.0 | MIT OR Apache-2.0 |
-| castaway | 0.2.4 | MIT |
 | cc | 1.4.5 | MIT OR Apache-2.0 |
 | cfg-if | 1.0.4 | MIT OR Apache-2.0 |
 | cfg_aliases | 0.2.2 | MIT |
@@ -94,7 +86,6 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | codespan-reporting | 0.13.1 | Apache-2.0 |
 | colorchoice | 1.0.5 | MIT OR Apache-2.0 |
 | combine | 4.6.8 | MIT |
-| compact_str | 0.10.0 | MIT |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT |
 | console_error_panic_hook | 0.1.7 | Apache-2.0/MIT |
 | console_log | 1.1.0 | MIT/Apache-2.0 |
@@ -105,7 +96,6 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | core-graphics | 0.23.2 | MIT OR Apache-2.0 |
 | core-graphics-types | 0.1.3 | MIT OR Apache-2.0 |
 | core_detect | 1.0.0 | MIT/Apache-2.0 |
-| cow-utils | 0.1.3 | MIT |
 | cpp_demangle | 0.5.1 | MIT OR Apache-2.0 |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 |
@@ -152,7 +142,6 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | downcast-rs | 1.2.1 | MIT/Apache-2.0 |
 | downcast-rs | 2.0.2 | MIT OR Apache-2.0 |
 | dpi | 0.1.2 | Apache-2.0 AND MIT |
-| dragonbox_ecma | 0.1.12 | Apache-2.0 WITH LLVM-exception OR BSL-1.0 |
 | either | 1.18.0 | MIT OR Apache-2.0 |
 | embedded-io | 0.4.0 | MIT OR Apache-2.0 |
 | embedded-io | 0.6.1 | MIT OR Apache-2.0 |
@@ -174,7 +163,6 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | foreign-types-macros | 0.2.4 | MIT/Apache-2.0 |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 |
 | form_urlencoded | 1.2.2 | MIT OR Apache-2.0 |
-| fs-set-times | 0.20.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | futures | 0.3.34 | MIT OR Apache-2.0 |
 | futures-channel | 0.3.34 | MIT OR Apache-2.0 |
 | futures-core | 0.3.34 | MIT OR Apache-2.0 |
@@ -206,34 +194,24 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | heapless | 0.9.3 | MIT OR Apache-2.0 |
 | heck | 0.5.0 | MIT OR Apache-2.0 |
 | hermit-abi | 0.5.3 | MIT OR Apache-2.0 |
-| hmac-sha1-compact | 1.1.7 | ISC |
 | http | 1.5.0 | MIT OR Apache-2.0 |
 | httparse | 1.10.1 | MIT OR Apache-2.0 |
 | hybrid-array | 0.4.15 | MIT OR Apache-2.0 |
 | icu_collections | 2.3.0 | Unicode-3.0 |
 | icu_locale_core | 2.3.0 | Unicode-3.0 |
-| icu_locale_fallback | 2.3.0 | Unicode-3.0 |
-| icu_locale_fallback_data | 2.3.0 | Unicode-3.0 |
 | icu_normalizer | 2.3.0 | Unicode-3.0 |
 | icu_normalizer_data | 2.3.0 | Unicode-3.0 |
 | icu_properties | 2.3.0 | Unicode-3.0 |
 | icu_properties_data | 2.3.0 | Unicode-3.0 |
 | icu_provider | 2.3.1 | Unicode-3.0 |
-| icu_segmenter | 2.3.0 | Unicode-3.0 |
-| icu_segmenter_data | 2.3.0 | Unicode-3.0 |
 | id-arena | 2.3.0 | MIT/Apache-2.0 |
 | idna | 1.1.0 | MIT OR Apache-2.0 |
 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT |
 | image | 0.25.10 | MIT OR Apache-2.0 |
 | indexmap | 2.14.2 | Apache-2.0 OR MIT |
 | inflections | 1.1.1 | MIT |
-| io-extras | 0.19.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| io-lifetimes | 2.0.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| io-lifetimes | 3.0.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| ipnet | 2.12.2 | MIT OR Apache-2.0 |
 | is_terminal_polyfill | 1.70.2 | MIT OR Apache-2.0 |
 | itertools | 0.14.0 | MIT OR Apache-2.0 |
-| itertools | 0.15.0 | MIT OR Apache-2.0 |
 | itoa | 1.0.18 | MIT OR Apache-2.0 |
 | ittapi | 0.4.0 | GPL-2.0-only OR BSD-3-Clause |
 | ittapi-sys | 0.4.0 | GPL-2.0-only OR BSD-3-Clause |
@@ -247,11 +225,9 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | jni-sys-macros | 0.4.1 | MIT OR Apache-2.0 |
 | jobserver | 0.1.35 | MIT OR Apache-2.0 |
 | js-sys | 0.3.107 | MIT OR Apache-2.0 |
-| json-escape-simd | 3.1.1 | MIT |
 | khronos-egl | 6.0.0 | MIT/Apache-2.0 |
 | khronos_api | 3.1.0 | Apache-2.0 |
 | lazy_static | 1.5.0 | MIT OR Apache-2.0 |
-| leb128 | 0.2.7 | MIT OR Apache-2.0 |
 | leb128fmt | 0.1.0 | MIT OR Apache-2.0 |
 | libc | 0.2.189 | MIT OR Apache-2.0 |
 | libloading | 0.8.9 | ISC |
@@ -264,14 +240,12 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | lock_api | 0.4.14 | MIT OR Apache-2.0 |
 | log | 0.4.34 | MIT OR Apache-2.0 |
 | mach2 | 0.6.0 | BSD-2-Clause OR MIT OR Apache-2.0 |
-| maybe-owned | 0.3.4 | MIT OR Apache-2.0 |
 | memchr | 2.8.3 | Unlicense OR MIT |
 | memfd | 0.6.6 | MIT OR Apache-2.0 |
 | memmap2 | 0.9.11 | MIT OR Apache-2.0 |
 | minicov | 0.3.8 | Apache-2.0/MIT |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
-| mio | 1.2.3 | MIT |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 |
 | multiversion | 0.9.0 | MIT OR Apache-2.0 |
 | multiversion-macros | 0.9.0 | MIT OR Apache-2.0 |
@@ -283,8 +257,6 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | nonmax | 0.5.5 | MIT OR Apache-2.0 |
 | nu-ansi-term | 0.50.3 | MIT |
-| num-bigint | 0.5.1 | MIT OR Apache-2.0 |
-| num-integer | 0.1.47 | MIT OR Apache-2.0 |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
 | num_enum | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
 | num_enum_derive | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
@@ -318,40 +290,12 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | oorandom | 11.1.5 | MIT |
 | orbclient | 0.3.55 | MIT |
 | ordered-float | 5.5.0 | MIT |
-| outref | 0.5.2 | MIT |
 | owned_ttf_parser | 0.25.1 | Apache-2.0 |
-| oxc | 0.149.0 | MIT |
-| oxc-browserslist | 5.0.1 | MIT |
-| oxc_allocator | 0.149.0 | MIT |
-| oxc_ast | 0.149.0 | MIT |
-| oxc_ast_macros | 0.149.0 | MIT |
-| oxc_ast_visit | 0.149.0 | MIT |
-| oxc_codegen | 0.149.0 | MIT |
-| oxc_compat | 0.149.0 | MIT |
-| oxc_data_structures | 0.149.0 | MIT |
-| oxc_diagnostics | 0.149.0 | MIT |
-| oxc_ecmascript | 0.149.0 | MIT |
-| oxc_estree | 0.149.0 | MIT |
-| oxc_index | 5.0.0 | MIT |
-| oxc_parser | 0.149.0 | MIT |
-| oxc_regular_expression | 0.149.0 | MIT |
-| oxc_semantic | 0.149.0 | MIT |
-| oxc_sourcemap | 8.1.2 | BSD-3-Clause |
-| oxc_span | 0.149.0 | MIT |
-| oxc_str | 0.149.0 | MIT |
-| oxc_syntax | 0.149.0 | MIT |
-| oxc_transformer | 0.149.0 | MIT |
-| oxc_transformer_plugins | 0.149.0 | MIT |
-| oxc_traverse | 0.149.0 | MIT |
 | parking | 2.2.1 | Apache-2.0 OR MIT |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
 | petgraph | 0.6.5 | MIT OR Apache-2.0 |
-| phf | 0.14.0 | MIT |
-| phf_generator | 0.14.0 | MIT |
-| phf_macros | 0.14.0 | MIT |
-| phf_shared | 0.14.0 | MIT |
 | pin-project | 1.1.13 | Apache-2.0 OR MIT |
 | pin-project-internal | 1.1.13 | Apache-2.0 OR MIT |
 | pin-project-lite | 0.2.17 | Apache-2.0 OR MIT |
@@ -392,22 +336,18 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | regex-syntax | 0.8.11 | MIT OR Apache-2.0 |
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 |
 | ron | 0.12.2 | MIT OR Apache-2.0 |
-| ropey | 1.6.1 | MIT |
 | rustc-demangle | 0.1.28 | MIT/Apache-2.0 |
 | rustc-hash | 1.1.0 | Apache-2.0/MIT |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 |
 | rustix | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | rustix | 1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| rustix-linux-procfs | 0.1.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 |
 | same-file | 1.0.6 | Unlicense/MIT |
 | scoped-tls | 1.0.1 | MIT/Apache-2.0 |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
 | sctk-adwaita | 0.10.1 | MIT |
-| self_cell | 1.3.0 | Apache-2.0 OR GPL-2.0-only |
 | semver | 1.0.28 | MIT OR Apache-2.0 |
-| seq-macro | 0.3.6 | MIT OR Apache-2.0 |
 | serde | 1.0.229 | MIT OR Apache-2.0 |
 | serde_core | 1.0.229 | MIT OR Apache-2.0 |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 |
@@ -419,19 +359,15 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | simd-adler32 | 0.3.10 | MIT |
 | simd_cesu8 | 1.2.0 | Apache-2.0 OR MIT |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 |
-| siphasher | 1.0.3 | MIT/Apache-2.0 |
 | slab | 0.4.12 | MIT |
 | slotmap | 1.1.1 | Zlib |
 | smallvec | 1.16.0 | MIT OR Apache-2.0 |
-| smawk | 0.3.3 | MIT |
 | smithay-client-toolkit | 0.19.2 | MIT |
 | smol_str | 0.2.2 | MIT OR Apache-2.0 |
-| socket2 | 0.6.5 | MIT OR Apache-2.0 |
 | spin | 0.10.1 | MIT |
 | spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 |
-| str_indices | 0.4.4 | MIT OR Apache-2.0 |
 | strict-num | 0.1.1 | MIT |
 | syn | 2.0.119 | MIT OR Apache-2.0 |
 | syn | 3.0.5 | MIT OR Apache-2.0 |
@@ -439,7 +375,6 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | target-lexicon | 0.13.5 | Apache-2.0 WITH LLVM-exception |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 |
 | termcolor | 1.4.1 | Unlicense OR MIT |
-| textwrap | 0.16.3 | MIT |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 |
 | thiserror | 2.0.20 | MIT OR Apache-2.0 |
 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 |
@@ -456,13 +391,11 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | toml_parser | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | toml_writer | 1.1.2+spec-1.1.0 | MIT OR Apache-2.0 |
 | tracing | 0.1.44 | MIT |
-| tracing-attributes | 0.1.31 | MIT |
 | tracing-core | 0.1.36 | MIT |
 | ttf-parser | 0.25.1 | MIT OR Apache-2.0 |
 | tungstenite | 0.30.0 | MIT OR Apache-2.0 |
 | typeid | 1.0.3 | MIT OR Apache-2.0 |
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
-| unicode-id-start | 1.4.0 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 |
 | unicode-width | 0.2.2 | MIT OR Apache-2.0 |
@@ -474,7 +407,6 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | uuid | 1.26.0 | Apache-2.0 OR MIT |
 | variadics_please | 1.1.0 | MIT OR Apache-2.0 |
 | version_check | 0.9.5 | MIT/Apache-2.0 |
-| vsimd | 0.8.0 | MIT |
 | walkdir | 2.5.0 | Unlicense/MIT |
 | wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
@@ -506,10 +438,7 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | wasmtime-internal-unwinder | 48.0.2 | Apache-2.0 WITH LLVM-exception |
 | wasmtime-internal-versioned-export-macros | 48.0.2 | Apache-2.0 WITH LLVM-exception |
 | wasmtime-internal-wit-bindgen | 48.0.2 | Apache-2.0 WITH LLVM-exception |
-| wasmtime-wasi | 48.0.2 | Apache-2.0 WITH LLVM-exception |
-| wasmtime-wasi-io | 48.0.2 | Apache-2.0 WITH LLVM-exception |
 | wast | 259.0.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| wast | 35.0.2 | Apache-2.0 WITH LLVM-exception |
 | wat | 1.259.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | wayland-backend | 0.3.17 | MIT |
 | wayland-client | 0.31.15 | MIT |
@@ -533,9 +462,6 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | wgpu-naga-bridge | 30.0.1 | MIT OR Apache-2.0 |
 | wgpu-types | 29.0.4 | MIT OR Apache-2.0 |
 | wgpu-types | 30.0.1 | MIT OR Apache-2.0 |
-| wiggle | 48.0.2 | Apache-2.0 WITH LLVM-exception |
-| wiggle-generate | 48.0.2 | Apache-2.0 WITH LLVM-exception |
-| wiggle-macro | 48.0.2 | Apache-2.0 WITH LLVM-exception |
 | winapi | 0.3.9 | MIT/Apache-2.0 |
 | winapi-i686-pc-windows-gnu | 0.4.0 | MIT/Apache-2.0 |
 | winapi-util | 0.1.11 | Unlicense OR MIT |
@@ -566,11 +492,9 @@ Listan genereras med `cargo metadata` – kör om den när beroenden ändras.
 | winit | 0.30.13 | Apache-2.0 |
 | winnow | 0.7.15 | MIT |
 | winnow | 1.0.4 | MIT |
-| winx | 0.36.4 | Apache-2.0 WITH LLVM-exception |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | wit-component | 0.254.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | wit-parser | 0.254.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| witx | 0.9.1 | Apache-2.0 |
 | writeable | 0.6.4 | Unicode-3.0 |
 | x11-dl | 2.21.0 | MIT |
 | x11rb | 0.13.2 | MIT OR Apache-2.0 |

@@ -1,5 +1,5 @@
 //! Webbdelarna som går att köra i Node. IndexedDB och filväljaren finns inte där och prövas
-//! bara i en riktig webbläsare (se docs/bygga.md).
+//! bara i en riktig webbläsare (se docs/building.md).
 #![cfg(target_arch = "wasm32")]
 
 use wasm_bindgen_test::*;
