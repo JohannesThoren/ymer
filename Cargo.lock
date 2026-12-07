@@ -5013,13 +5013,16 @@ name = "ymer-editor"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "ron",
  "serde",
+ "serde_json",
  "tempfile",
  "ymer-core",
  "ymer-pak",
  "ymer-runtime",
  "ymer-scene",
+ "ymer-ui",
 ]
 
 [[package]]

@@ -17,6 +17,10 @@ path = "src/main.rs"
 # Only for the `GameManifest` type; nothing from the runtime is started here.
 ymer-runtime = { workspace = true }
 ymer-scene = { workspace = true }
+ymer-core = { workspace = true }
+ymer-ui = { workspace = true }
+image = { workspace = true }
+serde_json = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
@@ -24,4 +28,3 @@ ymer-pak = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
-ymer-core = { workspace = true }

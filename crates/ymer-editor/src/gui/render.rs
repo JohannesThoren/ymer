@@ -1,0 +1,174 @@
+//! A small software renderer for the UI draw list, so the editor can be shown
+//! as an image without a window or a GPU.
+
+use anyhow::{Result, anyhow};
+use image::RgbaImage;
+use ymer_ui::prelude::*;
+use ymer_ui::{Command, FontAtlas};
+
+use super::state::EditorState;
+use super::ui::EditorGui;
+
+/// The font bundled with the repository (DejaVu Sans, see `assets/fonts/LICENSE.md`).
+pub const DEFAULT_FONT: &[u8] = include_bytes!("../../../../assets/fonts/DejaVuSans.ttf");
+
+struct Canvas {
+    width: u32,
+    height: u32,
+    pixels: Vec<[f32; 4]>,
+    clip: Rect,
+}
+
+impl Canvas {
+    fn new(width: u32, height: u32, background: Color) -> Self {
+        Self {
+            width,
+            height,
+            pixels: vec![background.to_array(); (width * height) as usize],
+            clip: Rect::EVERYTHING,
+        }
+    }
+
+    fn blend(&mut self, x: i64, y: i64, color: Color, coverage: f32) {
+        if x < 0 || y < 0 || x >= self.width as i64 || y >= self.height as i64 {
+            return;
+        }
+        if !self
+            .clip
+            .contains(Vec2::new(x as f32 + 0.5, y as f32 + 0.5))
+        {
+            return;
+        }
+        let alpha = (color.a * coverage).clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return;
+        }
+        let dst = &mut self.pixels[(y as u32 * self.width + x as u32) as usize];
+        dst[0] += (color.r - dst[0]) * alpha;
+        dst[1] += (color.g - dst[1]) * alpha;
+        dst[2] += (color.b - dst[2]) * alpha;
+        dst[3] = 1.0;
+    }
+
+    fn fill(&mut self, rect: Rect, color: Color, radius: f32) {
+        let r = radius.min(rect.width / 2.0).min(rect.height / 2.0);
+        for y in rect.y.floor() as i64..rect.bottom().ceil() as i64 {
+            for x in rect.x.floor() as i64..rect.right().ceil() as i64 {
+                let mut coverage = 1.0;
+                if r > 0.5 {
+                    // Distance into the nearest rounded corner, if any.
+                    let px = x as f32 + 0.5;
+                    let py = y as f32 + 0.5;
+                    let cx = px.clamp(rect.x + r, rect.right() - r);
+                    let cy = py.clamp(rect.y + r, rect.bottom() - r);
+                    let d = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+                    coverage = (r - d + 0.5).clamp(0.0, 1.0);
+                }
+                self.blend(x, y, color, coverage);
+            }
+        }
+    }
+
+    fn text(
+        &mut self,
+        rect: Rect,
+        text: &str,
+        size: f32,
+        color: Color,
+        align: TextAlign,
+        atlas: &mut FontAtlas,
+    ) {
+        let measured = atlas.measure(text, size);
+        let (dx, dy) = match align {
+            TextAlign::Start => (0.0, 0.0),
+            TextAlign::Center => (
+                (rect.width - measured.x) / 2.0,
+                (rect.height - measured.y) / 2.0,
+            ),
+            TextAlign::Middle => (0.0, (rect.height - measured.y) / 2.0),
+        };
+        let mut pen_x = (rect.x + dx).round();
+        let pen_y = (rect.y + dy).round() + atlas.ascent(size);
+        for ch in text.chars() {
+            let Some(glyph) = atlas.glyph(ch, size) else {
+                continue;
+            };
+            if !glyph.atlas.is_empty() {
+                let (aw, _) = atlas.size();
+                let pixels = atlas.pixels();
+                for gy in 0..glyph.atlas.height as u32 {
+                    for gx in 0..glyph.atlas.width as u32 {
+                        let sx = glyph.atlas.x as u32 + gx;
+                        let sy = glyph.atlas.y as u32 + gy;
+                        let coverage = pixels[(sy * aw + sx) as usize] as f32 / 255.0;
+                        self.blend(
+                            (pen_x + glyph.offset.x) as i64 + gx as i64,
+                            (pen_y + glyph.offset.y) as i64 + gy as i64,
+                            color,
+                            coverage,
+                        );
+                    }
+                }
+            }
+            pen_x += glyph.advance;
+        }
+    }
+
+    fn run(&mut self, list: &DrawList, atlas: &mut FontAtlas) {
+        for item in &list.commands {
+            self.clip = item.clip;
+            match &item.command {
+                Command::Rect {
+                    rect,
+                    color,
+                    radius,
+                } => self.fill(*rect, *color, *radius),
+                Command::Text {
+                    rect,
+                    text,
+                    size,
+                    color,
+                    align,
+                } => self.text(*rect, text, *size, *color, *align, atlas),
+                // The editor uses no textures yet.
+                Command::Image { rect, tint, .. } | Command::ImagePart { rect, tint, .. } => {
+                    self.fill(*rect, *tint, 0.0)
+                }
+            }
+        }
+    }
+
+    fn into_image(self) -> Result<RgbaImage> {
+        let mut bytes = Vec::with_capacity(self.pixels.len() * 4);
+        for pixel in &self.pixels {
+            for channel in pixel {
+                bytes.push((channel.clamp(0.0, 1.0) * 255.0).round() as u8);
+            }
+        }
+        RgbaImage::from_raw(self.width, self.height, bytes).ok_or_else(|| anyhow!("bad image size"))
+    }
+}
+
+/// Renders the editor for `state` at `width` x `height`, with the bundled font.
+pub fn render_image(state: EditorState, width: u32, height: u32) -> Result<(EditorGui, RgbaImage)> {
+    let mut atlas = FontAtlas::from_font_bytes(DEFAULT_FONT.to_vec(), 1024, 1024)
+        .map_err(|e| anyhow!("could not load the font: {e}"))?;
+    let mut gui = EditorGui::new(state);
+    let size = Vec2::new(width as f32, height as f32);
+    let list = gui.draw(size, &atlas, Vec2::new(-1.0, -1.0));
+    let mut canvas = Canvas::new(width, height, Color::rgb(0.1, 0.1, 0.12));
+    canvas.run(&list, &mut atlas);
+    Ok((gui, canvas.into_image()?))
+}
+
+/// Renders the editor and writes it as a PNG.
+pub fn render_png(
+    state: EditorState,
+    width: u32,
+    height: u32,
+    path: &std::path::Path,
+) -> Result<EditorGui> {
+    let (gui, image) = render_image(state, width, height)?;
+    image.save(path)?;
+    Ok(gui)
+}
