@@ -441,7 +441,7 @@ fn emit(
                     } else {
                         node.style.color
                     },
-                    align: TextAlign::Start,
+                    align: TextAlign::Middle,
                 },
             );
             if focused {
@@ -642,7 +642,7 @@ fn emit(
                     text: shown.clone(),
                     size: node.style.font_size,
                     color: node.style.color,
-                    align: TextAlign::Start,
+                    align: TextAlign::Middle,
                 },
             );
             if focused && editing.is_some() {
@@ -746,7 +746,7 @@ fn caret(list: &mut DrawList, clip: Rect, field: Field, value: &str, caret: usiz
         Command::Rect {
             rect: Rect::new(
                 field.inner.x + offset,
-                field.inner.y,
+                field.inner.y + ((field.inner.height - height) / 2.0).max(0.0),
                 metrics::CARET,
                 height,
             ),
