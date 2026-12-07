@@ -29,6 +29,7 @@ pub mod game_runtime;
 pub mod launcher;
 pub mod manifest;
 pub mod mod_store;
+pub mod mods;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runner;
 pub mod screenshot;
@@ -418,8 +419,7 @@ impl App {
                     }
                 }
             }
-            world!(self)
-                .insert_resource(launcher::LauncherState::new(config, settings));
+            world!(self).insert_resource(launcher::LauncherState::new(config, settings));
             self.settings_store = Some(store);
             let host = self.doc_host.get_or_insert_with(|| {
                 doc_host::DocHost::new(DEFAULT_FONT.to_vec(), Box::new(doc_host::NoView))

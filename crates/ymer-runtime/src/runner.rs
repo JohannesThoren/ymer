@@ -9,7 +9,8 @@ use ymer_core::AssetSource;
 use ymer_pak::{LooseFiles, PakArchive};
 use ymer_render::{Assets, Renderer};
 
-use crate::manifest::MANIFEST_FILE;
+use crate::manifest::{GameManifest, MANIFEST_FILE};
+use crate::mods::{OverlayAssets, load_mods, protected_paths};
 
 /// Arkivet som letas upp bredvid exe:n när inget argument ges.
 pub const DEFAULT_ARCHIVE: &str = "game.pak";
@@ -56,6 +57,32 @@ fn open_pak(path: &Path) -> Result<(Arc<dyn AssetSource>, String)> {
     Ok((Arc::new(archive), format!("archive {}", path.display())))
 }
 
+/// Lägger mods från `mods/` i `exe_dir` ovanpå `base`. Spelnamnet läses ur `game.ron`.
+/// Returnerar källan och id:n på de mods som laddades. Med `no_mods` (`--no-mods`) lämnas
+/// `base` orörd och `game.ron` läses inte här.
+pub fn apply_mods(
+    base: Arc<dyn AssetSource>,
+    exe_dir: &Path,
+    no_mods: bool,
+) -> Result<(Arc<dyn AssetSource>, Vec<String>)> {
+    if no_mods {
+        log::info!("mods disabled (--no-mods)");
+        return Ok((base, Vec::new()));
+    }
+    let text = base
+        .read_to_string(MANIFEST_FILE)
+        .with_context(|| format!("could not read {MANIFEST_FILE}"))?;
+    let manifest = GameManifest::from_ron(&text)?;
+    let packs = load_mods(exe_dir, &manifest.name);
+    if packs.is_empty() {
+        return Ok((base, Vec::new()));
+    }
+    let ids: Vec<String> = packs.iter().map(|p| p.manifest.id.clone()).collect();
+    log::info!("{} mod(s) loaded: {}", ids.len(), ids.join(", "));
+    let overlay = OverlayAssets::new(base, packs, &protected_paths(&manifest));
+    Ok((Arc::new(overlay), ids))
+}
+
 /// Läser alla PNG-texturer och `.glb`-modeller i `source` in i renderaren. Mesh- och
 /// texturhandtag är körtidsdata, så det görs vid varje start; scenfilerna pekar med namn.
 /// Returnerar (texturer, modeller).
@@ -67,9 +94,12 @@ pub fn load_game_assets(
     let textures = assets.load_textures_from(renderer, source, "");
     let mut models = 0;
     for name in source.list("", "glb") {
-        match source.read(&name).map_err(anyhow::Error::from).and_then(|bytes| {
-            ymer_render::gltf_import::import_gltf_bytes(renderer, assets, &bytes, &name)
-        }) {
+        match source
+            .read(&name)
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| {
+                ymer_render::gltf_import::import_gltf_bytes(renderer, assets, &bytes, &name)
+            }) {
             Ok(_) => models += 1,
             Err(err) => log::warn!("{name}: {err:#}"),
         }

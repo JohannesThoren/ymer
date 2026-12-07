@@ -14,6 +14,13 @@ pub struct ModManifest {
     /// Vilken version av spelets mod-API paketet är skrivet för. Minst 1.
     pub api: u32,
     pub name: String,
+    /// Spelet modet är skrivet för: måste vara lika med `name` i spelets `game.ron`.
+    /// Utan fältet passar modet alla spel.
+    #[serde(default)]
+    pub game: Option<String>,
+    /// Lägsta motorversion (`1`, `1.2` eller `1.2.3`; förledet `-rc1` och `+bygge` ignoreras).
+    #[serde(default)]
+    pub ymer: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,6 +35,8 @@ pub enum ModError {
     Write(String),
     /// Trasigt eller ogiltigt .pak-arkiv.
     Pak(String),
+    /// Modet passar inte det här spelet eller den här motorversionen.
+    Incompatible(String),
 }
 
 impl fmt::Display for ModError {
@@ -41,6 +50,7 @@ impl fmt::Display for ModError {
             ModError::Io(m) => write!(f, "kunde inte läsa paketet: {m}"),
             ModError::Write(m) => write!(f, "kunde inte skriva paketet: {m}"),
             ModError::Pak(m) => write!(f, "ogiltigt .pak-arkiv: {m}"),
+            ModError::Incompatible(m) => write!(f, "modet passar inte: {m}"),
         }
     }
 }
@@ -74,6 +84,24 @@ fn is_safe_path(p: &str) -> bool {
         .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// `major[.minor[.patch]]`, med valfritt `-förled` eller `+bygge` som ignoreras.
+fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
+    let core = v.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let mut next = |required: bool| match parts.next() {
+        Some(p) => p.parse::<u64>().ok().map(Some),
+        None if required => None,
+        None => Some(None),
+    };
+    let major = next(true)??;
+    let minor = next(false)?.unwrap_or(0);
+    let patch = next(false)?.unwrap_or(0);
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
 fn validate_manifest(m: &ModManifest) -> Result<(), ModError> {
     let bad = |s: &str| Err(ModError::BadManifest(s.to_string()));
     if m.id.is_empty() {
@@ -88,6 +116,11 @@ fn validate_manifest(m: &ModManifest) -> Result<(), ModError> {
     }
     if m.api == 0 {
         return bad("api måste vara minst 1");
+    }
+    if let Some(v) = &m.ymer
+        && parse_version(v).is_none()
+    {
+        return bad("ymer måste vara en version som 1, 1.2 eller 1.2.3");
     }
     Ok(())
 }
@@ -112,6 +145,37 @@ impl ModPack {
             serde_json::from_slice(&raw.1).map_err(|e| ModError::BadManifest(e.to_string()))?;
         validate_manifest(&manifest)?;
         Ok(ModPack { manifest, files })
+    }
+
+    /// Kontrollerar att modet passar spelet `game` och motorversionen `engine_version`
+    /// (`game` måste vara lika med modets `game`, och motorn minst modets `ymer`).
+    /// Fält som saknas i `mod.json` kontrolleras inte.
+    pub fn check_compat(&self, game: &str, engine_version: &str) -> Result<(), ModError> {
+        let m = &self.manifest;
+        if let Some(wanted) = &m.game
+            && wanted != game
+        {
+            return Err(ModError::Incompatible(format!(
+                "{} är skrivet för spelet {wanted:?}, inte {game:?}",
+                m.id
+            )));
+        }
+        if let Some(min) = &m.ymer {
+            let (Some(need), Some(have)) = (parse_version(min), parse_version(engine_version))
+            else {
+                return Err(ModError::Incompatible(format!(
+                    "{}: kan inte jämföra versionerna {min:?} och {engine_version:?}",
+                    m.id
+                )));
+            };
+            if have < need {
+                return Err(ModError::Incompatible(format!(
+                    "{} kräver Ymer {min} eller nyare, men motorn är {engine_version}",
+                    m.id
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Läser ett modpaket ur ett .pak-arkiv i minnet. Samma kontroller som `from_files`.
