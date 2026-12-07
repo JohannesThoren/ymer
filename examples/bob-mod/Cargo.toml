@@ -1,0 +1,22 @@
+[package]
+name = "bob-mod"
+version = "0.1.0"
+edition = "2024"
+description = "Ymer 2.0 example mod with code: makes any entity with the sandbox's public Position bob up and down."
+publish = false
+
+# Standalone package, like examples/sandbox: built for wasm32 by itself.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ymer-core = { path = "../../crates/ymer-core", default-features = false, features = ["guest"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

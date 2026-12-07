@@ -10,6 +10,8 @@ ymer_core::declare_module!(init, ui);
 
 fn init(m: &mut ModuleBuilder) {
     m.component("Position", &[("pos", FieldType::F32s(3))], r#"{"pos":[0.0,0.0,0.0]}"#);
+    // Mods may read and write Position (docs/mods.md); the rest stays private to the game.
+    m.public("Position");
     m.component("Velocity", &[("vel", FieldType::F32s(3))], r#"{"vel":[0.0,0.0,0.0]}"#);
     m.component("Lifetime", &[("seconds", FieldType::F32)], r#"{"seconds":1.0}"#);
 
