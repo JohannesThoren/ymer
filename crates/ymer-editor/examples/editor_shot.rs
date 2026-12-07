@@ -9,6 +9,10 @@
 //! before and after adding a component that makes a system apply), and
 //! `editor_source.png` (Code mode with the sandbox source open, a selection,
 //! highlighting and a diagnostic from a fake build in the Problems panel).
+//! With the prebuilt `examples/bob-mod` (fourth argument, or
+//! `/tmp/bob-target/wasm32-unknown-unknown/release/bob_mod.wasm`) as well, it writes
+//! `editor_mods.png`: the sandbox with the mod copied into a temporary `mods/`, the
+//! Walker selected after adding the mod's component.
 
 use std::path::PathBuf;
 
@@ -48,6 +52,14 @@ fn main() -> Result<()> {
     });
     if wasm.is_file() {
         code_shots(&root, &wasm, &out)?;
+        let bob = args.next().map(PathBuf::from).unwrap_or_else(|| {
+            PathBuf::from("/tmp/bob-target/wasm32-unknown-unknown/release/bob_mod.wasm")
+        });
+        if bob.is_file() {
+            mods_shot(&root, &wasm, &bob, &out)?;
+        } else {
+            println!("no mod module at {}; skipping the mods shot", bob.display());
+        }
         let state = EditorState::open(Project::open(&root)?)?.with_module_override(&wasm);
         let mut gui = EditorGui::new(state);
         gui.select(0);
@@ -134,6 +146,70 @@ fn code_shots(root: &std::path::Path, wasm: &std::path::Path, out: &std::path::P
     gui.rebuild();
     let (_, image) = render_gui(gui, 1280, 720)?;
     let path = out.join("editor_code_added.png");
+    image.save(&path)?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+/// `editor_mods.png`: the sandbox project with `examples/bob-mod` in its `mods/`
+/// (a temporary copy, so the example project stays untouched). The Walker is
+/// selected after adding `bob/Bob`, so the Code section lists the game's systems
+/// and the mod's `bob`. Nothing is saved.
+fn mods_shot(
+    root: &std::path::Path,
+    wasm: &std::path::Path,
+    bob_wasm: &std::path::Path,
+    out: &std::path::Path,
+) -> Result<()> {
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_dir(&entry.path(), &target)?;
+            } else {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+
+    use ymer_ui::{MonospaceMetrics, Vec2};
+
+    let temp = tempfile::tempdir()?;
+    let project = temp.path();
+    std::fs::copy(root.join("project.ymer"), project.join("project.ymer"))?;
+    copy_dir(&root.join("scenes"), &project.join("scenes"))?;
+    copy_dir(&root.join("textures"), &project.join("textures"))?;
+    // The mod folder as `mod.json` names the module.
+    let mod_src = root.join("../bob-mod");
+    let manifest = std::fs::read_to_string(mod_src.join("mod.json"))?;
+    let module = serde_json::from_str::<serde_json::Value>(&manifest)?["module"]
+        .as_str()
+        .unwrap_or("bob.wasm")
+        .to_string();
+    let mod_dir = project.join("mods/bob");
+    std::fs::create_dir_all(&mod_dir)?;
+    std::fs::write(mod_dir.join("mod.json"), manifest)?;
+    std::fs::copy(bob_wasm, mod_dir.join(&module))?;
+
+    let mut state = EditorState::open(Project::open(project)?)?.with_module_override(wasm);
+    state.reload_module();
+    println!("{}", state.status());
+    state
+        .add_component(0, "bob/Bob")
+        .map_err(anyhow::Error::msg)?;
+    let mut gui = EditorGui::new(state);
+    gui.select(0);
+    // Click the mod's system line: the status bar shows what the panel clips.
+    let (metrics, size) = (MonospaceMetrics::default(), Vec2::new(1280.0, 720.0));
+    let line = gui
+        .rect_of("modcode:bob:bob", size, &metrics)
+        .expect("the mod's system line");
+    gui.click_at(line.center(), size, &metrics);
+    let (_, image) = render_gui(gui, 1280, 720)?;
+    let path = out.join("editor_mods.png");
     image.save(&path)?;
     println!("wrote {}", path.display());
     Ok(())

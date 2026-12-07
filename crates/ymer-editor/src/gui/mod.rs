@@ -16,7 +16,8 @@ mod viewport;
 
 pub use build::{BuildOutcome, BuildRunner, CargoRunner, Diagnostic, Level, parse_cargo_json};
 pub use code::{
-    SystemMatch, component_is_used, describe_system, systems_for_entity, systems_needing_one,
+    SystemMatch, component_is_used, describe_system, mod_systems_needing_one, systems_for_entity,
+    systems_for_mod, systems_needing_one,
 };
 pub use code_ui::{CHAR_W, CODE_FONT_SIZE, GUTTER_W, LINE_H, TEXT_PAD, token_color};
 pub use edit::{EditKind, EditWidget, InspectorItem};

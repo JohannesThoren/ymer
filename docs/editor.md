@@ -138,6 +138,51 @@ components a system reads or writes (see [abi.md](abi.md)). The editor shows thi
   and in range, `bool` `true` or `false`, arrays need the declared length.
   Without a schema the edit follows the shape of the current value.
 
+### Code: mods with code
+
+A project's mods (see [mods.md](mods.md), "Mods with code") are the folders
+`<project>/mods/*/mod.json` and the `*.pak` files in `mods/`, read with
+`ymer_mod::ModPack`. A mod without `module` in its `mod.json` is data only and is
+left out. Mods are prebuilt: the editor reads the wasm from the mod and never
+builds it.
+
+- `reload_module()` also loads each mod's module `Description` (so does the
+  stand-alone `reload_mods()`, which leaves the game module alone). `mod_schemas()`
+  maps the mod id (from `mod.json`, in id order, the order mod systems run in) to
+  the `Description` with the plain names the module declares, or to an error
+  string. A mod that cannot be read (bad `mod.json`, corrupt `.pak`; keyed by its
+  folder or file name), whose module is missing or fails to load, or whose
+  component or field names are invalid (a `game:` prefix is allowed on a component
+  name) never panics: `mod_errors()` gives `mod <id>: <error>` for each, they are
+  appended to the status bar after a reload, and the Code section shows them
+  (click one to see it whole in the status bar). The other mods still load, and
+  mods load even when the game module fails. A repeated mod id keeps the first mod.
+  Not checked in the editor: that a mod's `game:` components exist, are `public`
+  and match the game's schema (the runtime disables such a mod).
+- Names on an entity: a mod's own component `Name` is `<mod-id>/<Name>`
+  (`dynamic: {"bob/Bob": {...}}` in the scene, saved and reloaded unchanged);
+  `game:<Name>` in a mod system means the game's `<Name>`; engine components keep
+  their names.
+- The Code section lists the game's systems, then each mod's in mod-id order,
+  with the same matching rule, prefixed with the mod id:
+  `bob: bob - reads bob/Bob, game:Position, writes bob/Bob, game:Position` (the
+  mod's own components shown as `<mod-id>/<Name>`, `game:` as the mod wrote it).
+  Systems one component short are listed greyed out with the same prefix. A mod
+  system's source is not in the project, so its line does not jump to a file;
+  clicking it shows the full line in the status bar (the panel clips long lines).
+  A system without components runs on entities with any module component, the
+  game's or a mod's. With the game module not loaded the mods' systems still show.
+- `addable_components()` lists the game's components, then the mods' as
+  `<mod-id>/<Name>` (not their `game:` declarations). `add_component`,
+  `remove_component`, `set_field` and `component_is_unused` work for them with the
+  mod's schema (defaults, field types and ranges as for the game); an unknown mod,
+  an unknown component or a mod that failed to load is an error and changes
+  nothing. Undo, redo and save work as for any module component.
+- The inspector tags a mod component `mod <mod-id>`; the game's use `module`,
+  engine components `engine`.
+- Not done: Play in the editor does not load the project's mods, and a mod's
+  `game:` references are not checked against the game's schema.
+
 ### Code mode: editing the module's Rust source
 
 The top bar has a **Scene | Code** switch. Code mode replaces the hierarchy and

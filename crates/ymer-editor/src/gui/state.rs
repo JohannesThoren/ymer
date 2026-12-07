@@ -1,5 +1,6 @@
 //! The editor's state, independent of any rendering.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,12 +9,13 @@ use bevy_ecs::prelude::{Entity, World};
 use image::RgbaImage;
 use ron::value::RawValue;
 use ymer_core::{AssetSource, EntityName, GlobalTransform, Sprite, Transform, Vec2};
+use ymer_mod::ModPack;
 use ymer_pak::{LooseFiles, PakArchive};
 use ymer_runtime::game_runtime::GameRuntime;
 use ymer_scene::{Scene, SceneEntity, TypeRegistry, register_builtin_types};
 use ymer_script::{ComponentDesc, Description, FieldType, GameModule, Scalar};
 
-use super::code::{self, SystemMatch};
+use super::code::{self, GAME_PREFIX, SystemMatch};
 use super::edit::{self, InspectorItem};
 use super::viewport::{self, Bounds, Pickable};
 use crate::export::{ExportOptions, build_module, export_game_with_scene, export_pak_with_scene};
@@ -158,6 +160,9 @@ pub struct EditorState {
     schema: Option<Description>,
     /// Why the last `reload_module` failed.
     module_error: Option<String>,
+    /// The description of each mod module in the project's `mods/`, by mod id
+    /// (plain names, as the module declares them), or why it could not be loaded.
+    mod_schemas: BTreeMap<String, Result<Description, String>>,
 }
 
 impl EditorState {
@@ -193,6 +198,7 @@ impl EditorState {
             runner_override: None,
             schema: None,
             module_error: None,
+            mod_schemas: BTreeMap::new(),
         })
     }
 
@@ -235,6 +241,8 @@ impl EditorState {
             self.status = "Stop the game to reload the code".to_string();
             return;
         }
+        self.mod_schemas = scan_mods(self.project.root());
+        let mods = self.mods_note();
         match self.load_schema(built) {
             Ok(schema) => {
                 let plural =
@@ -254,6 +262,60 @@ impl EditorState {
                 self.module_error = Some(text);
             }
         }
+        self.status.push_str(&mods);
+    }
+
+    /// The mod part of the status text after a reload: how many mods loaded
+    /// and `; mod <id>: <error>` for each that did not.
+    fn mods_note(&self) -> String {
+        let loaded = self.mod_schemas.values().filter(|r| r.is_ok()).count();
+        let mut note = String::new();
+        if loaded > 0 {
+            note.push_str(&format!(
+                "; {loaded} mod{}",
+                if loaded == 1 { "" } else { "s" }
+            ));
+        }
+        for error in self.mod_errors() {
+            note.push_str("; ");
+            note.push_str(error.lines().next().unwrap_or(""));
+        }
+        note
+    }
+
+    /// Loads the description of every mod with a module in the project's `mods/`
+    /// (folders and `.pak` files), without touching the game's. Mods are prebuilt:
+    /// the wasm is read from the mod, nothing is built. Errors are kept per mod
+    /// (see [`mod_errors`](Self::mod_errors)) and shown in the status bar.
+    pub fn reload_mods(&mut self) {
+        if self.play == PlayState::Playing {
+            self.status = "Stop the game to reload the code".to_string();
+            return;
+        }
+        self.mod_schemas = scan_mods(self.project.root());
+        let loaded = self.mod_schemas.values().filter(|r| r.is_ok()).count();
+        self.status = format!("Mods loaded: {loaded} of {}", self.mod_schemas.len());
+        let errors = self.mod_errors();
+        for error in errors {
+            self.status.push_str("; ");
+            self.status.push_str(error.lines().next().unwrap_or(""));
+        }
+    }
+
+    /// The description of each mod module found by the last reload, by mod id in
+    /// id order (the order the mods' systems run in). Names are plain, as the
+    /// module declares them; on a scene they are `<mod-id>/<Name>` and `game:<Name>`
+    /// is the game's component. A mod that failed is `Err` with the reason.
+    pub fn mod_schemas(&self) -> &BTreeMap<String, Result<Description, String>> {
+        &self.mod_schemas
+    }
+
+    /// `mod <id>: <error>` for each mod that failed to load, in id order.
+    pub fn mod_errors(&self) -> Vec<String> {
+        self.mod_schemas
+            .iter()
+            .filter_map(|(id, r)| r.as_ref().err().map(|e| format!("mod {id}: {e}")))
+            .collect()
     }
 
     fn load_schema(&self, built: Option<&Path>) -> Result<Description> {
@@ -642,11 +704,16 @@ impl EditorState {
             return self.fail(format!("there is no entity {entity_index}"));
         };
         let id = entity.id;
-        let (dynamic, after) =
-            match edit::edited_component(entity, component, field, value, self.schema.as_ref()) {
-                Ok(edited) => edited,
-                Err(err) => return self.fail(err),
-            };
+        let (dynamic, after) = match edit::edited_component(
+            entity,
+            component,
+            field,
+            value,
+            self.component_desc(component),
+        ) {
+            Ok(edited) => edited,
+            Err(err) => return self.fail(err),
+        };
         let map = if dynamic {
             &entity.dynamic
         } else {
@@ -871,34 +938,90 @@ impl EditorState {
             })
     }
 
-    /// The module systems that run on the entity (empty without a schema).
+    /// The module systems that run on the entity: the game's, then each mod's in
+    /// mod-id order (empty without any loaded module).
     pub fn entity_systems(&self, entity_index: usize) -> Vec<SystemMatch> {
         let names = self.entity_component_names(entity_index);
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.schema
+        let mut systems = self
+            .schema
             .as_ref()
-            .map_or_else(Vec::new, |s| code::systems_for_entity(s, &names))
+            .map_or_else(Vec::new, |s| code::systems_for_entity(s, &names));
+        for (id, loaded) in &self.mod_schemas {
+            if let Ok(desc) = loaded {
+                systems.extend(code::systems_for_mod(
+                    id,
+                    desc,
+                    self.schema.as_ref(),
+                    &names,
+                ));
+            }
+        }
+        systems
     }
 
     /// The module systems that would run on the entity with one more component.
     pub fn entity_systems_nearly(&self, entity_index: usize) -> Vec<SystemMatch> {
         let names = self.entity_component_names(entity_index);
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.schema
+        let mut systems = self
+            .schema
             .as_ref()
-            .map_or_else(Vec::new, |s| code::systems_needing_one(s, &names))
+            .map_or_else(Vec::new, |s| code::systems_needing_one(s, &names));
+        for (id, loaded) in &self.mod_schemas {
+            if let Ok(desc) = loaded {
+                systems.extend(code::mod_systems_needing_one(
+                    id,
+                    desc,
+                    self.schema.as_ref(),
+                    &names,
+                ));
+            }
+        }
+        systems
     }
 
-    /// True for a module component that no system reads or writes. False for
-    /// engine components and when no schema is loaded.
+    /// True for a module component (the game's, or a mod's as `<mod-id>/<Name>`)
+    /// that no system of its module reads or writes. False for engine components
+    /// and when the module is not loaded.
     pub fn component_is_unused(&self, component: &str) -> bool {
+        if let Some((id, plain)) = component.split_once('/') {
+            return match self.mod_schemas.get(id) {
+                Some(Ok(desc)) => {
+                    desc.component_index(plain).is_some() && !code::component_is_used(desc, plain)
+                }
+                _ => false,
+            };
+        }
         self.schema.as_ref().is_some_and(|s| {
             s.component_index(component).is_some() && !code::component_is_used(s, component)
         })
     }
 
+    /// The declaration of a module component by its name on an entity (the game's
+    /// `Name`, a mod's `<mod-id>/<Name>`) and what to call its module in messages.
+    fn component_desc(&self, name: &str) -> Option<(&ComponentDesc, String)> {
+        match name.split_once('/') {
+            Some((id, plain)) => {
+                let Some(Ok(desc)) = self.mod_schemas.get(id) else {
+                    return None;
+                };
+                if plain.starts_with(GAME_PREFIX) {
+                    return None;
+                }
+                desc.component_index(plain)
+                    .map(|i| (&desc.components[i], format!("mod {id}")))
+            }
+            None => self.schema.as_ref().and_then(|s| {
+                s.component_index(name)
+                    .map(|i| (&s.components[i], "the game module".to_string()))
+            }),
+        }
+    }
+
     /// The components the entity lacks and could get: `Transform` and `Sprite`,
-    /// then the module's, in schema order.
+    /// then the game module's in schema order, then each mod's as `<mod-id>/<Name>`
+    /// in mod-id order.
     pub fn addable_components(&self, entity_index: usize) -> Vec<String> {
         let Some(entity) = self.scene.entities.get(entity_index) else {
             return Vec::new();
@@ -915,10 +1038,20 @@ impl EditorState {
             .schema
             .iter()
             .flat_map(|s| s.components.iter())
-            .map(|c| c.name.as_str())
-            .filter(|n| lacks(n))
-            .map(String::from);
-        engine.chain(module).collect()
+            .map(|c| c.name.clone())
+            .filter(|n| lacks(n));
+        let mods = self
+            .mod_schemas
+            .iter()
+            .filter_map(|(id, loaded)| Some((id, loaded.as_ref().ok()?)))
+            .flat_map(|(id, desc)| {
+                desc.components
+                    .iter()
+                    .filter(|c| !c.name.starts_with(GAME_PREFIX))
+                    .map(move |c| format!("{id}/{}", c.name))
+            })
+            .filter(|n| lacks(n));
+        engine.chain(module).chain(mods).collect()
     }
 
     /// Gives the entity a component: `Transform` and `Sprite` with their engine
@@ -936,34 +1069,55 @@ impl EditorState {
             return self.fail(format!("{label} already has {name}"));
         }
         let id = entity.id;
-        let (dynamic, value) = match name {
-            "Transform" => (
-                false,
-                RawValue::from_rust(&Transform::IDENTITY).map_err(|e| e.to_string())?,
-            ),
-            "Sprite" => (
-                false,
-                RawValue::from_rust(&Sprite::default()).map_err(|e| e.to_string())?,
-            ),
-            _ => {
-                let Some(schema) = &self.schema else {
-                    return self.fail(format!(
-                        "cannot add {name}: the game module is not loaded; press Reload code"
-                    ));
-                };
-                let Some(desc) = schema.component_index(name).map(|i| &schema.components[i]) else {
-                    return self.fail(format!("the game module has no component named {name}"));
-                };
-                match default_raw(desc) {
-                    Ok(raw) => (true, raw),
-                    Err(err) => return self.fail(err),
-                }
-            }
+        let made = match name {
+            "Transform" => RawValue::from_rust(&Transform::IDENTITY)
+                .map(|v| (false, v))
+                .map_err(|e| e.to_string()),
+            "Sprite" => RawValue::from_rust(&Sprite::default())
+                .map(|v| (false, v))
+                .map_err(|e| e.to_string()),
+            _ => self.module_component_default(name).map(|v| (true, v)),
+        };
+        let (dynamic, value) = match made {
+            Ok(made) => made,
+            Err(err) => return self.fail(err),
         };
         self.change_presence(entity_index, id, name, dynamic, None, Some(value));
         let label = self.entities[entity_index].label();
         self.status = format!("Added {name} to {label}");
         Ok(())
+    }
+
+    /// A new module component's value from the schema of its module: the game's
+    /// for a plain name, the mod's for `<mod-id>/<Name>`.
+    fn module_component_default(&self, name: &str) -> Result<Box<RawValue>, String> {
+        let first_line = |e: &str| e.lines().next().unwrap_or("").to_string();
+        if let Some((id, plain)) = name.split_once('/') {
+            match self.mod_schemas.get(id) {
+                None => {
+                    return Err(format!(
+                        "cannot add {name}: no mod {id} is loaded; press Reload code"
+                    ));
+                }
+                Some(Err(err)) => {
+                    return Err(format!("cannot add {name}: mod {id}: {}", first_line(err)));
+                }
+                Some(Ok(_)) => {}
+            }
+            return match self.component_desc(name) {
+                Some((component, _)) => default_raw(component),
+                None => Err(format!("mod {id} has no component named {plain}")),
+            };
+        }
+        let Some(schema) = &self.schema else {
+            return Err(format!(
+                "cannot add {name}: the game module is not loaded; press Reload code"
+            ));
+        };
+        match schema.component_index(name) {
+            Some(i) => default_raw(&schema.components[i]),
+            None => Err(format!("the game module has no component named {name}")),
+        }
     }
 
     /// Takes a component off the entity. Undoable; the values come back with undo.
@@ -1219,12 +1373,26 @@ impl EditorState {
 /// Component and field names end up as keys in scene files and in the
 /// inspector's dotted field paths, so they are limited to `[A-Za-z0-9_]`.
 fn check_schema_names(schema: &Description) -> Result<()> {
+    check_names(schema, false)
+}
+
+/// `mod_module`: the module is a mod's, whose `game:<Name>` declarations of the
+/// game's components are not names of its own.
+fn check_names(schema: &Description, mod_module: bool) -> Result<()> {
     let valid = |name: &str| {
         !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
     for component in &schema.components {
+        let own = if mod_module {
+            component
+                .name
+                .strip_prefix(GAME_PREFIX)
+                .unwrap_or(&component.name)
+        } else {
+            &component.name
+        };
         ensure!(
-            valid(&component.name),
+            valid(own),
             "the module's component name {:?} is invalid; use only A-Z, a-z, 0-9 and _",
             component.name
         );
@@ -1238,6 +1406,65 @@ fn check_schema_names(schema: &Description) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Reads `mods/` of the project: every folder with a `mod.json` and every `.pak`,
+/// in file-name order. A mod without a `module` is data only and is left out; a
+/// repeated mod id keeps the first, as the runner does.
+fn scan_mods(root: &Path) -> BTreeMap<String, Result<Description, String>> {
+    let mut found = BTreeMap::new();
+    let Ok(read) = std::fs::read_dir(root.join("mods")) else {
+        return found;
+    };
+    let mut paths: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        let Some(file) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        let pack = if path.is_dir() {
+            if !path.join("mod.json").is_file() {
+                continue;
+            }
+            ModPack::from_dir(&path)
+        } else if path.extension().is_some_and(|e| e == "pak") {
+            ModPack::from_pak_file(&path)
+        } else {
+            continue;
+        };
+        match pack {
+            Err(err) => {
+                found.entry(file).or_insert_with(|| Err(err.to_string()));
+            }
+            Ok(pack) => {
+                let Some(module) = pack.manifest.module.clone() else {
+                    continue;
+                };
+                found
+                    .entry(pack.manifest.id.clone())
+                    .or_insert_with(|| load_mod_schema(&pack, &module));
+            }
+        }
+    }
+    found
+}
+
+/// The description of the mod's module, read from the mod's own files.
+fn load_mod_schema(pack: &ModPack, module: &str) -> Result<Description, String> {
+    let load = || -> Result<Description> {
+        let bytes = pack
+            .files
+            .iter()
+            .find(|(path, _)| path == module)
+            .map(|(_, bytes)| bytes)
+            .ok_or_else(|| anyhow!("the module {module} is not in the mod"))?;
+        let loaded =
+            GameModule::load(bytes).with_context(|| format!("cannot load the module {module}"))?;
+        let schema = loaded.description().clone();
+        check_names(&schema, true)?;
+        Ok(schema)
+    };
+    load().map_err(|err| format!("{err:#}"))
 }
 
 fn edit_world(scene: &mut Scene) -> Result<(World, Vec<Entity>)> {

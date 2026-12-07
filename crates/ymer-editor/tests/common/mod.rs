@@ -8,7 +8,15 @@ pub fn esc(bytes: &[u8]) -> String {
 
 /// One component `Counter { v: f32 }` and one system that adds `dt` to every `v`.
 pub fn counter_module() -> String {
-    let json = r#"{"components":[{"name":"Counter","fields":[{"name":"v","type":"f32"}],"default":{"v":0.0}}],"systems":[{"id":0,"name":"inc","reads":["Counter"],"writes":["Counter"]}]}"#;
+    module_wat(
+        r#"{"components":[{"name":"Counter","fields":[{"name":"v","type":"f32"}],"default":{"v":0.0}}],"systems":[{"id":0,"name":"inc","reads":["Counter"],"writes":["Counter"]}]}"#,
+    )
+}
+
+/// A module (WAT text) whose Description is `json`. Its one system body is the
+/// counter's (adds `dt` to the first f32 of every row); only the description matters
+/// to the editor, which never runs it.
+pub fn module_wat(json: &str) -> String {
     format!(
         r#"(module
   (import "ymer" "log" (func $log (param i32 i32 i32)))

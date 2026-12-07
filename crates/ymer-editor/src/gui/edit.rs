@@ -12,25 +12,30 @@ use ron::value::RawValue;
 use serde_json::Value;
 use ymer_core::{EntityName, Quat, Sprite, Transform, Vec2, Vec3};
 use ymer_scene::SceneEntity;
-use ymer_script::{Description, FieldType, Scalar};
+use ymer_script::{ComponentDesc, FieldType, Scalar};
 
 /// Which of the entity's two component maps a component lives in.
 pub(crate) type Edited = (bool, Box<RawValue>);
 
+/// The declaration of a module component (the game's or a mod's) and what to call
+/// its module in error messages (`the game module`, `mod bob-mod`).
+pub(crate) type Declared<'a> = Option<(&'a ComponentDesc, String)>;
+
 /// Applies `text` to `field` of `component` on `entity` and returns whether
 /// the component is a module one and its new raw value. The entity is not changed.
+/// `declared` is the component's declaration when its module is loaded.
 pub(crate) fn edited_component(
     entity: &SceneEntity,
     component: &str,
     field: &str,
     text: &str,
-    schema: Option<&Description>,
+    declared: Declared,
 ) -> Result<Edited, String> {
     if let Some(raw) = entity.components.get(component) {
         return edit_engine(component, raw, field, text).map(|raw| (false, raw));
     }
     if let Some(raw) = entity.dynamic.get(component) {
-        return edit_dynamic(component, raw, field, text, schema).map(|raw| (true, raw));
+        return edit_dynamic(component, raw, field, text, declared).map(|raw| (true, raw));
     }
     Err(format!("the entity has no component {component}"))
 }
@@ -224,20 +229,22 @@ fn edit_dynamic(
     raw: &RawValue,
     field: &str,
     text: &str,
-    schema: Option<&Description>,
+    declared: Declared,
 ) -> Result<Box<RawValue>, String> {
     let mut root: Value =
         serde_json::from_str(raw.get_ron()).map_err(|e| format!("cannot read {component}: {e}"))?;
     let (name, index) = split_field(field)?;
-    let declared = schema
-        .and_then(|s| s.component_index(component).map(|i| &s.components[i]))
+    let owner = declared.as_ref().map(|(_, owner)| owner.clone());
+    let declared = declared
+        .map(|(c, _)| c)
         .map(|c| (c, c.fields.iter().find(|f| f.name == name).map(|f| f.ty)));
     if let Some((_, None)) = declared
         && matches!(&root, Value::Object(map) if map.contains_key(name))
     {
         // In the scene but not in the schema: the module changed since the scene was saved.
         return Err(format!(
-            "{component} has no field {name} in the game module"
+            "{component} has no field {name} in {}",
+            owner.as_deref().unwrap_or("the module")
         ));
     }
     let slot = match &mut root {

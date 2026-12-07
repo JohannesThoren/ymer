@@ -21,6 +21,8 @@ ymer-core = { workspace = true }
 ymer-ui = { workspace = true }
 # The module `Description` (components and systems) shown in the inspector.
 ymer-script = { workspace = true }
+# Mod folders and .pak files in the project's `mods/`, read for their module.
+ymer-mod = { workspace = true }
 image = { workspace = true }
 glam = { workspace = true }
 serde_json = { workspace = true }

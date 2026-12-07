@@ -4953,6 +4953,7 @@ dependencies = [
  "tempfile",
  "ymer-core",
  "ymer-gfx",
+ "ymer-mod",
  "ymer-pak",
  "ymer-render",
  "ymer-render-soft",

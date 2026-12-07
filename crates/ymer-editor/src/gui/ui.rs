@@ -5,7 +5,8 @@
 //! `reload_code`, `edit:<Component>.<field>[.<element>]` (inspector input
 //! widgets), `component_remove:<Component>` (header button), `add_component`
 //! (dropdown), and in the Code section `code:<system>`, `code_near:<system>`,
-//! `code_status` and `unused:<Component>`.
+//! `modcode:<mod-id>:<system>`, `modcode_near:<mod-id>:<system>`, `mod_error:<mod-id>`,
+//! `code_status`, `tag:<Component>` and `unused:<Component>`.
 
 use std::collections::HashMap;
 
@@ -13,7 +14,7 @@ use ymer_ui::prelude::*;
 use ymer_ui::{Input, Key};
 
 use super::build::{BuildRunner, CargoRunner};
-use super::code::describe_system;
+use super::code::{SystemMatch, describe_system};
 use super::code_ui::{CHAR_W, GUTTER_W, LINE_H, TEXT_PAD, code_center};
 use super::edit::{EditKind, EditWidget, InspectorItem};
 use super::source::{CodeEditor, Move, Pos};
@@ -256,9 +257,14 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
 /// The "Code" section: the module systems that run on the entity, those one
 /// component short, or why there is nothing to show.
 fn code_section(mut body: Node, state: &EditorState, selected: usize) -> Node {
-    // Clickable: a system's line opens its source.
+    // Clickable: a game system's line opens its source; a mod system's or error line
+    // (too long for the panel) shows its full text in the status bar.
     let line = |id: String, content: String, color: Color| {
-        if id.starts_with("code:") || id.starts_with("code_near:") {
+        if id.starts_with("code:")
+            || id.starts_with("code_near:")
+            || id.starts_with("modcode")
+            || id.starts_with("mod_error:")
+        {
             Node::button(id, content).with_style(
                 text(12.0, color)
                     .with_size(Size::Fill, Size::Fixed(22.0))
@@ -277,41 +283,76 @@ fn code_section(mut body: Node, state: &EditorState, selected: usize) -> Node {
         "Code",
         "systems that run on this entity",
     ));
-    match state.module_schema() {
-        None => {
-            let text = match state.module_error() {
-                Some(error) => format!("Code not loaded: {}", error.lines().next().unwrap_or("")),
-                None => "Code not loaded. Press Reload code.".to_string(),
-            };
-            body = body.with_child(line("code_status".into(), text, theme::FAINT));
+    if state.module_schema().is_none() {
+        let text = match state.module_error() {
+            Some(error) => format!("Code not loaded: {}", error.lines().next().unwrap_or("")),
+            None => "Code not loaded. Press Reload code.".to_string(),
+        };
+        body = body.with_child(line("code_status".into(), text, theme::FAINT));
+    }
+    let mods_loaded = state.mod_schemas().values().any(|r| r.is_ok());
+    if state.module_schema().is_some() || mods_loaded {
+        // The game's systems open their source when clicked; a mod's are labels
+        // (its source is not part of the project).
+        let applying = state.entity_systems(selected);
+        if applying.is_empty() {
+            body = body.with_child(line(
+                "code_none".into(),
+                "No system runs on this entity".into(),
+                theme::FAINT,
+            ));
         }
-        Some(_) => {
-            let applying = state.entity_systems(selected);
-            if applying.is_empty() {
-                body = body.with_child(line(
-                    "code_none".into(),
-                    "No system runs on this entity".into(),
-                    theme::FAINT,
-                ));
-            }
-            for system in &applying {
-                body = body.with_child(line(
-                    format!("code:{}", system.name),
-                    describe_system(system),
-                    theme::TEXT,
-                ));
-            }
-            for system in state.entity_systems_nearly(selected) {
-                let text = format!("{} - needs {}", system.name, system.missing.join(", "));
-                body = body.with_child(line(
-                    format!("code_near:{}", system.name),
-                    text,
-                    theme::FAINT,
-                ));
-            }
+        for system in &applying {
+            body = body.with_child(line(
+                system_id("code", system),
+                describe_system(system),
+                theme::TEXT,
+            ));
+        }
+        for system in state.entity_systems_nearly(selected) {
+            body = body.with_child(line(
+                system_id("code_near", &system),
+                code_line(&system, true),
+                theme::FAINT,
+            ));
+        }
+    }
+    for (id, loaded) in state.mod_schemas() {
+        if let Err(error) = loaded {
+            body = body.with_child(line(
+                format!("mod_error:{id}"),
+                format!("mod {id}: {}", error.lines().next().unwrap_or("")),
+                theme::FAINT,
+            ));
         }
     }
     body
+}
+
+/// The text of a system's line: its description, or for a system one component
+/// short, what it needs.
+fn code_line(system: &SystemMatch, near: bool) -> String {
+    if !near {
+        return describe_system(system);
+    }
+    format!(
+        "{}{} - needs {}",
+        system
+            .module
+            .as_ref()
+            .map_or(String::new(), |id| format!("{id}: ")),
+        system.name,
+        system.missing.join(", ")
+    )
+}
+
+/// A system line's node id: `code:<name>` for the game's (clickable), and
+/// `modcode:<mod-id>:<name>` for a mod's.
+fn system_id(prefix: &str, system: &SystemMatch) -> String {
+    match &system.module {
+        None => format!("{prefix}:{}", system.name),
+        Some(id) => format!("mod{prefix}:{id}:{}", system.name),
+    }
 }
 
 fn section_header(id: &str, title: &str, note: &str) -> Node {
@@ -404,6 +445,12 @@ fn edit_row(component: &str, name: &str, widgets: &[EditWidget], drafts: &Drafts
 }
 
 fn component_header(name: &str, dynamic: bool, removable: bool) -> Node {
+    // A mod's component is `<mod-id>/<Name>`; the game's module components are plain.
+    let tag = match (dynamic, name.split_once('/')) {
+        (false, _) => "engine".to_string(),
+        (true, Some((id, _))) => format!("mod {id}"),
+        (true, None) => "module".to_string(),
+    };
     let header = Node::panel()
         .with_id(format!("component:{name}"))
         .with_style(
@@ -419,14 +466,16 @@ fn component_header(name: &str, dynamic: bool, removable: bool) -> Node {
             Node::spacer().with_style(Style::default().with_size(Size::Fill, Size::Fixed(1.0))),
         )
         .with_child(
-            Node::label(if dynamic { "module" } else { "engine" }).with_style(text(
-                11.0,
-                if dynamic {
-                    theme::TAG_MODULE
-                } else {
-                    theme::FAINT
-                },
-            )),
+            Node::label(tag.clone())
+                .with_id(format!("tag:{name}"))
+                .with_style(text(
+                    11.0,
+                    if dynamic {
+                        theme::TAG_MODULE
+                    } else {
+                        theme::FAINT
+                    },
+                )),
         );
     if removable {
         header.with_child(small_button(&format!("component_remove:{name}"), "x", 20.0))
@@ -1200,6 +1249,39 @@ impl EditorGui {
         self.code_changed();
     }
 
+    /// Puts the full text of a mod line of the Code section in the status bar.
+    fn show_mod_line(&mut self, id: &str) {
+        let Some(selected) = self.state.selected() else {
+            return;
+        };
+        let text = if let Some(mod_id) = id.strip_prefix("mod_error:") {
+            self.state
+                .mod_errors()
+                .into_iter()
+                .find(|e| e.starts_with(&format!("mod {mod_id}: ")))
+        } else {
+            let (systems, near) = (
+                self.state.entity_systems(selected),
+                self.state.entity_systems_nearly(selected),
+            );
+            [("applying", systems), ("near", near)]
+                .into_iter()
+                .flat_map(|(kind, list)| list.into_iter().map(move |s| (kind, s)))
+                .find(|(kind, s)| {
+                    let prefix = if *kind == "applying" {
+                        "code"
+                    } else {
+                        "code_near"
+                    };
+                    system_id(prefix, s) == id
+                })
+                .map(|(_, s)| code_line(&s, id.starts_with("modcode_near")))
+        };
+        if let Some(text) = text {
+            self.state.set_status(text);
+        }
+    }
+
     /// Inserts a new component or system declaration at the cursor.
     fn scaffold(&mut self, component: bool) {
         let schema = self.state.module_schema().cloned();
@@ -1247,6 +1329,8 @@ impl EditorGui {
             .and_then(|n| n.parse::<usize>().ok())
         {
             self.open_problem(index);
+        } else if id.starts_with("modcode") || id.starts_with("mod_error:") {
+            self.show_mod_line(id);
         } else if let Some(name) = id
             .strip_prefix("code:")
             .or_else(|| id.strip_prefix("code_near:"))
