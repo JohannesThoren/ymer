@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license-file.workspace = true
-description = "Mods och skriptvärd som API: trait, fel, gränser och modpaket (mapp eller .pak). Bygger för wasm32 och beror inte på någon skriptmotor."
+description = "Mods som datapaket (mapp eller .pak). Bygger för wasm32."
 
 [features]
 default = ["pak", "art"]

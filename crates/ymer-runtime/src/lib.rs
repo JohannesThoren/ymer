@@ -27,14 +27,10 @@ pub mod doc_host;
 pub mod launcher;
 pub mod mod_store;
 pub mod screenshot;
-#[cfg(feature = "scripting")]
-pub mod scripts;
 pub mod settings;
 pub mod ui_backend;
 #[cfg(target_arch = "wasm32")]
 pub mod web_mods;
-#[cfg(feature = "scripting")]
-pub use scripts::ScriptHost;
 
 pub mod prelude {
     pub use crate::{App, AppConfig, Update, build_render_list};
@@ -100,10 +96,6 @@ pub struct App {
     proxy: Option<EventLoopProxy<AppEvent>>,
     /// Debugkonsolen; läggs som ett lager i `doc_host` när renderaren finns.
     console: Option<console::ConsoleLayer>,
-    #[cfg(feature = "scripting")]
-    scripts: Option<scripts::ScriptHost>,
-    #[cfg(feature = "scripting")]
-    script_registry: Option<ymer_scene::TypeRegistry>,
     doc_host: Option<doc_host::DocHost>,
     /// Launchern; `Some` tills `finish_init` har lagt den i världen.
     launcher: Option<launcher::LauncherConfig>,
@@ -151,10 +143,6 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             proxy: None,
             console: None,
-            #[cfg(feature = "scripting")]
-            scripts: None,
-            #[cfg(feature = "scripting")]
-            script_registry: None,
             doc_host: None,
             launcher: None,
             settings_store: None,
@@ -187,19 +175,6 @@ impl App {
         self
     }
 
-    /// Kör TypeScript-skript varje frame. Skripten hämtas från värden,
-    /// som i sin tur läser från disk eller ur ett arkiv.
-    #[cfg(feature = "scripting")]
-    pub fn with_scripts(
-        mut self,
-        host: scripts::ScriptHost,
-        registry: ymer_scene::TypeRegistry,
-    ) -> Self {
-        self.scripts = Some(host);
-        self.script_registry = Some(registry);
-        self
-    }
-
     /// Visar ett `ymer-ui`-dokument ovanpå spelet, på native och webben. Spelet ger typsnittet
     /// (TTF-bytes) och en [`doc_host::DocumentView`]. Läs [`doc_host::DocumentFocus`] innan musklick
     /// tolkas, så att ett klick på en knapp inte också når spelvärlden.
@@ -213,24 +188,9 @@ impl App {
     }
 
     /// Aktiverar debug-konsolen: `` ` `` togglar en panel (ritad med `ymer-ui`, på native och
-    /// webben) som visar `console.log` från skript. Utan `with_console_scripting` visar den
-    /// bara loggen – kommandoraden svarar med ett felmeddelande.
+    /// webben) som visar loggen. Kommandoraden kör ingen kod.
     pub fn with_debug_console(mut self) -> Self {
-        self.console = Some(console::ConsoleLayer::new(None));
-        self
-    }
-
-    /// Som `with_debug_console`, men kommandoraden kan också köra kod:
-    /// varje rad blir en engångs-QuickJS-körning med samma `engine.*`-API
-    /// som vanliga skript. `wasm` är innehållet i `script_host.wasm`.
-    pub fn with_console_scripting(
-        mut self,
-        wasm: Vec<u8>,
-        registry: ymer_scene::TypeRegistry,
-    ) -> Self {
-        self.console = Some(console::ConsoleLayer::new(Some(
-            console::ConsoleScripting { wasm, registry },
-        )));
+        self.console = Some(console::ConsoleLayer::new());
         self
     }
 
@@ -571,21 +531,6 @@ impl ApplicationHandler<AppEvent> for App {
                 if let Some(mut time) = self.world.get_resource_mut::<Time>() {
                     time.tick();
                 }
-                // Skripten körs före hierarkipropageringen i schemat, så
-                // att det de flyttar syns samma frame.
-                #[cfg(feature = "scripting")]
-                {
-                    if self.game_running()
-                        && let (Some(host), Some(registry)) =
-                            (&mut self.scripts, &self.script_registry)
-                    {
-                        let dt = self.world.resource::<Time>().delta_seconds();
-                        if let Err(err) = host.tick(&mut self.world, registry, dt) {
-                            log::error!("skriptfel: {err:#}");
-                        }
-                    }
-                }
-
                 // Schemat kör efteråt och propagerar hierarkin, så att
                 // det skripten flyttade syns samma frame.
                 // Gränssnittets steg först: det läser klickkanterna som `end_frame` rensar, och

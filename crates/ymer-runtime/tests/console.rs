@@ -83,7 +83,7 @@ fn backquote_opens_and_closes_the_console_and_the_key_itself_is_not_typed() {
 }
 
 #[test]
-fn a_command_is_echoed_and_without_scripting_gives_an_error() {
+fn a_command_is_echoed_and_gives_an_error() {
     let mut host = host();
     let mut w = world();
     host.prepare_world(&mut w);
@@ -94,7 +94,7 @@ fn a_command_is_echoed_and_without_scripting_gives_an_error() {
     let msgs = log_messages(&w);
     assert!(msgs.contains(&"> hello".to_string()), "{msgs:?}");
     assert!(
-        msgs.iter().any(|m| m.contains("ingen scripting")),
+        msgs.iter().any(|m| m.contains("kör ingen kod")),
         "{msgs:?}"
     );
     let last_level = w.resource::<ConsoleLog>().entries().last().unwrap().level;

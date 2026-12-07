@@ -8,7 +8,6 @@
 
 use bevy_ecs::prelude::*;
 use ymer_core::{ConsoleLog, Input, LogLevel};
-use ymer_scene::TypeRegistry;
 use ymer_ui::prelude::*;
 
 /// Id:t på konsolens inmatningsfält.
@@ -22,33 +21,22 @@ const BACK: Color = Color {
     a: 0.94,
 };
 
-/// Vad konsolen behöver för att kunna köra kommandon. Utan den här visas
-/// loggen ändå, men indata i inputfältet ger bara ett felmeddelande –
-/// ett spel som inte bryr sig om skript ska inte tvingas bära en
-/// TypeRegistry bara för att konsolen finns.
-pub struct ConsoleScripting {
-    pub wasm: Vec<u8>,
-    pub registry: TypeRegistry,
-}
-
 pub struct ConsoleLayer {
     open: bool,
     input: String,
     history: Vec<String>,
     history_cursor: Option<usize>,
-    scripting: Option<ConsoleScripting>,
     /// Texten i fältet byttes av koden (historik): markören ska flyttas till slutet.
     input_replaced: bool,
 }
 
 impl ConsoleLayer {
-    pub fn new(scripting: Option<ConsoleScripting>) -> Self {
+    pub fn new() -> Self {
         Self {
             open: false,
             input: String::new(),
             history: Vec::new(),
             history_cursor: None,
-            scripting,
             input_replaced: false,
         }
     }
@@ -112,11 +100,7 @@ impl ConsoleLayer {
             Node::label(format!("[{}] {}", e.source, e.message))
                 .with_style(Style::default().with_color(color).with_font_size(14.0))
         });
-        let status = if self.scripting.is_some() {
-            "kommandon aktiverade"
-        } else {
-            "bara loggvisning – ingen scripting konfigurerad"
-        };
+        let status = "bara loggvisning";
         let panel = Node::panel()
             .with_style(
                 Style::column()
@@ -185,41 +169,12 @@ impl ConsoleLayer {
             log.push(LogLevel::Log, format!("> {command}"), "console");
         }
 
-        let Some(scripting) = &self.scripting else {
-            if let Some(mut log) = world.get_resource_mut::<ConsoleLog>() {
-                log.push(
-                    LogLevel::Error,
-                    "ingen scripting konfigurerad – App::with_debug_console saknar den",
-                    "console",
-                );
-            }
-            return;
-        };
-
-        #[cfg(feature = "scripting")]
-        {
-            let result = ymer_script::run_console_command(
-                world,
-                &scripting.wasm,
-                &scripting.registry,
-                command,
+        if let Some(mut log) = world.get_resource_mut::<ConsoleLog>() {
+            log.push(
+                LogLevel::Error,
+                "kommandoraden kör ingen kod i den här versionen",
+                "console",
             );
-            if let Err(err) = result
-                && let Some(mut log) = world.get_resource_mut::<ConsoleLog>()
-            {
-                log.push(LogLevel::Error, format!("{err:#}"), "console");
-            }
-        }
-        #[cfg(not(feature = "scripting"))]
-        {
-            let _ = scripting;
-            if let Some(mut log) = world.get_resource_mut::<ConsoleLog>() {
-                log.push(
-                    LogLevel::Error,
-                    "skript är avstängda i den här bygget (feature scripting)",
-                    "console",
-                );
-            }
         }
     }
 }

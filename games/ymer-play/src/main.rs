@@ -12,14 +12,11 @@ use std::sync::Arc;
 
 use ymer_core::{AssetSource, ConsoleLog, Input, Time};
 use ymer_pak::{LooseFiles, PakArchive};
-use ymer_runtime::{App, AppConfig, ScriptHost};
+use ymer_runtime::{App, AppConfig};
 use ymer_scene::{Scene, TypeRegistry, register_builtin_types};
 
 /// Arkivet som letas upp bredvid exe:n när inget anges.
 const DEFAULT_ARCHIVE: &str = "game.pak";
-/// Skriptvärden ligger bredvid exe:n, inte i projektarkivet – den hör
-/// till motorn och byts ut tillsammans med runnern.
-const SCRIPT_HOST: &str = "script_host.wasm";
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -72,16 +69,11 @@ fn main() -> anyhow::Result<()> {
     let mut registry = TypeRegistry::new();
     register_builtin_types(&mut registry);
 
-    let wasm = std::fs::read(exe_dir.join(SCRIPT_HOST))
-        .or_else(|_| std::fs::read(SCRIPT_HOST))
-        .map_err(|err| anyhow::anyhow!("kunde inte läsa {SCRIPT_HOST}: {err}"))?;
-
     let scene_source = Arc::clone(&source);
-    let script_source = Arc::clone(&source);
     let start_scene = project.start_scene.clone();
     let registry_for_setup = registry.clone();
 
-    let mut app = App::new(AppConfig {
+    let app = App::new(AppConfig {
         title: project.name.clone(),
         width: 1280,
         height: 720,
@@ -117,18 +109,7 @@ fn main() -> anyhow::Result<()> {
             Err(err) => log::error!("kunde inte ladda scenen: {err:#}"),
         }
     })
-    .with_scripts(
-        ScriptHost::from_source(wasm.clone(), script_source, "scripts"),
-        registry.clone(),
-    );
-
-    // Debug-konsolen följer bara med i debugbyggen – ett släppt spel ska
-    // inte ha en kommandorad som kan spawna entiteter.
-    #[cfg(debug_assertions)]
-    {
-        app = app.with_console_scripting(wasm, registry);
-        log::info!("debugbygge: tryck ` för konsolen");
-    }
+    ;
 
     app.run()
 }

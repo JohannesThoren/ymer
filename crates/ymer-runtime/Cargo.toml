@@ -6,11 +6,9 @@ authors.workspace = true
 license-file.workspace = true
 
 [features]
-default = ["scripting"]
+default = []
 # Demoscenen används av exempel och tester, inte av motorn.
 demo = []
-# Skriptvärden (wasmtime) går inte att bygga för wasm32, så den är en feature.
-scripting = ["dep:ymer-script"]
 
 [dependencies]
 ymer-core = { workspace = true }
@@ -18,7 +16,6 @@ ymer-render = { workspace = true }
 ymer-scene = { workspace = true }
 ymer-ui = { workspace = true }
 ymer-mod = { workspace = true }
-ymer-script = { workspace = true, optional = true }
 bevy_ecs = { workspace = true }
 winit = { workspace = true }
 wgpu = { workspace = true }
@@ -43,26 +40,6 @@ required-features = ["demo"]
 [[example]]
 name = "scene_roundtrip"
 required-features = ["demo"]
-
-[[example]]
-name = "typescript"
-required-features = ["demo", "scripting"]
-
-[[example]]
-name = "typescript_queries"
-required-features = ["scripting"]
-
-[[example]]
-name = "console_log"
-required-features = ["scripting"]
-
-[[example]]
-name = "bench"
-required-features = ["scripting"]
-
-[[test]]
-name = "ui_skript"
-required-features = ["scripting"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }

@@ -4,17 +4,9 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license-file.workspace = true
+description = "Laddar och kör spelmoduler (Rust kompilerad till wasm32)."
 
 [dependencies]
-ymer-core = { workspace = true }
-ymer-ui = { workspace = true }
-bevy_ecs = { workspace = true }
-serde_json = { workspace = true }
-ymer-scene = { workspace = true }
-ymer-mod = { path = "../ymer-mod" }
 wasmtime = { workspace = true }
-wasmtime-wasi = { workspace = true }
-ymer-ts = { path = "../ymer-ts" }
-serde = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
