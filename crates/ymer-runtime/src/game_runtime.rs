@@ -383,6 +383,49 @@ impl GameRuntime {
         *storage_lock(&self.storage) = storage;
     }
 
+    /// The current world as a [`Scene`]: every entity with a component the registry knows
+    /// (engine components and the module's dynamic ones) and the parent links between them.
+    /// Resources (`Time`, `Input`, the console log) are not part of it, and neither is the
+    /// module's own memory: a module keeps what it needs between frames in components.
+    /// Scene ids are positions in the list, not entity handles.
+    pub fn save_scene(&mut self) -> Scene {
+        Scene::from_world(&mut self.world, &self.registry)
+    }
+
+    /// Replaces the scene content of the world with `scene` (resources stay). The new
+    /// entities are spawned first; if that fails (for example a component no module has
+    /// registered) they are removed again and the world is as it was, otherwise the old scene
+    /// entities are removed. Entity handles change, which a module never sees.
+    pub fn load_scene(&mut self, scene: Scene) -> Result<()> {
+        let before: Vec<Entity> = self.world.iter_entities().map(|e| e.id()).collect();
+        let spawned = scene.spawn_into(&mut self.world, &self.registry);
+        if let Err(err) = spawned {
+            let old: std::collections::HashSet<Entity> = before.iter().copied().collect();
+            let stray: Vec<Entity> = self
+                .world
+                .iter_entities()
+                .map(|e| e.id())
+                .filter(|e| !old.contains(e))
+                .collect();
+            for entity in stray {
+                let _ = self.world.try_despawn(entity);
+            }
+            return Err(err.context("could not load the scene"));
+        }
+        // Same rule as `clear_scene`: an entity is scene content if the registry knows a
+        // component on it. Despawning a parent takes its children along, hence `try_despawn`.
+        for entity in before {
+            let is_scene = self
+                .registry
+                .iter()
+                .any(|component| component.read(&self.world, entity).is_some());
+            if is_scene {
+                let _ = self.world.try_despawn(entity);
+            }
+        }
+        Ok(())
+    }
+
     /// Sätter fröet för `random_u32`. Samma frö ger samma talföljd, så en körning kan spelas om.
     pub fn set_seed(&mut self, seed: u64) {
         self.rng.store(seed, Ordering::Relaxed);
