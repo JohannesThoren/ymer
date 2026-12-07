@@ -12,6 +12,9 @@ use super::ui::EditorGui;
 /// The font bundled with the repository (DejaVu Sans, see `assets/fonts/LICENSE.md`).
 pub const DEFAULT_FONT: &[u8] = include_bytes!("../../../../assets/fonts/DejaVuSans.ttf");
 
+/// The frame drawn around the selected entity in the viewport.
+const SELECTION: Color = Color::rgb(0.95, 0.72, 0.25);
+
 struct Canvas {
     width: u32,
     height: u32,
@@ -83,6 +86,17 @@ impl Canvas {
                 pixel[2] as f32 / 255.0,
                 1.0,
             ];
+        }
+    }
+
+    /// A line `thickness` px wide.
+    fn line(&mut self, from: (f32, f32), to: (f32, f32), color: Color, thickness: f32) {
+        let steps = ((to.0 - from.0).abs().max((to.1 - from.1).abs()).ceil() as i64).max(1);
+        let half = thickness / 2.0;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            self.fill(Rect::new(x - half, y - half, thickness, thickness), color, 0.0);
         }
     }
 
@@ -215,6 +229,18 @@ pub fn render_gui(
         };
         let rect = Rect::new(view.x + 12.0, view.y + 8.0, 200.0, 18.0);
         canvas.text(rect, tag, 13.0, color, TextAlign::Start, &mut atlas);
+
+        // A thin frame around the selected sprite.
+        let (w, h) = (view.width.round() as u32, view.height.round() as u32);
+        if let Some(corners) = gui.state_mut().selection_outline(w, h) {
+            canvas.clip = view;
+            let (ox, oy) = (view.x.round(), view.y.round());
+            for i in 0..4 {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                canvas.line((a.0 + ox, a.1 + oy), (b.0 + ox, b.1 + oy), SELECTION, 1.5);
+            }
+            canvas.clip = Rect::EVERYTHING;
+        }
     }
     Ok((gui, canvas.into_image()?))
 }

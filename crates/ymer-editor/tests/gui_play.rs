@@ -107,7 +107,7 @@ fn counter(state: &EditorState) -> f32 {
 
 fn edited_counter_text(state: &mut EditorState) -> String {
     state.select(0);
-    let rows = state.inspector_rows();
+    let rows = state.scene_rows();
     let at = rows
         .iter()
         .position(|r| matches!(r, ymer_editor::gui::InspectorRow::Field { name, .. } if name == "v"))

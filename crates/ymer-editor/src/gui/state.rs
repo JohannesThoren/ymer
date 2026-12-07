@@ -5,23 +5,75 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use bevy_ecs::prelude::World;
+use bevy_ecs::prelude::{Entity, World};
 use image::RgbaImage;
-use ymer_core::{AssetSource, EntityName, Time};
+use ron::value::RawValue;
+use ymer_core::{AssetSource, EntityName, GlobalTransform, Sprite, Time, Transform, Vec2};
 use ymer_pak::{LooseFiles, PakArchive};
 use ymer_runtime::game_runtime::GameRuntime;
 use ymer_scene::{Scene, SceneEntity, TypeRegistry, register_builtin_types};
 
-use super::viewport::{self, Bounds};
-use crate::export::{ExportOptions, build_module, export_game, export_pak};
+use super::edit::{self, InspectorItem};
+use super::viewport::{self, Bounds, Pickable};
+use crate::export::{ExportOptions, build_module, export_game, export_pak_with_scene};
 use crate::project::Project;
 
 /// The runner binary `export` looks for next to the editor executable.
 pub const RUNNER_NAME: &str = "ymer-runner";
 
+/// The most undo steps kept.
+pub const HISTORY_LIMIT: usize = 200;
+
+const PLAYING_MSG: &str = "Stop the game to edit the scene";
+
+/// One undoable change to the scene. Entities are addressed by their file id,
+/// which stays valid while list positions shift.
+enum Command {
+    Edit {
+        id: u32,
+        component: String,
+        dynamic: bool,
+        /// `set_field`'s field path, to merge the steps of one drag.
+        field: String,
+        before: Box<RawValue>,
+        after: Box<RawValue>,
+    },
+    /// Entities inserted at these positions (ascending).
+    Insert(Vec<(usize, SceneEntity)>),
+    /// Entities removed from these positions (ascending).
+    Remove(Vec<(usize, SceneEntity)>),
+}
+
+fn clone_entity(e: &SceneEntity) -> SceneEntity {
+    SceneEntity {
+        id: e.id,
+        parent: e.parent,
+        components: e.components.clone(),
+        dynamic: e.dynamic.clone(),
+    }
+}
+
+fn clone_items(items: &[(usize, SceneEntity)]) -> Vec<(usize, SceneEntity)> {
+    items.iter().map(|(i, e)| (*i, clone_entity(e))).collect()
+}
+
+/// Values compared as RON/JSON data, so formatting differences do not count.
+fn same_value(a: &RawValue, b: &RawValue) -> bool {
+    match (
+        ron::from_str::<ron::Value>(a.get_ron()),
+        ron::from_str::<ron::Value>(b.get_ron()),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a.get_ron() == b.get_ron(),
+    }
+}
+
 /// A running game: the loaded runtime and the temporary game directory it reads from.
 struct Playing {
     runtime: GameRuntime,
+    /// The runtime entity of each scene entity (by scene position), when the
+    /// two could be matched at load.
+    entities: Option<Vec<Entity>>,
     steps: u32,
     // Declared last so the directory outlives the runtime's open pak.
     _dir: tempfile::TempDir,
@@ -79,6 +131,14 @@ pub struct EditorState {
     /// The edited scene's engine components as an ECS world, for the viewport.
     /// Module components are left out; the editor does not load the module.
     edit_world: World,
+    /// The `edit_world` entity of each scene entity, by scene position.
+    edit_entities: Vec<Entity>,
+    undo: Vec<Command>,
+    redo: Vec<Command>,
+    /// Undo depth at the last save/load; `None` once it is out of reach.
+    saved_at: Option<usize>,
+    /// The last undo step may still absorb edits of the same field (a drag).
+    group_open: bool,
     playing: Option<Playing>,
     module_override: Option<PathBuf>,
     runner_override: Option<PathBuf>,
@@ -91,24 +151,14 @@ impl EditorState {
         let mut scene = Scene::load(&path)
             .with_context(|| format!("could not load the start scene {}", path.display()))?;
         let mut status = "Ready".to_string();
-        let edit_world = match edit_world(&mut scene) {
-            Ok(world) => world,
+        let (edit_world, edit_entities) = match edit_world(&mut scene) {
+            Ok(built) => built,
             Err(err) => {
                 status = format!("Scene view: {err:#}");
-                World::new()
+                (World::new(), Vec::new())
             }
         };
-        let entities = scene
-            .entities
-            .iter()
-            .enumerate()
-            .map(|(index, e)| EntityInfo {
-                index,
-                id: e.id,
-                name: entity_name(e),
-                parent: e.parent,
-            })
-            .collect();
+        let entities = entity_infos(&scene);
         Ok(Self {
             project,
             scene,
@@ -117,6 +167,11 @@ impl EditorState {
             play: PlayState::Stopped,
             status,
             edit_world,
+            edit_entities,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            saved_at: Some(0),
+            group_open: false,
             playing: None,
             module_override: None,
             runner_override: None,
@@ -153,6 +208,11 @@ impl EditorState {
         if index < self.entities.len() {
             self.selected = Some(index);
         }
+    }
+
+    /// Clears the selection.
+    pub fn deselect(&mut self) {
+        self.selected = None;
     }
 
     pub fn play_state(&self) -> PlayState {
@@ -196,15 +256,20 @@ impl EditorState {
         };
         let dir = tempfile::tempdir().context("cannot create a temporary game directory")?;
         let pak = dir.path().join("game.pak");
-        export_pak(&self.project, &module, &pak)?;
+        // The edited scene replaces the start scene's file, saved or not.
+        let scene_path = self.project.start_scene.clone();
+        let scene_text = self.scene.to_ron()?;
+        export_pak_with_scene(&self.project, &module, &pak, Some((&scene_path, scene_text.into_bytes())))?;
         let source: Arc<dyn AssetSource> = Arc::new(PakArchive::open(&pak)?);
         let runtime = GameRuntime::load(source)?;
-        Ok(Playing { runtime, steps: 0, _dir: dir })
+        let entities = match_runtime_entities(&runtime, self.scene.entities.len());
+        Ok(Playing { runtime, entities, steps: 0, _dir: dir })
     }
 
     /// Discards the running game and returns to the edited scene.
     pub fn stop(&mut self) {
         self.playing = None;
+        self.group_open = false;
         self.play = PlayState::Stopped;
         self.status = "Stopped".to_string();
     }
@@ -294,32 +359,471 @@ impl EditorState {
         self.status = text.into();
     }
 
-    /// Components and fields of the selected entity: engine components first,
-    /// then the game module's, each group in name order. Empty with no selection.
+    /// What the inspector shows: the running world's values while playing,
+    /// otherwise the edited scene's. Engine components first, then the game
+    /// module's, each group in name order. Empty with no selection.
     pub fn inspector_rows(&self) -> Vec<InspectorRow> {
+        if self.play == PlayState::Playing {
+            return self.live_rows();
+        }
+        self.scene_rows()
+    }
+
+    /// The selected entity's values in the edited scene (not the running game).
+    pub fn scene_rows(&self) -> Vec<InspectorRow> {
         let Some(entity) = self.selected.and_then(|i| self.scene.entities.get(i)) else {
             return Vec::new();
         };
         let mut rows = Vec::new();
         for (dynamic, map) in [(false, &entity.components), (true, &entity.dynamic)] {
             for (name, raw) in map {
-                rows.push(InspectorRow::Component {
-                    name: name.clone(),
-                    dynamic,
-                });
-                let fields = if dynamic {
-                    json_fields(raw.get_ron())
-                } else {
-                    ron_fields(raw.get_ron())
-                };
-                rows.extend(
-                    fields
-                        .into_iter()
-                        .map(|(name, value)| InspectorRow::Field { name, value }),
-                );
+                rows.push(InspectorRow::Component { name: name.clone(), dynamic });
+                rows.extend(raw_fields(dynamic, raw.get_ron()));
             }
         }
         rows
+    }
+
+    /// The selected entity's values in the running world, in the same shape.
+    fn live_rows(&self) -> Vec<InspectorRow> {
+        let Some(playing) = &self.playing else { return Vec::new() };
+        let Some(entity) = self
+            .selected
+            .and_then(|i| playing.entities.as_ref()?.get(i).copied())
+        else {
+            // The entities could not be matched; the edited values are the best there is.
+            return self.scene_rows();
+        };
+        let world = playing.runtime.world();
+        let mut rows = Vec::new();
+        for dynamic in [false, true] {
+            let mut types: Vec<_> = playing
+                .runtime
+                .registry()
+                .iter()
+                .filter(|t| t.is_dynamic() == dynamic)
+                .collect();
+            types.sort_by_key(|t| t.name);
+            for ty in types {
+                let Some(raw) = ty.read(world, entity) else { continue };
+                rows.push(InspectorRow::Component { name: ty.name.to_string(), dynamic });
+                rows.extend(raw_fields(dynamic, raw.get_ron()));
+            }
+        }
+        rows
+    }
+
+    /// The selected entity as editable items (empty while playing: the
+    /// inspector is read-only then).
+    pub fn inspector_items(&self) -> Vec<InspectorItem> {
+        if self.play == PlayState::Playing {
+            return Vec::new();
+        }
+        let Some(entity) = self.selected.and_then(|i| self.scene.entities.get(i)) else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        for (name, raw) in &entity.components {
+            items.push(InspectorItem::Component { name: name.clone(), dynamic: false });
+            match edit::engine_items(name, raw) {
+                Some(fields) => items.extend(fields),
+                None => items.extend(raw_fields(false, raw.get_ron()).into_iter().filter_map(
+                    |row| match row {
+                        InspectorRow::Field { name, value } => Some(InspectorItem::Static { name, value }),
+                        _ => None,
+                    },
+                )),
+            }
+        }
+        for (name, raw) in &entity.dynamic {
+            items.push(InspectorItem::Component { name: name.clone(), dynamic: true });
+            items.extend(edit::dynamic_items(raw));
+        }
+        items
+    }
+
+    // ------------------------------------------------------------ editing
+
+    /// Sets one field of a component of the entity at `entity_index` from text.
+    /// `field` is a field name, optionally with an element (`translation.1`);
+    /// `Transform` also takes `rotation_euler` (degrees) and `Name` the field
+    /// `value`. On error the scene is unchanged and the status bar shows the text.
+    pub fn set_field(
+        &mut self,
+        entity_index: usize,
+        component: &str,
+        field: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        self.apply_field(entity_index, component, field, value, false)
+    }
+
+    /// Like [`set_field`](Self::set_field), but consecutive edits of the same
+    /// field (dragging a number) form one undo step until `end_edit_group`.
+    pub fn set_field_live(
+        &mut self,
+        entity_index: usize,
+        component: &str,
+        field: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        self.apply_field(entity_index, component, field, value, true)
+    }
+
+    /// Ends a drag: the next edit starts a new undo step.
+    pub fn end_edit_group(&mut self) {
+        self.group_open = false;
+    }
+
+    fn fail<T>(&mut self, message: impl Into<String>) -> Result<T, String> {
+        let message = message.into();
+        self.status = message.clone();
+        Err(message)
+    }
+
+    fn apply_field(
+        &mut self,
+        entity_index: usize,
+        component: &str,
+        field: &str,
+        value: &str,
+        coalesce: bool,
+    ) -> Result<(), String> {
+        if self.play == PlayState::Playing {
+            return self.fail(PLAYING_MSG);
+        }
+        let Some(entity) = self.scene.entities.get(entity_index) else {
+            return self.fail(format!("there is no entity {entity_index}"));
+        };
+        let id = entity.id;
+        let (dynamic, after) = match edit::edited_component(entity, component, field, value) {
+            Ok(edited) => edited,
+            Err(err) => return self.fail(err),
+        };
+        let map = if dynamic { &entity.dynamic } else { &entity.components };
+        let before = map[component].clone();
+        if same_value(&before, &after) {
+            return Ok(());
+        }
+        let merged = coalesce
+            && self.group_open
+            && matches!(self.undo.last(), Some(Command::Edit { id: i, component: c, field: f, .. })
+                if *i == id && c == component && f == field);
+        if merged {
+            if let Some(Command::Edit { after: slot, .. }) = self.undo.last_mut() {
+                *slot = after.clone();
+            }
+            self.redo.clear();
+        } else {
+            self.push(Command::Edit {
+                id,
+                component: component.to_string(),
+                dynamic,
+                field: field.to_string(),
+                before,
+                after: after.clone(),
+            });
+        }
+        self.group_open = coalesce;
+        let entity = &mut self.scene.entities[entity_index];
+        let map = if dynamic { &mut entity.dynamic } else { &mut entity.components };
+        map.insert(component.to_string(), after);
+        self.refresh();
+        Ok(())
+    }
+
+    fn push(&mut self, command: Command) {
+        self.redo.clear();
+        if self.saved_at.is_some_and(|m| m > self.undo.len()) {
+            self.saved_at = None;
+        }
+        self.undo.push(command);
+        if self.undo.len() > HISTORY_LIMIT {
+            self.undo.remove(0);
+            self.saved_at = self.saved_at.and_then(|m| m.checked_sub(1));
+        }
+    }
+
+    /// Rebuilds everything derived from the scene.
+    fn refresh(&mut self) {
+        match edit_world(&mut self.scene) {
+            Ok((world, entities)) => {
+                self.edit_world = world;
+                self.edit_entities = entities;
+            }
+            Err(err) => {
+                self.edit_world = World::new();
+                self.edit_entities = Vec::new();
+                self.status = format!("Scene view: {err:#}");
+            }
+        }
+        self.entities = entity_infos(&self.scene);
+        if self.selected.is_some_and(|i| i >= self.entities.len()) {
+            self.selected = None;
+        }
+    }
+
+    fn next_id(&self) -> u32 {
+        self.scene.entities.iter().map(|e| e.id).max().map_or(1, |m| m + 1)
+    }
+
+    /// Adds an entity named `Entity <position>` with a default Transform, and selects it.
+    pub fn add_entity(&mut self) -> Result<usize, String> {
+        if self.play == PlayState::Playing {
+            return self.fail(PLAYING_MSG);
+        }
+        let index = self.scene.entities.len();
+        let mut entity = SceneEntity {
+            id: self.next_id(),
+            parent: None,
+            components: Default::default(),
+            dynamic: Default::default(),
+        };
+        let name = RawValue::from_rust(&EntityName(format!("Entity {index}")))
+            .map_err(|e| e.to_string())?;
+        let transform = RawValue::from_rust(&Transform::IDENTITY).map_err(|e| e.to_string())?;
+        entity.components.insert("Name".into(), name);
+        entity.components.insert("Transform".into(), transform);
+        self.insert_items(vec![(index, entity)]);
+        self.selected = Some(index);
+        Ok(index)
+    }
+
+    /// Copies the entity and its children to the end of the list and selects the copy.
+    pub fn duplicate_entity(&mut self, index: usize) -> Result<usize, String> {
+        if self.play == PlayState::Playing {
+            return self.fail(PLAYING_MSG);
+        }
+        if index >= self.scene.entities.len() {
+            return self.fail(format!("there is no entity {index}"));
+        }
+        let family = self.subtree(index);
+        let start = self.scene.entities.len();
+        let first_id = self.next_id();
+        let new_id = |old: u32| {
+            family
+                .iter()
+                .position(|i| self.scene.entities[*i].id == old)
+                .map(|k| first_id + k as u32)
+        };
+        let items: Vec<(usize, SceneEntity)> = family
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| {
+                let mut copy = clone_entity(&self.scene.entities[i]);
+                copy.id = first_id + k as u32;
+                if k > 0 {
+                    copy.parent = copy.parent.and_then(new_id);
+                }
+                if k == 0
+                    && let Some(name) = entity_name(&copy)
+                    && let Ok(raw) = RawValue::from_rust(&EntityName(format!("{name} (copy)")))
+                {
+                    copy.components.insert("Name".into(), raw);
+                }
+                (start + k, copy)
+            })
+            .collect();
+        self.insert_items(items);
+        self.selected = Some(start);
+        Ok(start)
+    }
+
+    /// Deletes the entity and its children.
+    pub fn delete_entity(&mut self, index: usize) -> Result<(), String> {
+        if self.play == PlayState::Playing {
+            return self.fail(PLAYING_MSG);
+        }
+        if index >= self.scene.entities.len() {
+            return self.fail(format!("there is no entity {index}"));
+        }
+        let mut family = self.subtree(index);
+        family.sort_unstable();
+        let items: Vec<(usize, SceneEntity)> = family
+            .iter()
+            .map(|&i| (i, clone_entity(&self.scene.entities[i])))
+            .collect();
+        self.remove_items(&items);
+        self.push(Command::Remove(items));
+        self.group_open = false;
+        self.refresh();
+        self.selected = None;
+        Ok(())
+    }
+
+    /// The entity at `index` first, then its descendants in list order.
+    fn subtree(&self, index: usize) -> Vec<usize> {
+        let mut ids = vec![self.scene.entities[index].id];
+        let mut family = vec![index];
+        for (i, e) in self.scene.entities.iter().enumerate() {
+            if i != index && e.parent.is_some_and(|p| ids.contains(&p)) {
+                ids.push(e.id);
+                family.push(i);
+            }
+        }
+        // A child listed before its parent is found by a second pass.
+        loop {
+            let before = family.len();
+            for (i, e) in self.scene.entities.iter().enumerate() {
+                if !family.contains(&i) && e.parent.is_some_and(|p| ids.contains(&p)) {
+                    ids.push(e.id);
+                    family.push(i);
+                }
+            }
+            if family.len() == before {
+                return family;
+            }
+        }
+    }
+
+    fn insert_items(&mut self, items: Vec<(usize, SceneEntity)>) {
+        for (i, e) in clone_items(&items) {
+            self.scene.entities.insert(i.min(self.scene.entities.len()), e);
+        }
+        self.push(Command::Insert(items));
+        self.group_open = false;
+        self.refresh();
+    }
+
+    fn remove_items(&mut self, items: &[(usize, SceneEntity)]) {
+        for (i, _) in items.iter().rev() {
+            if *i < self.scene.entities.len() {
+                self.scene.entities.remove(*i);
+            }
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.play == PlayState::Stopped && !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.play == PlayState::Stopped && !self.redo.is_empty()
+    }
+
+    /// Undo steps currently kept (at most [`HISTORY_LIMIT`]).
+    pub fn history_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Undoes the last change; false when there is nothing to undo (or the game runs).
+    pub fn undo(&mut self) -> bool {
+        if !self.can_undo() {
+            return false;
+        }
+        let command = self.undo.pop().expect("checked above");
+        self.group_open = false;
+        self.run(&command, false);
+        self.redo.push(command);
+        true
+    }
+
+    /// Redoes the last undone change.
+    pub fn redo(&mut self) -> bool {
+        if !self.can_redo() {
+            return false;
+        }
+        let command = self.redo.pop().expect("checked above");
+        self.group_open = false;
+        self.run(&command, true);
+        self.undo.push(command);
+        true
+    }
+
+    /// Applies `command` forwards or backwards.
+    fn run(&mut self, command: &Command, forward: bool) {
+        match command {
+            Command::Edit { id, component, dynamic, before, after, .. } => {
+                let value = if forward { after } else { before }.clone();
+                if let Some(entity) = self.scene.entities.iter_mut().find(|e| e.id == *id) {
+                    let map = if *dynamic { &mut entity.dynamic } else { &mut entity.components };
+                    map.insert(component.clone(), value);
+                }
+                self.refresh();
+            }
+            Command::Insert(items) | Command::Remove(items) => {
+                let insert = matches!(command, Command::Insert(_)) == forward;
+                if insert {
+                    for (i, e) in clone_items(items) {
+                        self.scene.entities.insert(i.min(self.scene.entities.len()), e);
+                    }
+                    self.refresh();
+                    self.selected = items.first().map(|(i, _)| *i);
+                } else {
+                    self.remove_items(items);
+                    self.refresh();
+                    self.selected = None;
+                }
+            }
+        }
+    }
+
+    /// True when the scene differs from what was last saved or loaded.
+    pub fn is_dirty(&self) -> bool {
+        self.saved_at != Some(self.undo.len())
+    }
+
+    /// Writes the edited scene to the project's start scene file.
+    pub fn save(&mut self) -> Result<(), String> {
+        if self.play == PlayState::Playing {
+            return self.fail(PLAYING_MSG);
+        }
+        let path = self.project.root().join(&self.project.start_scene);
+        if let Err(err) = self.scene.save(&path) {
+            return self.fail(format!("Save failed: {err:#}"));
+        }
+        self.saved_at = Some(self.undo.len());
+        self.group_open = false;
+        self.status = format!("Saved {}", path.display());
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ viewport
+
+    fn pickables(&mut self) -> Vec<Pickable> {
+        ymer_core::propagate_transforms(&mut self.edit_world);
+        let mut items = Vec::new();
+        for (index, entity) in self.edit_entities.iter().enumerate() {
+            let e = self.edit_world.entity(*entity);
+            if let (Some(sprite), Some(global)) = (e.get::<Sprite>(), e.get::<GlobalTransform>()) {
+                items.push(Pickable { index, size: sprite.size, world: global.0 });
+            }
+        }
+        items
+    }
+
+    /// The entity whose sprite is under pixel (`x`, `y`) of the `width` x
+    /// `height` viewport. Nothing while the game plays.
+    pub fn pick_at(&mut self, x: f32, y: f32, width: u32, height: u32) -> Option<usize> {
+        if self.play == PlayState::Playing || width == 0 || height == 0 {
+            return None;
+        }
+        let items = self.pickables();
+        let bounds = self.view_bounds();
+        viewport::pick(&items, viewport::view_to_world(bounds, width, height, Vec2::new(x, y)))
+    }
+
+    /// Where the entity's sprite centre is in the viewport image, in pixels.
+    pub fn entity_pixel(&mut self, index: usize, width: u32, height: u32) -> Option<(f32, f32)> {
+        let item = self.pickables().into_iter().find(|p| p.index == index)?;
+        let bounds = self.view_bounds();
+        let c = item.world.w_axis;
+        let p = viewport::world_to_view(bounds, width, height, Vec2::new(c.x, c.y));
+        Some((p.x, p.y))
+    }
+
+    /// The selected sprite's corners in viewport pixels, for the selection frame.
+    pub fn selection_outline(&mut self, width: u32, height: u32) -> Option<[(f32, f32); 4]> {
+        if self.play == PlayState::Playing {
+            return None;
+        }
+        let selected = self.selected?;
+        let item = self.pickables().into_iter().find(|p| p.index == selected)?;
+        let bounds = self.view_bounds();
+        Some(viewport::sprite_corners(item.size, item.world).map(|c| {
+            let p = viewport::world_to_view(bounds, width, height, c);
+            (p.x, p.y)
+        }))
     }
 
     /// Text for the status bar.
@@ -329,9 +833,10 @@ impl EditorState {
             None => "nothing selected".to_string(),
         };
         format!(
-            "{}  |  {} entities  |  {}  |  {}",
+            "{}  |  {} entities{}  |  {}  |  {}",
             self.status,
             self.entities.len(),
+            if self.is_dirty() { " *" } else { "" },
             selection,
             match self.play {
                 PlayState::Stopped => "Stopped".to_string(),
@@ -341,9 +846,10 @@ impl EditorState {
     }
 }
 
-/// Spawns the scene's engine components into a fresh world. Components from
-/// the game module are skipped: they need the module's schema, which only play loads.
-fn edit_world(scene: &mut Scene) -> Result<World> {
+/// Spawns the scene's engine components into a fresh world, and returns the
+/// entity of each scene entity by position. Components from the game module
+/// are skipped: they need the module's schema, which only play loads.
+fn edit_world(scene: &mut Scene) -> Result<(World, Vec<Entity>)> {
     let mut registry = TypeRegistry::new();
     register_builtin_types(&mut registry);
     let stash: Vec<_> = scene
@@ -356,8 +862,44 @@ fn edit_world(scene: &mut Scene) -> Result<World> {
     for (entity, dynamic) in scene.entities.iter_mut().zip(stash) {
         entity.dynamic = dynamic;
     }
-    result?;
-    Ok(world)
+    let mapping = result?;
+    let entities = scene.entities.iter().map(|e| mapping[&e.id]).collect();
+    Ok((world, entities))
+}
+
+fn entity_infos(scene: &Scene) -> Vec<EntityInfo> {
+    scene
+        .entities
+        .iter()
+        .enumerate()
+        .map(|(index, e)| EntityInfo {
+            index,
+            id: e.id,
+            name: entity_name(e),
+            parent: e.parent,
+        })
+        .collect()
+}
+
+/// Pairs the scene's entities with the runtime's by spawn order, right after
+/// load. `None` when the counts differ (the module spawned something at load).
+fn match_runtime_entities(runtime: &GameRuntime, expected: usize) -> Option<Vec<Entity>> {
+    let world = runtime.world();
+    let mut found: Vec<Entity> = world
+        .iter_entities()
+        .map(|e| e.id())
+        .filter(|e| runtime.registry().iter().any(|t| t.read(world, *e).is_some()))
+        .collect();
+    found.sort_by_key(|e| e.to_bits());
+    (found.len() == expected).then_some(found)
+}
+
+fn raw_fields(dynamic: bool, text: &str) -> Vec<InspectorRow> {
+    let fields = if dynamic { json_fields(text) } else { ron_fields(text) };
+    fields
+        .into_iter()
+        .map(|(name, value)| InspectorRow::Field { name, value })
+        .collect()
 }
 
 fn entity_name(entity: &SceneEntity) -> Option<String> {

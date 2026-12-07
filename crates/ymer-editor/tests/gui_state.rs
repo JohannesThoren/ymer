@@ -142,6 +142,6 @@ fn clicking_empty_space_keeps_selection() {
     let metrics = MonospaceMetrics::default();
     let size = Vec2::new(1280.0, 720.0);
     gui.select(1);
-    gui.click_at(Vec2::new(640.0, 360.0), size, &metrics);
+    gui.click_at(Vec2::new(640.0, 20.0), size, &metrics); // the top bar; empty viewport space deselects now
     assert_eq!(gui.state().selected(), Some(1));
 }

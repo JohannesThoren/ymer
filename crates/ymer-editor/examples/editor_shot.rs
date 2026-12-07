@@ -33,6 +33,8 @@ fn main() -> Result<()> {
     render_png(state, 1280, 720, &path)?;
     println!("wrote {}", path.display());
 
+    edit_shot(&root, &out)?;
+
     let wasm = args.next().map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from("/tmp/sandbox-target-editor/wasm32-unknown-unknown/release/sandbox.wasm")
     });
@@ -58,5 +60,34 @@ fn main() -> Result<()> {
     } else {
         println!("no game module at {}; skipping the play shots", wasm.display());
     }
+    Ok(())
+}
+
+/// `editor_edit.png`: an edited translation, an added entity and a selection
+/// made by clicking in the viewport. Nothing is saved.
+fn edit_shot(root: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    use ymer_ui::{MonospaceMetrics, Vec2};
+
+    let mut gui = EditorGui::new(EditorState::open(Project::open(root)?)?);
+    let (metrics, size) = (MonospaceMetrics::default(), Vec2::new(1280.0, 720.0));
+    gui.select(0);
+    let state = gui.state_mut();
+    state
+        .set_field(0, "Transform", "translation", "1.5, -1, 0")
+        .map_err(anyhow::Error::msg)?;
+    let added = state.add_entity().map_err(anyhow::Error::msg)?;
+    state
+        .set_field(added, "Name", "value", "New entity")
+        .map_err(anyhow::Error::msg)?;
+    gui.rebuild();
+    // Select the marker (entity 2) by clicking its sprite.
+    let view = gui.rect_of("viewport_view", size, &metrics).expect("viewport");
+    let (w, h) = (view.width.round() as u32, view.height.round() as u32);
+    let (x, y) = gui.state_mut().entity_pixel(2, w, h).expect("sprite");
+    gui.click_at(Vec2::new(view.x.round() + x, view.y.round() + y), size, &metrics);
+    let (_, image) = render_gui(gui, 1280, 720)?;
+    let path = out.join("editor_edit.png");
+    image.save(&path)?;
+    println!("wrote {}", path.display());
     Ok(())
 }

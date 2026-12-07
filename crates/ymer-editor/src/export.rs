@@ -19,6 +19,18 @@ pub struct ExportOptions {
 /// manifest names), and everything under the scenes, textures and prefabs
 /// directories. `project.ymer` is never included.
 pub fn export_pak(project: &Project, module_wasm: &Path, out_pak: &Path) -> Result<()> {
+    export_pak_with_scene(project, module_wasm, out_pak, None)
+}
+
+/// Like [`export_pak`], but `scene` (a path relative to the project root and
+/// its RON text) replaces that file's content in the pak: play uses it for the
+/// edited, possibly unsaved, scene.
+pub fn export_pak_with_scene(
+    project: &Project,
+    module_wasm: &Path,
+    out_pak: &Path,
+    scene: Option<(&str, Vec<u8>)>,
+) -> Result<()> {
     let manifest = project.game_manifest();
     let module = std::fs::read(module_wasm)
         .with_context(|| format!("cannot read the game module {}", module_wasm.display()))?;
@@ -26,6 +38,9 @@ pub fn export_pak(project: &Project, module_wasm: &Path, out_pak: &Path) -> Resu
     for dir in [&project.scenes_dir, &project.textures_dir, &project.prefabs_dir] {
         pak.add_dir(project.root(), &project.root().join(dir))
             .with_context(|| format!("cannot read assets in {dir}"))?;
+    }
+    if let Some((path, bytes)) = scene {
+        pak.add(path, bytes);
     }
     // Added last so a stray asset can never shadow them.
     pak.add("game.ron", manifest.to_ron()?.into_bytes());

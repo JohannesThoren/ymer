@@ -47,20 +47,84 @@ pub fn sprite_bounds(world: &mut World) -> Option<Bounds> {
     bounds
 }
 
-/// An orthographic view that fits `bounds` with a margin; a fixed default
-/// view when there is nothing to fit.
-pub fn view_for(bounds: Option<Bounds>, aspect: f32) -> (Mat4, Vec3) {
-    let (centre, height) = match bounds {
+/// Centre and visible height (world units) of the editor camera for `bounds`;
+/// a fixed default view when there is nothing to fit.
+fn view_frame(bounds: Option<Bounds>, aspect: f32) -> (Vec2, f32) {
+    match bounds {
         Some(b) => {
             let size = b.max - b.min;
             let height = (size.y.max(size.x / aspect) * 1.25).max(2.0);
             ((b.min + b.max) * 0.5, height)
         }
         None => (Vec2::ZERO, 10.0),
-    };
+    }
+}
+
+/// An orthographic view that fits `bounds` with a margin; a fixed default
+/// view when there is nothing to fit.
+pub fn view_for(bounds: Option<Bounds>, aspect: f32) -> (Mat4, Vec3) {
+    let (centre, height) = view_frame(bounds, aspect);
     let eye = Vec3::new(centre.x, centre.y, 10.0);
     let camera = Camera::orthographic_2d(height);
     (camera.projection(aspect) * Mat4::from_translation(eye).inverse(), eye)
+}
+
+/// The world XY position under pixel `pixel` (origin top left, y down) of a
+/// `width` x `height` viewport that shows `bounds`.
+pub fn view_to_world(bounds: Option<Bounds>, width: u32, height: u32, pixel: Vec2) -> Vec2 {
+    let aspect = width as f32 / height.max(1) as f32;
+    let (centre, h) = view_frame(bounds, aspect);
+    Vec2::new(
+        centre.x + (pixel.x / width.max(1) as f32 - 0.5) * h * aspect,
+        centre.y - (pixel.y / height.max(1) as f32 - 0.5) * h,
+    )
+}
+
+/// The inverse of [`view_to_world`].
+pub fn world_to_view(bounds: Option<Bounds>, width: u32, height: u32, world: Vec2) -> Vec2 {
+    let aspect = width as f32 / height.max(1) as f32;
+    let (centre, h) = view_frame(bounds, aspect);
+    Vec2::new(
+        ((world.x - centre.x) / (h * aspect) + 0.5) * width as f32,
+        (0.5 - (world.y - centre.y) / h) * height as f32,
+    )
+}
+
+/// A sprite as the picker sees it: its entity, unscaled size and global matrix.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pickable {
+    pub index: usize,
+    pub size: Vec2,
+    pub world: Mat4,
+}
+
+/// The entity whose sprite covers `point` (world XY). The nearest sprite
+/// (largest z) wins; among equals the later entity, which is drawn on top.
+pub fn pick(items: &[Pickable], point: Vec2) -> Option<usize> {
+    let mut best: Option<(f32, usize)> = None;
+    for item in items {
+        if item.world.determinant().abs() < 1e-12 {
+            continue;
+        }
+        let z = item.world.w_axis.z;
+        let local = item.world.inverse().transform_point3(Vec3::new(point.x, point.y, z));
+        if local.x.abs() <= item.size.x * 0.5 && local.y.abs() <= item.size.y * 0.5 {
+            match best {
+                Some((best_z, _)) if best_z > z => {}
+                _ => best = Some((z, item.index)),
+            }
+        }
+    }
+    best.map(|(_, index)| index)
+}
+
+/// The four corners of a sprite's rectangle in world XY.
+pub fn sprite_corners(size: Vec2, world: Mat4) -> [Vec2; 4] {
+    let (hx, hy) = (size.x * 0.5, size.y * 0.5);
+    [(-hx, hy), (hx, hy), (hx, -hy), (-hx, -hy)].map(|(x, y)| {
+        let p = world.transform_point3(Vec3::new(x, y, 0.0));
+        Vec2::new(p.x, p.y)
+    })
 }
 
 /// Renders `world` at `width` x `height`. `source` supplies the textures

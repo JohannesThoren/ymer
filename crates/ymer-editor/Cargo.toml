@@ -20,6 +20,7 @@ ymer-scene = { workspace = true }
 ymer-core = { workspace = true }
 ymer-ui = { workspace = true }
 image = { workspace = true }
+glam = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }

@@ -4945,6 +4945,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bevy_ecs",
+ "glam 0.33.7",
  "image",
  "ron",
  "serde",

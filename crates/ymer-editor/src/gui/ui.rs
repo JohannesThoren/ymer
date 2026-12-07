@@ -1,11 +1,20 @@
 //! The editor's UI as a `ymer-ui` document, built from [`EditorState`].
 //!
-//! Node ids used for interaction: `entity:<index>` (hierarchy rows), `play`,
-//! `export`.
+//! Node ids used for interaction: `entity:<index>` (hierarchy rows),
+//! `entity_add`, `entity_duplicate`, `entity_delete`, `save`, `play`, `export`
+//! and `edit:<Component>.<field>[.<element>]` (inspector input widgets).
+
+use std::collections::HashMap;
 
 use ymer_ui::prelude::*;
+use ymer_ui::{Input, Key};
 
+use super::edit::{EditKind, EditWidget, InspectorItem};
 use super::state::{EditorState, InspectorRow, PlayState};
+
+/// Text typed into an inspector text field and not yet committed (by Enter or
+/// by leaving the field), keyed by widget id.
+type Drafts = HashMap<String, String>;
 
 mod theme {
     use ymer_ui::Color;
@@ -49,6 +58,37 @@ fn panel_header(title: &str) -> Node {
         .with_child(Node::label(title).with_style(text(13.0, theme::DIM)))
 }
 
+fn small_button(id: &str, label: &str, width: f32) -> Node {
+    Node::button(id, label).with_style(
+        Style::default()
+            .with_size(Size::Fixed(width), Size::Fixed(20.0))
+            .with_text_align(TextAlign::Center)
+            .with_font_size(12.0)
+            .with_color(theme::TEXT)
+            .with_background(theme::BUTTON)
+            .with_radius(3.0),
+    )
+}
+
+fn hierarchy_header() -> Node {
+    Node::panel()
+        .with_style(
+            Style::row()
+                .with_size(Size::Fill, Size::Fixed(HEADER_HEIGHT))
+                .with_padding(Edges::symmetric(12.0, 0.0))
+                .with_gap(4.0)
+                .with_align(Align::Center)
+                .with_background(theme::HEADER),
+        )
+        .with_child(Node::label("Hierarchy").with_style(text(13.0, theme::DIM)))
+        .with_child(
+            Node::spacer().with_style(Style::default().with_size(Size::Fill, Size::Fixed(1.0))),
+        )
+        .with_child(small_button("entity_add", "+", 24.0))
+        .with_child(small_button("entity_duplicate", "Dup", 38.0))
+        .with_child(small_button("entity_delete", "Del", 34.0))
+}
+
 fn hierarchy(state: &EditorState) -> Node {
     let rows = state.entities().iter().map(|e| {
         let selected = state.selected() == Some(e.index);
@@ -74,7 +114,7 @@ fn hierarchy(state: &EditorState) -> Node {
                 .with_size(Size::Fixed(LEFT_PANEL), Size::Fill)
                 .with_background(theme::PANEL),
         )
-        .with_child(panel_header("Hierarchy"))
+        .with_child(hierarchy_header())
         .with_child(
             Node::panel()
                 .with_style(
@@ -116,7 +156,7 @@ fn viewport() -> Node {
         )
 }
 
-fn inspector(state: &EditorState) -> Node {
+fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
     let mut body = Node::panel().with_style(
         Style::column()
             .with_size(Size::Fill, Size::Fill)
@@ -138,14 +178,32 @@ fn inspector(state: &EditorState) -> Node {
                     ),
             );
             let mut component = String::new();
-            for row in state.inspector_rows() {
-                match row {
-                    InspectorRow::Component { name, dynamic } => {
-                        component = name.clone();
-                        body = body.with_child(component_header(&name, dynamic));
+            if state.play_state() == PlayState::Playing {
+                // The running world's values, read-only.
+                for row in state.inspector_rows() {
+                    match row {
+                        InspectorRow::Component { name, dynamic } => {
+                            component = name.clone();
+                            body = body.with_child(component_header(&name, dynamic));
+                        }
+                        InspectorRow::Field { name, value } => {
+                            body = body.with_child(field_row(&component, &name, &value));
+                        }
                     }
-                    InspectorRow::Field { name, value } => {
-                        body = body.with_child(field_row(&component, &name, &value));
+                }
+            } else {
+                for item in state.inspector_items() {
+                    match item {
+                        InspectorItem::Component { name, dynamic } => {
+                            component = name.clone();
+                            body = body.with_child(component_header(&name, dynamic));
+                        }
+                        InspectorItem::Static { name, value } => {
+                            body = body.with_child(field_row(&component, &name, &value));
+                        }
+                        InspectorItem::Field { name, widgets } => {
+                            body = body.with_child(edit_row(&component, &name, &widgets, drafts));
+                        }
                     }
                 }
             }
@@ -160,6 +218,55 @@ fn inspector(state: &EditorState) -> Node {
         )
         .with_child(panel_header("Inspector"))
         .with_child(body)
+}
+
+fn input_style() -> Style {
+    Style::default()
+        .with_size(Size::Fill, Size::Fixed(20.0))
+        .with_padding(Edges::new(5.0, 3.0, 0.0, 0.0))
+        .with_text_align(TextAlign::Middle)
+        .with_font_size(12.0)
+        .with_color(theme::TEXT)
+        .with_background(theme::BG)
+        .with_radius(3.0)
+}
+
+/// A field row with one input widget per element.
+fn edit_row(component: &str, name: &str, widgets: &[EditWidget], drafts: &Drafts) -> Node {
+    let mut row = Node::panel()
+        .with_id(format!("field:{component}.{name}"))
+        .with_style(
+            Style::row()
+                .with_size(Size::Fill, Size::Fixed(ROW_HEIGHT + 2.0))
+                .with_padding(Edges::new(12.0, 12.0, 0.0, 0.0))
+                .with_gap(3.0)
+                .with_align(Align::Center),
+        )
+        .with_child(
+            Node::label(name)
+                .with_style(text(13.0, theme::DIM).with_size(Size::Fixed(78.0), Size::Auto)),
+        );
+    for widget in widgets {
+        let id = format!("edit:{component}.{}", widget.path);
+        if !widget.label.is_empty() {
+            row = row.with_child(
+                Node::label(widget.label.clone())
+                    .with_style(text(11.0, theme::FAINT).with_size(Size::Fixed(8.0), Size::Auto)),
+            );
+        }
+        row = row.with_child(match &widget.kind {
+            EditKind::Number { value, integer } => {
+                let step = if *integer { 1.0 } else { 0.01 };
+                Node::number(id, *value, step).with_style(input_style())
+            }
+            EditKind::Text(value) => {
+                let shown = drafts.get(&id).unwrap_or(value).clone();
+                Node::text_input(id, shown).with_style(input_style())
+            }
+            EditKind::Bool(checked) => Node::checkbox(id, "", *checked),
+        });
+    }
+    row
 }
 
 fn component_header(name: &str, dynamic: bool) -> Node {
@@ -205,6 +312,11 @@ fn field_row(component: &str, name: &str, value: &str) -> Node {
 }
 
 fn top_bar(state: &EditorState) -> Node {
+    let title = if state.is_dirty() {
+        format!("{} *", state.project().name)
+    } else {
+        state.project().name.clone()
+    };
     let playing = state.play_state() == PlayState::Playing;
     let button = |id: &str, label: &str, color: Color| {
         Node::button(id, label).with_style(
@@ -229,13 +341,14 @@ fn top_bar(state: &EditorState) -> Node {
         )
         .with_child(Node::label("Ymer").with_style(text(15.0, theme::TAG_MODULE)))
         .with_child(
-            Node::label(state.project().name.clone())
+            Node::label(title)
                 .with_id("project_name")
                 .with_style(text(15.0, theme::TEXT).with_padding(Edges::new(10.0, 0.0, 0.0, 0.0))),
         )
         .with_child(
             Node::spacer().with_style(Style::default().with_size(Size::Fill, Size::Fixed(1.0))),
         )
+        .with_child(button("save", "Save", theme::BUTTON))
         .with_child(button(
             "play",
             if playing { "Stop" } else { "Play" },
@@ -263,6 +376,10 @@ fn status_bar(state: &EditorState) -> Node {
 
 /// Builds the whole editor UI for the current state.
 pub fn build_document(state: &EditorState) -> Document {
+    build_document_with(state, &Drafts::new())
+}
+
+fn build_document_with(state: &EditorState, drafts: &Drafts) -> Document {
     // The root is the border colour and the panels sit 1 px apart, which gives
     // thin separators without a border on every node.
     Document::new(
@@ -284,7 +401,7 @@ pub fn build_document(state: &EditorState) -> Document {
                     )
                     .with_child(hierarchy(state))
                     .with_child(viewport())
-                    .with_child(inspector(state)),
+                    .with_child(inspector(state, drafts)),
             )
             .with_child(status_bar(state)),
     )
@@ -295,6 +412,7 @@ pub struct EditorGui {
     state: EditorState,
     document: Document,
     ui: State,
+    drafts: Drafts,
 }
 
 impl EditorGui {
@@ -304,6 +422,7 @@ impl EditorGui {
             state,
             document,
             ui: State::default(),
+            drafts: Drafts::new(),
         }
     }
 
@@ -329,7 +448,7 @@ impl EditorGui {
 
     /// Rebuilds the document from the state, keeping view state (scroll etc.).
     pub fn rebuild(&mut self) {
-        let mut next = build_document(&self.state);
+        let mut next = build_document_with(&self.state, &self.drafts);
         next.carry_view_state_from(&self.document);
         self.document = next;
     }
@@ -342,33 +461,163 @@ impl EditorGui {
         self.layout(size, text).rect(id)
     }
 
-    /// Simulates a press and release at `position` and applies what was clicked.
-    pub fn click_at(&mut self, position: Vec2, size: Vec2, text: &dyn TextMeasure) -> Events {
+    /// Feeds one frame of input and applies what it did to the editor state.
+    fn feed(&mut self, input: Input, size: Vec2, text: &dyn TextMeasure) -> Events {
         let laid_out = self.layout(size, text);
-        self.ui.update(
-            &mut self.document,
-            &laid_out,
-            Pointer {
-                position,
-                down: true,
-                pressed: true,
-                ..Default::default()
-            },
-        );
-        let events = self.ui.update(
-            &mut self.document,
-            &laid_out,
-            Pointer {
-                position,
-                released: true,
-                ..Default::default()
-            },
-        );
+        let before = self.ui.focused.clone();
+        let events = self.ui.update_with(&mut self.document, &laid_out, &input);
+        self.apply_events(&events, before);
+        self.rebuild();
+        events
+    }
+
+    fn apply_events(&mut self, events: &Events, focus_before: Option<String>) {
         for id in &events.clicked {
             self.apply_click(id);
         }
+        for (id, text) in &events.texts {
+            if id.starts_with("edit:") {
+                self.drafts.insert(id.clone(), text.clone());
+            }
+        }
+        for id in &events.changed {
+            if !id.starts_with("edit:") {
+                continue;
+            }
+            // Read from the node: a drag frame returns before `events.values` is filled.
+            match self.document.find(id).and_then(|n| n.value()) {
+                Some(NodeValue::Number(n)) => self.edit_widget(id, &n.to_string(), true),
+                Some(NodeValue::Bool(b)) => self.edit_widget(id, &b.to_string(), false),
+                _ => {}
+            }
+        }
+        // A text field commits on Enter and when it loses the focus.
+        let mut commit: Vec<String> = events.submitted.clone();
+        if let Some(previous) = focus_before
+            && self.ui.focused.as_deref() != Some(previous.as_str())
+        {
+            commit.push(previous);
+        }
+        for id in commit {
+            if let Some(text) = self.drafts.remove(&id) {
+                self.edit_widget(&id, &text, false);
+            }
+        }
+    }
+
+    /// Applies an inspector widget's value to the selected entity.
+    fn edit_widget(&mut self, id: &str, text: &str, live: bool) {
+        let Some(selected) = self.state.selected() else { return };
+        let Some((component, path)) = id.strip_prefix("edit:").and_then(|r| r.split_once('.'))
+        else {
+            return;
+        };
+        // Errors reach the status bar from `set_field`; the widget shows the kept value again.
+        let _ = if live {
+            self.state.set_field_live(selected, component, path, text)
+        } else {
+            self.state.set_field(selected, component, path, text)
+        };
+    }
+
+    /// Simulates a press and release at `position` and applies what was clicked.
+    /// A click in the viewport selects the sprite under it, or clears the selection.
+    pub fn click_at(&mut self, position: Vec2, size: Vec2, text: &dyn TextMeasure) -> Events {
+        let press = Pointer { position, down: true, pressed: true, ..Default::default() };
+        self.feed(Input::from_pointer(press), size, text);
+        let release = Pointer { position, released: true, ..Default::default() };
+        let events = self.feed(Input::from_pointer(release), size, text);
+        self.pick_in_viewport(position, size, text);
+        self.state.end_edit_group();
         self.rebuild();
         events
+    }
+
+    fn pick_in_viewport(&mut self, position: Vec2, size: Vec2, text: &dyn TextMeasure) {
+        if self.state.play_state() == PlayState::Playing {
+            return;
+        }
+        let Some(view) = self.rect_of("viewport_view", size, text) else { return };
+        if !view.contains(position) {
+            return;
+        }
+        // The image is blitted at the rounded corner, at the rounded size.
+        let (w, h) = (view.width.round() as u32, view.height.round() as u32);
+        let (x, y) = (position.x - view.x.round(), position.y - view.y.round());
+        match self.state.pick_at(x, y, w, h) {
+            Some(index) => self.state.select(index),
+            None => self.state.deselect(),
+        }
+    }
+
+    /// Presses at `from`, moves to `to` in a few steps and releases there.
+    pub fn drag(&mut self, from: Vec2, to: Vec2, size: Vec2, text: &dyn TextMeasure) {
+        let press = Pointer { position: from, down: true, pressed: true, ..Default::default() };
+        self.feed(Input::from_pointer(press), size, text);
+        const STEPS: u32 = 8;
+        for i in 1..=STEPS {
+            let position = from + (to - from) * (i as f32 / STEPS as f32);
+            let held = Pointer { position, down: true, ..Default::default() };
+            self.feed(Input::from_pointer(held), size, text);
+        }
+        let release = Pointer { position: to, released: true, ..Default::default() };
+        self.feed(Input::from_pointer(release), size, text);
+        self.state.end_edit_group();
+    }
+
+    fn pointer_input(&self) -> Input {
+        Input::from_pointer(Pointer { position: self.ui.pointer_position(), ..Default::default() })
+    }
+
+    /// Types characters into the focused field.
+    pub fn type_text(&mut self, text: &str, size: Vec2, measure: &dyn TextMeasure) {
+        let mut input = self.pointer_input();
+        input.text = text.to_string();
+        self.feed(input, size, measure);
+    }
+
+    /// Presses an editing key. With no field focused, Delete removes the
+    /// selected entity.
+    pub fn press_key(&mut self, key: Key, size: Vec2, measure: &dyn TextMeasure) {
+        if key == Key::Delete && self.ui.focused.is_none() {
+            if let Some(selected) = self.state.selected() {
+                let _ = self.state.delete_entity(selected);
+            }
+            self.rebuild();
+            return;
+        }
+        let mut input = self.pointer_input();
+        input.keys.push(key);
+        self.feed(input, size, measure);
+        self.state.end_edit_group();
+    }
+
+    /// Handles Ctrl+Z (undo), Ctrl+Y and Ctrl+Shift+Z (redo), Ctrl+S (save)
+    /// and Ctrl+D (duplicate). Returns whether the combination is one of these.
+    pub fn shortcut(&mut self, key: char, ctrl: bool, shift: bool) -> bool {
+        if !ctrl {
+            return false;
+        }
+        match (key.to_ascii_lowercase(), shift) {
+            ('z', false) => {
+                self.state.undo();
+            }
+            ('y', _) | ('z', true) => {
+                self.state.redo();
+            }
+            ('s', _) => {
+                let _ = self.state.save();
+            }
+            ('d', _) => {
+                if let Some(selected) = self.state.selected() {
+                    let _ = self.state.duplicate_entity(selected);
+                }
+            }
+            _ => return false,
+        }
+        self.drafts.clear();
+        self.rebuild();
+        true
     }
 
     fn apply_click(&mut self, id: &str) {
@@ -378,6 +627,18 @@ impl EditorGui {
             self.state.toggle_play();
         } else if id == "export" {
             self.state.export();
+        } else if id == "save" {
+            let _ = self.state.save();
+        } else if id == "entity_add" {
+            let _ = self.state.add_entity();
+        } else if id == "entity_duplicate" {
+            if let Some(selected) = self.state.selected() {
+                let _ = self.state.duplicate_entity(selected);
+            }
+        } else if id == "entity_delete"
+            && let Some(selected) = self.state.selected()
+        {
+            let _ = self.state.delete_entity(selected);
         }
     }
 
