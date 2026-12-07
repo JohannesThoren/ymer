@@ -24,6 +24,8 @@ pub mod console;
 #[cfg(feature = "demo")]
 pub mod demo;
 pub mod doc_host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod game_runtime;
 pub mod launcher;
 pub mod manifest;
 pub mod mod_store;
