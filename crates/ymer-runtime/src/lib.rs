@@ -29,6 +29,8 @@ pub mod game_runtime;
 pub mod launcher;
 pub mod manifest;
 pub mod mod_store;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod runner;
 pub mod screenshot;
 pub mod settings;
 pub mod ui_backend;
@@ -113,6 +115,34 @@ pub struct App {
     web_inbox: web_mods::WebInbox,
     /// Spelarens val av gränssnittsskala, multiplicerad med skärmens skalfaktor.
     ui_scale: f32,
+    /// Ett laddat spel: när det finns är dess värld den som uppdateras och ritas.
+    #[cfg(not(target_arch = "wasm32"))]
+    game: Option<game_runtime::GameRuntime>,
+    /// Satt när modulens `step` har felat; spelet står då still i stället för att spamma loggen.
+    #[cfg(not(target_arch = "wasm32"))]
+    game_failed: bool,
+}
+
+/// Världen som körs och ritas: spelets egen om ett spel är laddat, annars appens.
+fn active_world<'a>(
+    #[cfg(not(target_arch = "wasm32"))] game: &'a mut Option<game_runtime::GameRuntime>,
+    world: &'a mut World,
+) -> &'a mut World {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(game) = game {
+        return game.world_mut();
+    }
+    world
+}
+
+macro_rules! world {
+    ($app:expr) => {{
+        #[cfg(not(target_arch = "wasm32"))]
+        let w = active_world(&mut $app.game, &mut $app.world);
+        #[cfg(target_arch = "wasm32")]
+        let w = active_world(&mut $app.world);
+        w
+    }};
 }
 
 impl App {
@@ -156,7 +186,27 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             web_inbox: web_mods::WebInbox::default(),
             ui_scale: 1.0,
+            #[cfg(not(target_arch = "wasm32"))]
+            game: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            game_failed: false,
         }
+    }
+
+    /// Kör ett laddat spel i fönstret. Varje frame: Time tickas, spelmodulens system
+    /// stegas (`GameRuntime::step`), sedan appens schema (animation, fysik, transformer), och
+    /// spelets värld ritas. Texturer och modeller läses ur spelpaketet när renderaren finns;
+    /// scenens entiteter pekar på dem med namn, så de behöver inte spawnas om.
+    /// Spelets system står stilla medan en launcher visas, som appens egna.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_game(mut self, mut game: game_runtime::GameRuntime) -> Self {
+        let world = game.world_mut();
+        world.insert_resource(ymer_core::Screen::default());
+        if !world.contains_resource::<ymer_core::Gravity>() {
+            world.insert_resource(ymer_core::Gravity::default());
+        }
+        self.game = Some(game);
+        self
     }
 
     /// Scenbygge som körs när GPU:n finns – meshes måste laddas upp någonstans.
@@ -260,13 +310,13 @@ impl App {
             if !events.is_empty()
                 && let Some(store) = self.mod_store.as_mut()
             {
-                mod_store::apply_web_events(&mut self.world, store.as_mut(), events);
+                mod_store::apply_web_events(world!(self), store.as_mut(), events);
             }
         }
         if let Some(id) = &requests.remove_mod
             && let Some(store) = self.mod_store.as_mut()
         {
-            mod_store::apply_remove_request(&mut self.world, store.as_mut(), id);
+            mod_store::apply_remove_request(world!(self), store.as_mut(), id);
         }
         #[cfg(target_arch = "wasm32")]
         if requests.add_mod {
@@ -293,9 +343,9 @@ impl App {
             && let (Some(setup), Some(renderer)) = (self.setup.take(), self.renderer.as_mut())
         {
             if let Some(store) = &self.mod_store {
-                mod_store::stage_stored_mods(&mut self.world, store.as_ref());
+                mod_store::stage_stored_mods(world!(self), store.as_ref());
             }
-            setup(&mut self.world, renderer, &mut self.assets);
+            setup(world!(self), renderer, &mut self.assets);
         }
         if requests.quit {
             event_loop.exit();
@@ -304,21 +354,47 @@ impl App {
 
     /// Spelets egna system körs inte medan launchern visas.
     fn game_running(&self) -> bool {
-        self.world
+        #[cfg(not(target_arch = "wasm32"))]
+        let world = self.game.as_ref().map_or(&self.world, |g| g.world());
+        #[cfg(target_arch = "wasm32")]
+        let world = &self.world;
+        world
             .get_resource::<launcher::LauncherState>()
             .is_none_or(launcher::LauncherState::is_playing)
+    }
+
+    /// Kör spelmodulens system en gång med framens `dt`. Ett fel loggas en gång och stoppar
+    /// modulen; fönstret, UI och renderingen lever vidare så att felet går att läsa.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn step_game(&mut self) {
+        if self.game_failed {
+            return;
+        }
+        let Some(game) = &mut self.game else {
+            return;
+        };
+        let dt = game.world().resource::<Time>().delta_seconds();
+        if let Err(err) = game.step(dt) {
+            log::error!("spelmodulen stoppades: {err:#}");
+            self.game_failed = true;
+        }
     }
 
     /// Det som sker när renderaren finns: assets, setup och (native) UI.
     fn finish_init(&mut self, window: Arc<Window>, mut renderer: Renderer) {
         self.assets = Assets::new(&mut renderer);
+        // Ett spel läser sina texturer och modeller ur paketet, före allt annat.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(game) = &self.game {
+            runner::load_game_assets(&mut renderer, &mut self.assets, game.source().as_ref());
+        }
 
         // Med launcher väntar setup på Spela; utan den körs den direkt.
         let launcher_config = self.launcher.take();
         if launcher_config.is_none()
             && let Some(setup) = self.setup.take()
         {
-            setup(&mut self.world, &mut renderer, &mut self.assets);
+            setup(world!(self), &mut renderer, &mut self.assets);
         }
         if let Some(config) = launcher_config {
             let store = self.settings_store.take().unwrap_or_else(default_store);
@@ -342,7 +418,7 @@ impl App {
                     }
                 }
             }
-            self.world
+            world!(self)
                 .insert_resource(launcher::LauncherState::new(config, settings));
             self.settings_store = Some(store);
             let host = self.doc_host.get_or_insert_with(|| {
@@ -360,7 +436,7 @@ impl App {
             self.doc_host = Some(host.with_console(console));
         }
         if let Some(host) = &mut self.doc_host {
-            host.prepare_world(&mut self.world);
+            host.prepare_world(world!(self));
             host.init(&mut renderer, &self.assets);
         }
 
@@ -482,7 +558,7 @@ impl ApplicationHandler<AppEvent> for App {
                     }
                     // KeyCode:s Debug-namn är samma som webbens KeyboardEvent.code.
                     let name = format!("{code:?}");
-                    let mut input = self.world.resource_mut::<Input>();
+                    let mut input = world!(self).resource_mut::<Input>();
                     doc_host::apply_key_event(
                         &mut input,
                         &name,
@@ -496,7 +572,7 @@ impl ApplicationHandler<AppEvent> for App {
                 // Med launcher hanterar den Esc själv (paus, tillbaka, avsluta).
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.launcher.is_none()
-                    && !self.world.contains_resource::<launcher::LauncherState>()
+                    && !world!(self).contains_resource::<launcher::LauncherState>()
                     && let winit::event::KeyEvent {
                         physical_key: PhysicalKey::Code(winit::keyboard::KeyCode::Escape),
                         state: ElementState::Pressed,
@@ -509,14 +585,14 @@ impl ApplicationHandler<AppEvent> for App {
 
             WindowEvent::CursorMoved { position, .. } => {
                 let position = Vec2::new(position.x as f32, position.y as f32);
-                self.world
+                world!(self)
                     .resource_mut::<Input>()
                     .set_mouse_position(position);
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
                 let name = format!("{button:?}");
-                let mut input = self.world.resource_mut::<Input>();
+                let mut input = world!(self).resource_mut::<Input>();
                 match state {
                     ElementState::Pressed => input.press_mouse(name),
                     ElementState::Released => input.release_mouse(&name),
@@ -534,7 +610,7 @@ impl ApplicationHandler<AppEvent> for App {
                 if self.renderer.is_none() {
                     return;
                 }
-                if let Some(mut time) = self.world.get_resource_mut::<Time>() {
+                if let Some(mut time) = world!(self).get_resource_mut::<Time>() {
                     time.tick();
                 }
                 // Schemat kör efteråt och propagerar hierarkin, så att
@@ -547,22 +623,24 @@ impl ApplicationHandler<AppEvent> for App {
                         .as_ref()
                         .map_or(1.0, |w| w.scale_factor() as f32)
                         * self.ui_scale;
-                    host.update(&mut self.world, renderer.size(), scale);
+                    host.update(world!(self), renderer.size(), scale);
                 }
                 self.process_launcher(event_loop);
                 if self.game_running() {
-                    self.schedule.run(&mut self.world);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.step_game();
+                    self.schedule.run(world!(self));
                 }
-                self.world.resource_mut::<Input>().end_frame();
+                world!(self).resource_mut::<Input>().end_frame();
 
                 if let Some(renderer) = &mut self.renderer {
                     let (width, height) = renderer.size();
-                    self.world.insert_resource(ymer_core::Screen {
+                    world!(self).insert_resource(ymer_core::Screen {
                         size: Vec2::new(width as f32, height as f32),
                     });
 
                     let mut list =
-                        build_render_list(&mut self.world, renderer.aspect_ratio(), &self.assets);
+                        build_render_list(world!(self), renderer.aspect_ratio(), &self.assets);
                     if let Some(host) = &mut self.doc_host {
                         let scale = self
                             .window

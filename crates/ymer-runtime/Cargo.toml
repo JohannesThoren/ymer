@@ -16,6 +16,7 @@ ymer-render = { workspace = true }
 ymer-scene = { workspace = true }
 ymer-ui = { workspace = true }
 ymer-mod = { workspace = true }
+ymer-pak = { workspace = true }
 bevy_ecs = { workspace = true }
 winit = { workspace = true }
 wgpu = { workspace = true }
@@ -29,6 +30,11 @@ image = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "ymer-runner"
+path = "src/bin/ymer-runner.rs"
 
 [[example]]
 name = "ui_gpu"

@@ -132,6 +132,7 @@ pub struct GameRuntime {
     module: GameModule,
     registry: TypeRegistry,
     world: World,
+    source: Arc<dyn AssetSource>,
 }
 
 impl GameRuntime {
@@ -173,6 +174,7 @@ impl GameRuntime {
             module,
             registry,
             world,
+            source,
         })
     }
 
@@ -186,6 +188,11 @@ impl GameRuntime {
 
     pub fn registry(&self) -> &TypeRegistry {
         &self.registry
+    }
+
+    /// Spelpaketet runtimen laddades från; fönstret läser texturer och modeller ur det.
+    pub fn source(&self) -> &Arc<dyn AssetSource> {
+        &self.source
     }
 
     pub fn module(&self) -> &GameModule {
