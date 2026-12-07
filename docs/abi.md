@@ -82,7 +82,10 @@ Only entities that have all the system's components are included.
 
 ## Output blob (module to runtime)
 
-Packed `(ptr << 32) | len`; the runtime reads it, then calls `dealloc`.
+Packed `(ptr << 32) | len`; the runtime reads it, then calls `dealloc`. A packed value of `0`
+means the system failed inside the module (the module logs the reason): the runtime reports the
+failure naming the system, reads nothing and does not call `dealloc`. `dealloc` ignores a null
+pointer or a zero length.
 
 ```
 rows: same size and order as the input rows blob; only components named in `writes` are applied
@@ -157,7 +160,7 @@ size `[120, 10]`, background `#00000080`, radius 2.
 
 | Import | Signature | Meaning |
 |---|---|---|
-| `log` | `(level: u32, ptr: u32, len: u32)` | Level 0 error, 1 warn, 2 info, 3 debug. UTF-8 text. |
+| `log` | `(level: u32, ptr: u32, len: u32)` | Level 0 error, 1 warn, 2 info, 3 debug. UTF-8 text. A message is cut at 8192 bytes, at most 1000 are kept until the host collects them (the rest are counted and reported in one final warning), and the bytes cost fuel. |
 | `time_seconds` | `() -> f64` | Seconds since the game started (the runtime's `Time` resource). |
 | `delta_seconds` | `() -> f32` | Seconds since the previous frame; equals the `dt` passed to every system that frame. |
 | `random_u32` | `() -> u32` | Next number from the runtime's PRNG (splitmix64, high 32 bits). Same seed gives the same sequence (`GameRuntime::set_seed`); the default seed is fixed, so runs are reproducible unless the seed is changed. |
@@ -204,8 +207,11 @@ Size convention for `-2`: call `storage_read` again with `out_cap = 0` (`out_ptr
 Nothing is written, and the return value is the value's size (or `-1`, `-3`, `-6` as above); then
 allocate that many bytes and read again. The value can change between the two calls only if the
 module itself wrote in between; calls within one system run are not interleaved with the host.
-A pointer range outside the module's memory traps, as for `mouse_position`. Writes take effect
+Lengths are checked before any byte is copied (a key over 128 bytes gives `-3`, a value over 1 MiB gives `-4`), and the bytes copied cost fuel (1 per byte). A pointer range outside the module's memory traps, as for `mouse_position`. Writes take effect
 at once; the host does not buffer them until the end of the frame.
+
+A module may declare one linear memory, at most 4 tables of at most 100000 elements in total
+each, and is instantiated once; more is refused at load.
 
 ### Key codes
 

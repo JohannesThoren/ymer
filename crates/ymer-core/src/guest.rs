@@ -659,7 +659,12 @@ pub fn abi_alloc(len: u32) -> u32 {
 ///
 /// # Safety
 /// `ptr`/`len` måste komma från `abi_alloc` eller [`leak_blob`] och bara frigöras en gång.
+/// En nollpekare eller längd 0 (till exempel resultatet 0 från ett misslyckat system) är
+/// ingen bloc och ignoreras.
 pub unsafe fn abi_dealloc(ptr: u32, len: u32) {
+    if ptr == 0 || len == 0 {
+        return;
+    }
     let s = std::ptr::slice_from_raw_parts_mut(ptr as usize as *mut u8, len as usize);
     drop(unsafe { Box::from_raw(s) });
 }
@@ -1003,6 +1008,15 @@ macro_rules! declare_module {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dealloc_ignores_a_null_or_empty_block() {
+        // Used to be `Box::from_raw(null)`: undefined behaviour.
+        unsafe {
+            abi_dealloc(0, 0);
+            abi_dealloc(0, 16);
+        }
+    }
 
     fn le(v: u32) -> [u8; 4] {
         v.to_le_bytes()

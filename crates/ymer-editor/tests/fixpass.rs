@@ -302,3 +302,40 @@ mod f7_build {
         assert!(gui.state().status().starts_with("Build succeeded"), "{}", gui.state().status());
     }
 }
+
+// ------------------------------------------------------------------ F11
+
+mod f11 {
+    use ymer_editor::gui::{describe_system, systems_for_entity, systems_needing_one};
+    use ymer_script::Description;
+
+    fn schema() -> Description {
+        Description::from_json(
+            br#"{"components":[{"name":"Tag","fields":[],"default":{}}],"systems":[{"id":0,"name":"tick"}]}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_system_without_components_skips_entities_without_module_components() {
+        let schema = schema();
+        assert!(systems_for_entity(&schema, &[]).is_empty());
+        assert!(systems_for_entity(&schema, &["Transform", "Sprite", "Name"]).is_empty());
+    }
+
+    #[test]
+    fn a_system_without_components_runs_once_the_entity_has_a_module_component() {
+        let schema = schema();
+        let found = systems_for_entity(&schema, &["Transform", "Tag"]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(describe_system(&found[0]), "tick - no components");
+    }
+
+    #[test]
+    fn adding_a_module_component_is_what_such_a_system_needs() {
+        let schema = schema();
+        let near = systems_needing_one(&schema, &["Transform"]);
+        assert_eq!(near.len(), 1);
+        assert_eq!(near[0].missing, ["a module component"]);
+    }
+}

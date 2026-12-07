@@ -142,9 +142,12 @@ fn systems_needing_one_names_the_single_missing_component() {
 }
 
 #[test]
-fn a_system_without_components_applies_to_every_entity() {
-    let schema = schema(r#"{"components":[],"systems":[{"id":0,"name":"tick"}]}"#);
-    let found = systems_for_entity(&schema, &["Transform"]);
+fn a_system_without_components_applies_to_entities_with_a_module_component() {
+    let schema = schema(
+        r#"{"components":[{"name":"Tag","fields":[],"default":{}}],"systems":[{"id":0,"name":"tick"}]}"#,
+    );
+    assert!(systems_for_entity(&schema, &["Transform"]).is_empty());
+    let found = systems_for_entity(&schema, &["Transform", "Tag"]);
     assert_eq!(found.len(), 1);
     assert_eq!(describe_system(&found[0]), "tick - no components");
 }

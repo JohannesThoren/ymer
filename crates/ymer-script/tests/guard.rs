@@ -130,3 +130,25 @@ fn a_huge_table_is_refused_at_load() {
     eprintln!("{msg}");
     assert!(msg.to_lowercase().contains("table") || msg.to_lowercase().contains("limit"), "{msg}");
 }
+
+#[test]
+fn a_system_that_returns_zero_is_a_clear_failure_and_dealloc_never_sees_a_null_block() {
+    // The guest returns 0 after failing; its dealloc traps on a null pointer, like a
+    // `Box::from_raw(null)` would be UB. The error must name the system, not blame dealloc.
+    let wat = String::from_utf8(module("", 2, "")).unwrap();
+    let wat = wat
+        .replace(
+            r#"(func (export "dealloc") (param i32 i32))"#,
+            r#"(func (export "dealloc") (param $p i32) (param i32) (if (i32.eqz (local.get $p)) (then unreachable)))"#,
+        )
+        .replace(
+            "(i64.or (i64.shl (i64.extend_i32_u (local.get $ptr)) (i64.const 32))\n            (i64.extend_i32_u (i32.add (local.get $len) (i32.const 4))))))",
+            "(i64.const 0)))",
+        );
+    assert!(wat.contains("(i64.const 0)))"));
+    let mut m = GameModule::load(wat.as_bytes()).unwrap();
+    let err = run(&mut m).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("probe") && msg.contains("failed"), "{msg}");
+    assert!(!msg.contains("dealloc"), "{msg}");
+}

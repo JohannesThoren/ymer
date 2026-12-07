@@ -4,9 +4,13 @@
 //! The rule is the one in `docs/abi.md`: a system's rows hold only entities
 //! that have every component the system reads or writes, engine components
 //! (`Transform`, `Sprite`) included. A system that names no component runs on
-//! every entity.
+//! the entities that have at least one module component (the runtime feeds it
+//! only entities with a `DynamicComponent`), not on plain entities.
 
 use ymer_script::Description;
+
+/// What a system without components lacks on an entity without module components.
+const ANY_MODULE_COMPONENT: &str = "a module component";
 
 /// One system and how it relates to an entity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +53,12 @@ fn matches(schema: &Description, entity_components: &[&str]) -> Vec<SystemMatch>
         .iter()
         .map(|system| {
             let mut missing: Vec<String> = Vec::new();
+            if system.reads.is_empty()
+                && system.writes.is_empty()
+                && !entity_components.iter().any(|n| schema.component_index(n).is_some())
+            {
+                missing.push(ANY_MODULE_COMPONENT.to_string());
+            }
             for name in system.reads.iter().chain(system.writes.iter()) {
                 if !entity_components.contains(&name.as_str()) && !missing.contains(name) {
                     missing.push(name.clone());

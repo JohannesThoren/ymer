@@ -147,9 +147,12 @@ impl GameModule {
 
     /// Kör system `id` med en rows-blob (se [`crate::rows`]).
     pub fn run_system(&mut self, id: u32, dt: f32, rows: &[u8]) -> Result<SystemOutput> {
-        self.description
+        let name = self
+            .description
             .system(id)
-            .with_context(|| format!("modulen har inget system med id {id}"))?;
+            .with_context(|| format!("modulen har inget system med id {id}"))?
+            .name
+            .clone();
         let in_len = u32::try_from(rows.len()).context("rows-blobben är för stor")?;
         let ptr = self.guest.alloc(in_len)?;
         self.guest.write_memory(ptr, rows)?;
@@ -158,6 +161,12 @@ impl GameModule {
         let freed = self.guest.dealloc(ptr, in_len);
         let packed = packed?;
         freed?;
+        // 0 är gästens svar på ett fel (den loggar orsaken); ingen bloc att läsa eller frigöra.
+        if packed == 0 {
+            bail!(
+                "system {id} ({name:?}) failed inside the module (the reason is in the module's log)"
+            );
+        }
         let (optr, olen) = unpack(packed);
         let blob = self.guest.read_memory(optr, olen)?;
         self.guest.dealloc(optr, olen)?;
