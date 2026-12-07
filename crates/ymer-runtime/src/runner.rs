@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use ymer_core::AssetSource;
+use ymer_mod::ModPack;
 use ymer_pak::{LooseFiles, PakArchive};
 use ymer_render::{Assets, Renderer};
 
@@ -65,6 +66,17 @@ pub fn apply_mods(
     exe_dir: &Path,
     no_mods: bool,
 ) -> Result<(Arc<dyn AssetSource>, Vec<String>)> {
+    let (source, packs) = apply_mods_packs(base, exe_dir, no_mods)?;
+    Ok((source, packs.iter().map(|p| p.manifest.id.clone()).collect()))
+}
+
+/// Som [`apply_mods`], men returnerar själva paketen. Skicka dem till
+/// `GameRuntime::load_with_mods` så att mods med kod får sina moduler laddade.
+pub fn apply_mods_packs(
+    base: Arc<dyn AssetSource>,
+    exe_dir: &Path,
+    no_mods: bool,
+) -> Result<(Arc<dyn AssetSource>, Vec<ModPack>)> {
     if no_mods {
         log::info!("mods disabled (--no-mods)");
         return Ok((base, Vec::new()));
@@ -77,10 +89,10 @@ pub fn apply_mods(
     if packs.is_empty() {
         return Ok((base, Vec::new()));
     }
-    let ids: Vec<String> = packs.iter().map(|p| p.manifest.id.clone()).collect();
+    let ids: Vec<&str> = packs.iter().map(|p| p.manifest.id.as_str()).collect();
     log::info!("{} mod(s) loaded: {}", ids.len(), ids.join(", "));
-    let overlay = OverlayAssets::new(base, packs, &protected_paths(&manifest));
-    Ok((Arc::new(overlay), ids))
+    let overlay = OverlayAssets::new(base, packs.clone(), &protected_paths(&manifest));
+    Ok((Arc::new(overlay), packs))
 }
 
 /// Läser alla PNG-texturer och `.glb`-modeller i `source` in i renderaren. Mesh- och

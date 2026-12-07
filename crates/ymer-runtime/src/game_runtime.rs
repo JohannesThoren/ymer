@@ -15,10 +15,11 @@ use ymer_core::keys;
 use ymer_core::{
     AssetSource, ConsoleLog, GlobalTransform, Input, LogLevel, Sprite, Time, Transform,
 };
+use ymer_mod::ModPack;
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
 use ymer_script::rows::{RowsBuilder, parse_rows};
 use ymer_script::{
-    Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, StorageFault, SystemDesc, UiInput,
+    Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, Limits, StorageFault, SystemDesc, UiInput,
     encode_ui_input,
 };
 use ymer_ui::Document;
@@ -241,6 +242,17 @@ struct FrameHost {
     input: Input,
     rng: Arc<AtomicU64>,
     storage: SharedStorage,
+    /// Prepended to every storage key: a mod module's keys live under `mod.<id>.`.
+    key_prefix: Option<String>,
+}
+
+impl FrameHost {
+    fn key(&self, key: &str) -> String {
+        match &self.key_prefix {
+            Some(prefix) => format!("{prefix}{key}"),
+            None => key.to_string(),
+        }
+    }
 }
 
 /// The runtime's storage, shared with the host snapshot of each frame.
@@ -254,16 +266,20 @@ fn storage_lock(storage: &SharedStorage) -> std::sync::MutexGuard<'_, Box<dyn St
 
 impl HostApi for FrameHost {
     fn storage_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageFault> {
-        storage_lock(&self.storage).read(key).map_err(|e| fault(&e))
+        storage_lock(&self.storage)
+            .read(&self.key(key))
+            .map_err(|e| fault(&e))
     }
     fn storage_write(&mut self, key: &str, value: &[u8]) -> Result<(), StorageFault> {
+        let key = self.key(key);
         storage_lock(&self.storage)
-            .write(key, value)
+            .write(&key, value)
             .map_err(|e| fault(&e))
     }
     fn storage_remove(&mut self, key: &str) -> Result<bool, StorageFault> {
+        let key = self.key(key);
         storage_lock(&self.storage)
-            .remove(key)
+            .remove(&key)
             .map_err(|e| fault(&e))
     }
     fn time_seconds(&self) -> f64 {
@@ -312,13 +328,39 @@ enum Column {
     Sprite,
 }
 
+/// Namnen i världen för en moduls komponenter, efter modulens komponentindex. Spelmodulens
+/// komponenter heter som de deklareras; en modmoduls egna blir `<mod-id>/<Namn>`, och dess
+/// `game:<Namn>` pekar på spelets `<Namn>`.
+struct Names(Vec<String>);
+
+impl Names {
+    fn game(desc: &ymer_script::Description) -> Names {
+        Names(desc.components.iter().map(|c| c.name.clone()).collect())
+    }
+
+    fn of_mod(id: &str, desc: &ymer_script::Description) -> Names {
+        Names(
+            desc.components
+                .iter()
+                .map(|c| match c.name.strip_prefix(GAME_PREFIX) {
+                    Some(game) => game.to_string(),
+                    None => format!("{id}/{}", c.name),
+                })
+                .collect(),
+        )
+    }
+}
+
+/// En modmodul deklarerar spelets `public`-komponent `Namn` som `game:Namn`.
+const GAME_PREFIX: &str = "game:";
+
 impl Column {
-    fn of(desc: &ymer_script::Description, id: usize) -> Result<Column> {
+    fn of(desc: &ymer_script::Description, names: &Names, id: usize) -> Result<Column> {
         let comp = desc
             .component(id)
             .with_context(|| format!("okänt komponent-id {id}"))?;
         if id & ENGINE_COMPONENT_FLAG as usize == 0 {
-            return Ok(Column::Module(comp.name.clone()));
+            return Ok(Column::Module(names.0[id].clone()));
         }
         match comp.name.as_str() {
             "Transform" => Ok(Column::Transform),
@@ -353,11 +395,45 @@ pub struct GameRuntime {
     /// Modulens UI-träd och klicken på väg tillbaka; delas med [`GameUiView`].
     ui: SharedUi,
     storage: SharedStorage,
+    /// Modmoduler som körs, i mod-id-ordning.
+    mods: Vec<ModInstance>,
+    /// En rad per mod med modul (laddad eller avstängd), i mod-id-ordning.
+    mod_reports: Vec<ModLoadReport>,
+}
+
+/// Läget för en modmodul.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModState {
+    Loaded,
+    /// Avstängd, med orsaken (den nämner modet).
+    Disabled(String),
+}
+
+/// Vad som hände med ett mods modul vid laddning eller senare.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModLoadReport {
+    pub id: String,
+    pub state: ModState,
+}
+
+struct ModInstance {
+    id: String,
+    module: GameModule,
+    names: Names,
 }
 
 impl GameRuntime {
-    /// Läser `game.ron`, modulen och startscenen ur `source`.
+    /// Läser `game.ron`, modulen och startscenen ur `source`, utan mods.
     pub fn load(source: Arc<dyn AssetSource>) -> Result<GameRuntime> {
+        Self::load_with_mods(source, &[])
+    }
+
+    /// Som [`GameRuntime::load`], men laddar också modmodulerna i `mods` (se
+    /// [`GameRuntime::load_mods`]) *före* startscenen, så att den får innehålla modens
+    /// komponenter (`<mod-id>/<Namn>`). En modul som inte går att ladda stänger bara av
+    /// sig själv; se [`GameRuntime::mod_status`]. Mods ska redan ligga i `source` som
+    /// filer (`OverlayAssets`); här läses bara deras moduler.
+    pub fn load_with_mods(source: Arc<dyn AssetSource>, mods: &[ModPack]) -> Result<GameRuntime> {
         let text = source
             .read_to_string(MANIFEST_FILE)
             .with_context(|| format!("kunde inte läsa {MANIFEST_FILE}"))?;
@@ -372,6 +448,11 @@ impl GameRuntime {
         let mut registry = TypeRegistry::new();
         register_builtin_types(&mut registry);
         for component in &module.description().components {
+            ensure!(
+                !component.name.contains(['/', ':']),
+                "komponentnamnet {:?} i spelmodulen får inte innehålla '/' eller ':' (reserverade för mods)",
+                component.name
+            );
             let json = serde_json::to_value(component)?;
             registry
                 .register_dynamic_json(&json)
@@ -383,13 +464,7 @@ impl GameRuntime {
         world.insert_resource(Input::default());
         world.insert_resource(ConsoleLog::default());
 
-        let scene = Scene::load_from(source.as_ref(), &manifest.start_scene)
-            .with_context(|| format!("kunde inte läsa startscenen {:?}", manifest.start_scene))?;
-        scene
-            .spawn_into(&mut world, &registry)
-            .with_context(|| format!("kunde inte spawna startscenen {:?}", manifest.start_scene))?;
-
-        Ok(GameRuntime {
+        let mut runtime = GameRuntime {
             manifest,
             rng: Arc::new(AtomicU64::new(DEFAULT_SEED)),
             module,
@@ -398,7 +473,166 @@ impl GameRuntime {
             source,
             ui: Arc::new(Mutex::new(UiShared::default())),
             storage: Arc::new(Mutex::new(Box::new(MemoryStorage::new()))),
+            mods: Vec::new(),
+            mod_reports: Vec::new(),
+        };
+        runtime.load_mods(mods);
+
+        let start = runtime.manifest.start_scene.clone();
+        let scene = Scene::load_from(runtime.source.as_ref(), &start)
+            .with_context(|| format!("kunde inte läsa startscenen {start:?}"))?;
+        scene
+            .spawn_into(&mut runtime.world, &runtime.registry)
+            .with_context(|| format!("kunde inte spawna startscenen {start:?}"))?;
+        Ok(runtime)
+    }
+
+    /// Laddar modmodulerna i `mods` (de utan `module` i `mod.json` är bara data och hoppas
+    /// över), i mod-id-ordning, var och en i en egen sandlåda med standardgränser. Se
+    /// `docs/mods.md`, "Mods with code". En modul som inte går att ladda loggas som fel,
+    /// stängs av och påverkar varken spelet eller andra mods. Returnerar en rapport per
+    /// mod med modul.
+    pub fn load_mods(&mut self, mods: &[ModPack]) -> Vec<ModLoadReport> {
+        self.load_mods_with_limits(mods, Limits::default())
+    }
+
+    /// Som [`GameRuntime::load_mods`] med egna gränser (bränsle och minne per anrop).
+    pub fn load_mods_with_limits(
+        &mut self,
+        mods: &[ModPack],
+        limits: Limits,
+    ) -> Vec<ModLoadReport> {
+        let mut packs: Vec<&ModPack> = mods
+            .iter()
+            .filter(|p| p.manifest.module.is_some())
+            .collect();
+        packs.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+        let mut reports = Vec::new();
+        for pack in packs {
+            let id = &pack.manifest.id;
+            let result = if self.mod_reports.iter().any(|r| &r.id == id) {
+                Err(anyhow::anyhow!(
+                    "a module for this mod id is already loaded"
+                ))
+            } else {
+                self.load_one_mod(pack, limits)
+            };
+            let state = match result {
+                Ok(instance) => {
+                    log::info!("mod {id}: module loaded");
+                    self.mods.push(instance);
+                    ModState::Loaded
+                }
+                Err(err) => {
+                    let why = format!("mod {id}: {err:#}");
+                    log::error!("{why} (the mod's module is disabled)");
+                    ModState::Disabled(why)
+                }
+            };
+            let report = ModLoadReport {
+                id: id.clone(),
+                state,
+            };
+            // Ett upprepat id lämnar den första rapporten orörd.
+            if !self.mod_reports.iter().any(|r| &r.id == id) {
+                self.mod_reports.push(report.clone());
+            }
+            reports.push(report);
+        }
+        self.mods.sort_by(|a, b| a.id.cmp(&b.id));
+        self.mod_reports.sort_by(|a, b| a.id.cmp(&b.id));
+        reports
+    }
+
+    /// Läget för varje mods modul (laddad eller avstängd, med orsak), i mod-id-ordning.
+    /// Mods utan modul finns inte med.
+    pub fn mod_status(&self) -> &[ModLoadReport] {
+        &self.mod_reports
+    }
+
+    fn load_one_mod(&mut self, pack: &ModPack, limits: Limits) -> Result<ModInstance> {
+        let id = &pack.manifest.id;
+        let path = pack
+            .manifest
+            .module
+            .as_deref()
+            .context("mod.json has no module")?;
+        // Bara modets egna filer: ett annat mod kan inte skugga modulen.
+        let wasm = pack
+            .files
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, bytes)| bytes.as_slice())
+            .with_context(|| format!("the module file {path:?} is not in the mod"))?;
+        let module = GameModule::load_with_limits(wasm, limits)
+            .with_context(|| format!("could not load the module {path:?}"))?;
+
+        // Granska allt innan något registreras.
+        let desc = module.description();
+        let game = self.module.description();
+        for component in &desc.components {
+            if let Some(name) = component.name.strip_prefix(GAME_PREFIX) {
+                let theirs = game
+                    .components
+                    .iter()
+                    .find(|c| c.name == name)
+                    .with_context(|| {
+                        format!(
+                            "it uses the game component {name:?}, which the game does not declare"
+                        )
+                    })?;
+                ensure!(
+                    theirs.public,
+                    "it uses the game component {name:?}, which is not public \
+                     (the game must mark it \"public\": true in its description)"
+                );
+                ensure!(
+                    theirs.fields == component.fields,
+                    "its declaration of the game component {name:?} has a different schema than the game's"
+                );
+            } else {
+                ensure!(
+                    !component.name.contains(['/', ':']),
+                    "the component name {:?} may not contain '/' or ':'",
+                    component.name
+                );
+            }
+        }
+        let names = Names::of_mod(id, desc);
+        for (component, world_name) in desc.components.iter().zip(&names.0) {
+            if component.name.starts_with(GAME_PREFIX) {
+                continue;
+            }
+            ensure!(
+                self.registry.get(world_name).is_none(),
+                "the component {world_name:?} is already registered"
+            );
+        }
+        for (component, world_name) in desc.components.iter().zip(&names.0) {
+            if component.name.starts_with(GAME_PREFIX) {
+                continue;
+            }
+            let mut json = serde_json::to_value(component)?;
+            json["name"] = serde_json::Value::String(world_name.clone());
+            self.registry
+                .register_dynamic_json(&json)
+                .with_context(|| format!("the component {:?}", component.name))?;
+        }
+        Ok(ModInstance {
+            id: id.clone(),
+            module,
+            names,
         })
+    }
+
+    /// Stänger av modet `index` i `self.mods` efter ett fel under körning.
+    fn disable_mod(&mut self, index: usize, why: String) {
+        let instance = self.mods.remove(index);
+        let why = format!("mod {}: {why}", instance.id);
+        log::error!("{why} (the mod's module is disabled)");
+        if let Some(report) = self.mod_reports.iter_mut().find(|r| r.id == instance.id) {
+            report.state = ModState::Disabled(why);
+        }
     }
 
     /// Replaces the storage behind the module's `storage_*` imports. The default is a
@@ -502,23 +736,61 @@ impl GameRuntime {
 
     fn run_frame(&mut self, dt: f32) -> Result<()> {
         // En ögonblicksbild per bildruta: alla system ser samma tid och samma indata.
-        let host = FrameHost {
-            time: f64::from(self.world.resource::<Time>().elapsed_seconds()),
+        let time = f64::from(self.world.resource::<Time>().elapsed_seconds());
+        let input = self.world.resource::<Input>().clone();
+        let host = |key_prefix: Option<String>| FrameHost {
+            time,
             delta: dt,
-            input: self.world.resource::<Input>().clone(),
+            input: input.clone(),
             rng: Arc::clone(&self.rng),
             storage: Arc::clone(&self.storage),
+            key_prefix,
         };
-        self.module.set_host(Box::new(host));
+        self.module.set_host(Box::new(host(None)));
         let mut systems: Vec<SystemDesc> = self.module.description().systems.clone();
         systems.sort_by_key(|s| s.id);
+        let names = Names::game(self.module.description());
         for sys in &systems {
-            let result = self.run_one(sys, dt);
-            self.drain_logs();
+            let result = run_one(&mut self.world, &mut self.module, &names, sys, dt);
+            drain_logs(&mut self.world, &mut self.module, "module");
             result.with_context(|| format!("systemet {:?} (id {})", sys.name, sys.id))?;
         }
+
+        // Modmoduler efter spelets, i mod-id-ordning. Ett fel stänger av just den modulen.
+        let mut failed = Vec::new();
+        for (index, instance) in self.mods.iter_mut().enumerate() {
+            let prefix = format!("mod.{}.", instance.id);
+            instance.module.set_host(Box::new(host(Some(prefix))));
+            let mut systems: Vec<SystemDesc> = instance.module.description().systems.clone();
+            systems.sort_by_key(|s| s.id);
+            for sys in &systems {
+                let result = run_one(
+                    &mut self.world,
+                    &mut instance.module,
+                    &instance.names,
+                    sys,
+                    dt,
+                );
+                drain_logs(
+                    &mut self.world,
+                    &mut instance.module,
+                    &format!("mod:{}", instance.id),
+                );
+                if let Err(err) = result {
+                    failed.push((
+                        index,
+                        format!("system {:?} (id {}): {err:#}", sys.name, sys.id),
+                    ));
+                    break;
+                }
+            }
+        }
+        for (index, why) in failed.into_iter().rev() {
+            self.disable_mod(index, why);
+        }
+
         let ui = self.run_ui(dt);
-        self.drain_logs();
+        drain_logs(&mut self.world, &mut self.module, "module");
         ui
     }
 
@@ -591,220 +863,219 @@ impl GameRuntime {
     pub fn set_ui_viewport(&mut self, size: [f32; 2]) {
         lock(&self.ui).viewport = Some(size);
     }
+}
 
-    fn run_one(&mut self, sys: &SystemDesc, dt: f32) -> Result<()> {
-        let desc = self.module.description().clone();
-        let columns = desc.system_columns(sys)?;
-        let cols: Vec<Column> = columns
-            .iter()
-            .map(|&id| Column::of(&desc, id))
-            .collect::<Result<_>>()?;
+fn run_one(
+    world: &mut World,
+    module: &mut GameModule,
+    names: &Names,
+    sys: &SystemDesc,
+    dt: f32,
+) -> Result<()> {
+    let desc = module.description().clone();
+    let columns = desc.system_columns(sys)?;
+    let cols: Vec<Column> = columns
+        .iter()
+        .map(|&id| Column::of(&desc, names, id))
+        .collect::<Result<_>>()?;
 
-        // Handle-tabell i Entity-ordning, så att ordningen är stabil mellan körningar.
-        // Utan kolumner gäller som förut: entiteter med dynamiska komponenter.
-        let mut handles: Vec<Entity> = self
-            .world
-            .iter_entities()
-            .filter(|e| {
-                if cols.is_empty() {
-                    return e.contains::<DynamicComponent>();
-                }
-                cols.iter().all(|c| match c {
-                    Column::Module(name) => e
-                        .get::<DynamicComponent>()
-                        .is_some_and(|dc| dc.get(name).is_some()),
-                    Column::Transform => e.contains::<Transform>(),
-                    Column::Sprite => e.contains::<Sprite>(),
-                })
+    // Handle-tabell i Entity-ordning, så att ordningen är stabil mellan körningar.
+    // Utan kolumner gäller som förut: entiteter med dynamiska komponenter.
+    let mut handles: Vec<Entity> = world
+        .iter_entities()
+        .filter(|e| {
+            if cols.is_empty() {
+                return e.contains::<DynamicComponent>();
+            }
+            cols.iter().all(|c| match c {
+                Column::Module(name) => e
+                    .get::<DynamicComponent>()
+                    .is_some_and(|dc| dc.get(name).is_some()),
+                Column::Transform => e.contains::<Transform>(),
+                Column::Sprite => e.contains::<Sprite>(),
             })
-            .map(|e| e.id())
-            .collect();
-        handles.sort();
+        })
+        .map(|e| e.id())
+        .collect();
+    handles.sort();
 
-        let mut builder = RowsBuilder::new();
-        let mut payload_size = 0;
-        for (handle, &entity) in handles.iter().enumerate() {
-            let e = self.world.entity(entity);
-            let mut payload = Vec::new();
-            for (col, &id) in cols.iter().zip(&columns) {
-                match col {
-                    Column::Module(name) => {
-                        let comp = desc.component(id).context("komponent saknas")?;
-                        let dc = e
-                            .get::<DynamicComponent>()
-                            .context("entiteten förlorade sina dynamiska komponenter")?;
-                        let fields = dc.get(name).context("komponent saknas")?;
-                        codec::encode_component(comp, fields, &mut payload)?;
-                    }
-                    Column::Transform => codec::encode_transform(
-                        e.get::<Transform>().context("Transform saknas")?,
-                        &mut payload,
-                    ),
-                    Column::Sprite => codec::encode_sprite(
-                        e.get::<Sprite>().context("Sprite saknas")?,
-                        &mut payload,
-                    ),
+    let mut builder = RowsBuilder::new();
+    let mut payload_size = 0;
+    for (handle, &entity) in handles.iter().enumerate() {
+        let e = world.entity(entity);
+        let mut payload = Vec::new();
+        for (col, &id) in cols.iter().zip(&columns) {
+            match col {
+                Column::Module(name) => {
+                    let comp = desc.component(id).context("komponent saknas")?;
+                    let dc = e
+                        .get::<DynamicComponent>()
+                        .context("entiteten förlorade sina dynamiska komponenter")?;
+                    let fields = dc.get(name).context("komponent saknas")?;
+                    codec::encode_component(comp, fields, &mut payload)?;
+                }
+                Column::Transform => codec::encode_transform(
+                    e.get::<Transform>().context("Transform saknas")?,
+                    &mut payload,
+                ),
+                Column::Sprite => {
+                    codec::encode_sprite(e.get::<Sprite>().context("Sprite saknas")?, &mut payload)
                 }
             }
-            payload_size = payload.len();
-            builder.push(handle as u32, &payload)?;
         }
-        if handles.is_empty() {
-            payload_size = columns
-                .iter()
-                .map(|&i| desc.component(i).map_or(0, |c| c.size_bytes()))
-                .sum();
-        }
-        let input = builder.finish();
+        payload_size = payload.len();
+        builder.push(handle as u32, &payload)?;
+    }
+    if handles.is_empty() {
+        payload_size = columns
+            .iter()
+            .map(|&i| desc.component(i).map_or(0, |c| c.size_bytes()))
+            .sum();
+    }
+    let input = builder.finish();
 
-        let output = self.module.run_system(sys.id, dt, &input)?;
+    let output = module.run_system(sys.id, dt, &input)?;
 
-        // Validera allt innan världen ändras.
-        let rows = parse_rows(&output.rows, payload_size)?;
-        ensure!(rows.len() == handles.len(), "modulen ändrade antalet rader");
-        let mut row_updates = Vec::new();
-        for (handle, (id, payload)) in rows.iter().enumerate() {
-            ensure!(
-                *id as usize == handle,
-                "modulen ändrade entitets-id på rad {handle} till {id}"
-            );
-            let mut at = 0;
-            for (col, &cid) in cols.iter().zip(&columns) {
-                let comp = desc.component(cid).context("komponent saknas")?;
-                let size = comp.size_bytes();
-                let bytes = &payload[at..at + size];
-                if sys.writes.contains(&comp.name) {
-                    row_updates.push((
-                        handle,
-                        match col {
-                            Column::Module(name) => RowUpdate::Module(
-                                name.clone(),
-                                codec::decode_component(comp, bytes)?,
-                            ),
-                            Column::Transform => {
-                                RowUpdate::Transform(codec::decode_transform(bytes)?)
-                            }
-                            // Texturen följer med: den finns inte i ABI:t, så den läses från entiteten.
-                            Column::Sprite => {
-                                let texture = self
-                                    .world
-                                    .get::<Sprite>(handles[handle])
-                                    .map(|s| s.texture.clone())
-                                    .unwrap_or_default();
-                                RowUpdate::Sprite(codec::decode_sprite(bytes, &texture)?)
-                            }
-                        },
-                    ));
-                }
-                at += size;
-            }
-        }
-        let mut despawns = Vec::new();
-        let mut spawns = Vec::new();
-        for command in &output.commands {
-            match command {
-                Command::Despawn { entity } => {
-                    let Some(&e) = handles.get(*entity as usize) else {
-                        bail!(
-                            "modulen försökte ta bort entitet {entity}, men bara {} skickades",
-                            handles.len()
-                        );
-                    };
-                    despawns.push(e);
-                }
-                Command::Spawn { components } => {
-                    let mut spawn = Spawn::default();
-                    for (index, bytes) in components {
-                        let comp = desc.component(*index as usize).with_context(|| {
-                            format!("spawn nämner okänt komponentindex {index}")
-                        })?;
-                        if index & ENGINE_COMPONENT_FLAG != 0 {
-                            match Column::of(&desc, *index as usize)? {
-                                Column::Transform => {
-                                    spawn.transform = Some(codec::decode_transform(bytes)?)
-                                }
-                                Column::Sprite => {
-                                    spawn.sprite = Some(codec::decode_sprite(bytes, "")?)
-                                }
-                                Column::Module(_) => {
-                                    unreachable!("motorindex ger aldrig en modulkolumn")
-                                }
-                            }
-                        } else {
-                            spawn
-                                .dynamic
-                                .insert(&comp.name, codec::decode_component(comp, bytes)?);
-                            spawn.has_dynamic = true;
+    // Validera allt innan världen ändras.
+    let rows = parse_rows(&output.rows, payload_size)?;
+    ensure!(rows.len() == handles.len(), "modulen ändrade antalet rader");
+    let mut row_updates = Vec::new();
+    for (handle, (id, payload)) in rows.iter().enumerate() {
+        ensure!(
+            *id as usize == handle,
+            "modulen ändrade entitets-id på rad {handle} till {id}"
+        );
+        let mut at = 0;
+        for (col, &cid) in cols.iter().zip(&columns) {
+            let comp = desc.component(cid).context("komponent saknas")?;
+            let size = comp.size_bytes();
+            let bytes = &payload[at..at + size];
+            if sys.writes.contains(&comp.name) {
+                row_updates.push((
+                    handle,
+                    match col {
+                        Column::Module(name) => {
+                            RowUpdate::Module(name.clone(), codec::decode_component(comp, bytes)?)
                         }
+                        Column::Transform => RowUpdate::Transform(codec::decode_transform(bytes)?),
+                        // Texturen följer med: den finns inte i ABI:t, så den läses från entiteten.
+                        Column::Sprite => {
+                            let texture = world
+                                .get::<Sprite>(handles[handle])
+                                .map(|s| s.texture.clone())
+                                .unwrap_or_default();
+                            RowUpdate::Sprite(codec::decode_sprite(bytes, &texture)?)
+                        }
+                    },
+                ));
+            }
+            at += size;
+        }
+    }
+    let mut despawns = Vec::new();
+    let mut spawns = Vec::new();
+    for command in &output.commands {
+        match command {
+            Command::Despawn { entity } => {
+                let Some(&e) = handles.get(*entity as usize) else {
+                    bail!(
+                        "modulen försökte ta bort entitet {entity}, men bara {} skickades",
+                        handles.len()
+                    );
+                };
+                despawns.push(e);
+            }
+            Command::Spawn { components } => {
+                let mut spawn = Spawn::default();
+                for (index, bytes) in components {
+                    let comp = desc
+                        .component(*index as usize)
+                        .with_context(|| format!("spawn nämner okänt komponentindex {index}"))?;
+                    if index & ENGINE_COMPONENT_FLAG != 0 {
+                        match Column::of(&desc, names, *index as usize)? {
+                            Column::Transform => {
+                                spawn.transform = Some(codec::decode_transform(bytes)?)
+                            }
+                            Column::Sprite => spawn.sprite = Some(codec::decode_sprite(bytes, "")?),
+                            Column::Module(_) => {
+                                unreachable!("motorindex ger aldrig en modulkolumn")
+                            }
+                        }
+                    } else {
+                        spawn.dynamic.insert(
+                            &names.0[*index as usize],
+                            codec::decode_component(comp, bytes)?,
+                        );
+                        spawn.has_dynamic = true;
                     }
-                    spawns.push(spawn);
                 }
+                spawns.push(spawn);
             }
         }
-
-        // Tillämpa: rader, sedan kommandon.
-        for (handle, update) in row_updates {
-            let entity = handles[handle];
-            match update {
-                RowUpdate::Module(name, fields) => {
-                    if let Some(mut dc) = self.world.get_mut::<DynamicComponent>(entity)
-                        && let Some(slot) = dc.get_mut(&name)
-                    {
-                        *slot = fields;
-                    }
-                }
-                RowUpdate::Transform(new) => {
-                    if let Some(mut t) = self.world.get_mut::<Transform>(entity)
-                        && *t != new
-                    {
-                        *t = new;
-                    }
-                }
-                RowUpdate::Sprite(new) => {
-                    if let Some(mut s) = self.world.get_mut::<Sprite>(entity)
-                        && *s != new
-                    {
-                        *s = new;
-                    }
-                }
-            }
-        }
-        for e in despawns {
-            if let Ok(entity) = self.world.get_entity_mut(e) {
-                entity.despawn();
-            }
-        }
-        for spawn in spawns {
-            let mut entity = self.world.spawn_empty();
-            // En spawn utan några komponenter ger som förut en tom DynamicComponent.
-            if spawn.has_dynamic || (spawn.transform.is_none() && spawn.sprite.is_none()) {
-                entity.insert(spawn.dynamic);
-            }
-            if let Some(t) = spawn.transform {
-                // Som vid scenladdning: GlobalTransform räknas ut av propagate_transforms.
-                entity.insert((t, GlobalTransform::default()));
-            }
-            if let Some(s) = spawn.sprite {
-                entity.insert(s);
-            }
-        }
-        Ok(())
     }
 
-    fn drain_logs(&mut self) {
-        let logs = self.module.take_logs();
-        if logs.is_empty() {
-            return;
+    // Tillämpa: rader, sedan kommandon.
+    for (handle, update) in row_updates {
+        let entity = handles[handle];
+        match update {
+            RowUpdate::Module(name, fields) => {
+                if let Some(mut dc) = world.get_mut::<DynamicComponent>(entity)
+                    && let Some(slot) = dc.get_mut(&name)
+                {
+                    *slot = fields;
+                }
+            }
+            RowUpdate::Transform(new) => {
+                if let Some(mut t) = world.get_mut::<Transform>(entity)
+                    && *t != new
+                {
+                    *t = new;
+                }
+            }
+            RowUpdate::Sprite(new) => {
+                if let Some(mut s) = world.get_mut::<Sprite>(entity)
+                    && *s != new
+                {
+                    *s = new;
+                }
+            }
         }
-        let mut console = self.world.resource_mut::<ConsoleLog>();
-        for log in logs {
-            let level = match log.level {
-                0 => LogLevel::Error,
-                1 => LogLevel::Warn,
-                2 => LogLevel::Info,
-                _ => LogLevel::Log,
-            };
-            console.push(level, log.text, "module");
+    }
+    for e in despawns {
+        if let Ok(entity) = world.get_entity_mut(e) {
+            entity.despawn();
         }
+    }
+    for spawn in spawns {
+        let mut entity = world.spawn_empty();
+        // En spawn utan några komponenter ger som förut en tom DynamicComponent.
+        if spawn.has_dynamic || (spawn.transform.is_none() && spawn.sprite.is_none()) {
+            entity.insert(spawn.dynamic);
+        }
+        if let Some(t) = spawn.transform {
+            // Som vid scenladdning: GlobalTransform räknas ut av propagate_transforms.
+            entity.insert((t, GlobalTransform::default()));
+        }
+        if let Some(s) = spawn.sprite {
+            entity.insert(s);
+        }
+    }
+    Ok(())
+}
+
+fn drain_logs(world: &mut World, module: &mut GameModule, source: &str) {
+    let logs = module.take_logs();
+    if logs.is_empty() {
+        return;
+    }
+    let mut console = world.resource_mut::<ConsoleLog>();
+    for log in logs {
+        let level = match log.level {
+            0 => LogLevel::Error,
+            1 => LogLevel::Warn,
+            2 => LogLevel::Info,
+            _ => LogLevel::Log,
+        };
+        console.push(level, log.text, source);
     }
 }

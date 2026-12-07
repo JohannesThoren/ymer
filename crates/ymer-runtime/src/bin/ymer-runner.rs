@@ -9,8 +9,8 @@ mod native {
     use std::path::PathBuf;
 
     use anyhow::Context;
-    use ymer_runtime::game_runtime::GameRuntime;
-    use ymer_runtime::runner::{DEFAULT_ARCHIVE, apply_mods, exe_dir, resolve_source};
+    use ymer_runtime::game_runtime::{GameRuntime, ModState};
+    use ymer_runtime::runner::{DEFAULT_ARCHIVE, apply_mods_packs, exe_dir, resolve_source};
     use ymer_runtime::{App, AppConfig};
 
     const HELP: &str = "\
@@ -58,10 +58,17 @@ OPTIONS:
 
         let exe = exe_dir();
         let (source, label) = resolve_source(arg.as_deref(), &exe)?;
-        let (source, _mods) = apply_mods(source, &exe, no_mods)?;
+        let (source, mods) = apply_mods_packs(source, &exe, no_mods)?;
         log::info!("loading from {label} (default archive name: {DEFAULT_ARCHIVE})");
 
-        let mut game = GameRuntime::load(source).context("could not load the game")?;
+        let mut game =
+            GameRuntime::load_with_mods(source, &mods).context("could not load the game")?;
+        for report in game.mod_status() {
+            match &report.state {
+                ModState::Loaded => log::info!("mod {}: module running", report.id),
+                ModState::Disabled(why) => log::error!("{why}"),
+            }
+        }
         game.set_storage(ymer_runtime::runner::open_storage(
             &exe,
             &game.manifest().name,
