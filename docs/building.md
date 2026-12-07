@@ -44,6 +44,12 @@ cargo run -p ymer-runtime --bin ymer-runner -- <game.pak or directory with game.
 ```
 
 Without an argument, the runner uses `game.pak` next to its own executable.
+Mods in `mods/` next to the executable are layered over the game (`--no-mods` skips
+them, see [mods.md](mods.md)). A game's persistent data (`storage_*` imports) goes to
+`saves/<game name>/` next to the executable. The runner needs a display; without one
+(`DISPLAY` and `WAYLAND_DISPLAY` unset on Linux) it loads the game, logs its name and
+exits with a window error. Everything before the window is covered by
+`ymer-runtime/tests/runner_smoke.rs`.
 
 ## Render without a window
 
@@ -79,6 +85,7 @@ Run the tests of the crate you are working on:
 cargo test -p ymer-scene
 cargo test -p ymer-editor --test export
 cargo test -p ymer-runtime --test game_runtime
+cargo test -p ymer-runtime --test game_storage
 cargo test -p ymer-script --test sandbox_e2e   # builds examples/sandbox for wasm32
 ```
 
@@ -91,6 +98,12 @@ Notable tests:
 - `ymer-editor/tests/project.rs` and `export.rs`: `project.ymer`, the CLI, a
   deterministic `game.pak`.
 - `ymer-runtime/tests/game_runtime.rs`: loading a game and stepping module systems.
+- `ymer-runtime/tests/game_storage.rs`: storage imports end to end (WAT module), key
+  sanitising, limits and persistence across two runtimes.
+- `ymer-runtime/tests/game_scene_io.rs`: `save_scene` / `load_scene` round trips,
+  including dynamic components, engine components and parent links.
+- `ymer-runtime/tests/runner_smoke.rs`: the runner path without a window (game directory,
+  mod shadowing a scene, 120 frames) and the `ymer-runner` binary's help and error paths.
 - `ymer-script/tests/sandbox_e2e.rs`: builds the sandbox module for real wasm32 and
   runs it through the host loader.
 

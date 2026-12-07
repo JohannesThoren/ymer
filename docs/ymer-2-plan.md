@@ -430,3 +430,38 @@ väljer vad som hör till 2.0.
 - UI och nät över wasm-gränsen är nya gränssnitt. De kan växa.
 - Prestanda över gränsen är ännu inte mätt.
 - Ett referensspel är litet och visar inte alla problem ett stort spel får.
+
+## Progress ledger
+
+Det som finns på grenen `ymer-2` (en rad per levererad sak, commit-hash först; skrivet 2026-12-07).
+
+- `e177458` Plan för 2.0 och `CLAUDE.md` med testreglerna.
+- `29ed09c` Steg 1: QuickJS, TypeScript, gamla editorn och spelmappen borttagna.
+- `af9a031` Modul-ABI v1 (utkast), `docs/abi.md`.
+- `0229a11` Feature `guest` i `ymer-core`: gästhjälpkod för modulerna.
+- `00c4d90` `ymer-scene`: dynamiska komponenttyper som registreras vid körning.
+- `33e003b` `UiDocument` och `UiEvents` flyttade från `ymer-core` till `ymer-runtime`.
+- `e720922` `GameManifest` (`game.ron`).
+- `cf06424` `ymer-script`: modulladdare (wasmtime, bränslegräns, rows-hjälpare).
+- `08bcfa6` `ymer-editor`: `Project` (`project.ymer`), `game_manifest`, CLI `new` och `init`.
+- `ab73aef` Export: `game.pak`, wasm-bygge och utgåvelayout.
+- `26a3ea8` `GameRuntime`: headless körning av spelmoduler.
+- `c30a61a` Referensprojektet `examples/sandbox` och e2e-test mot riktig wasm32.
+- `cbdf0eb` Runnern `ymer-runner` och `App::with_game`; `games/` borttagen.
+- `03aeca6` Editorn: GUI-skiss med `EditorState` och PNG-renderare.
+- `2495796` ABI-värdimporter: tid, delta, slump, tangentbord och mus.
+- `7bad651` README och `docs/` skrivna om på engelska för 2.0.
+- `a220332`, `28e28ef`, `53083d1` Komponenten `Script` och TypeScript-generatorn borta; CI, licenser och kommentarer städade.
+- `c86e2cb` Editorn: mjukvarurenderad vy samt Play, Stop och Export i GUI.
+- `c3836b9` ABI: motorkomponenter (`Transform`, `Sprite`) som systemkolumner och spawn-komponenter.
+- `d16f15f`, `190cfd7`, `27ed18a` Mods som lager över spelets filer (`game`- och `ymer`-fält, skyddade filer); launcher, inställningar och webbmods borttagna; `docs/mods.md`.
+- `fb8846a` Editorn: redigera scener med ångra/gör om, entitetsoperationer, spara och val i vyn.
+- `ea23a11`, `2afa03b` UI över modulgränsen (`ymer_ui`, JSON-träd, klick tillbaka); `Time` stegas av `step`; dubbel tidssteg i Play fixat.
+- `2b21ada` Editorn: kod kopplad till objekt (modulschema, lägg till och ta bort komponenter, Code-sektion).
+- `8103a01` Planen: kod till objekt i editorn.
+- `7b3f290` `ymer-ui`: text och markör vertikalt centrerade i textfält.
+- `d05690b` ABI: lagring (`storage_read`, `storage_write`, `storage_remove`), `Storage` med `FileStorage` och `MemoryStorage`, gästhjälpare.
+- `95f3556` Editorn: källmodell, Rust-markering och byggkörare för kodeditorn.
+- `989a212` `GameRuntime::save_scene` och `load_scene`.
+- `792f416` Headless rökprov av runnerns väg (spelmapp, mod som skuggar en scen, 120 bildrutor); `FileStorage` skapar sin mapp först vid första skrivningen.
+- `68ad2fb` Vyns storlek (`viewport`) når spelvyn genom konsolen och `wrap_view`; testad.

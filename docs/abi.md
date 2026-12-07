@@ -1,4 +1,4 @@
-# Module ABI v1 (host imports v2)
+# Module ABI v1 (host imports v2, storage)
 
 How the runtime (`GameRuntime`) talks to a game module: Rust compiled to
 `wasm32-unknown-unknown`. The runtime owns the world; the module owns the rules.
@@ -227,7 +227,8 @@ Guest side: `ymer_core::guest::Key`, host side: `ymer_core::keys`. The host matc
 ## Versioning
 
 Engine components in system lists and spawn commands are additive in the same way: a v1 module
-that does not name them loads and runs unchanged. Host imports are additive. `ymer_abi_version` is still `1`: a module built against v1 (only
+that does not name them loads and runs unchanged. Host imports are additive, the storage imports
+included. `ymer_abi_version` is still `1`: a module built against v1 (only
 `log`) loads and runs unchanged, and a module that uses the v2 imports above also reports
 `1`. There is no feature export; the runtime always provides every import listed here.
 A future incompatible change (changed signature, changed layout) would bump

@@ -58,6 +58,41 @@ If a module system fails (trap, out of fuel, bad output), the error is logged
 once and the module stops being stepped; the window, UI and rendering keep
 running so the error can be read.
 
+## Saves and persistent data
+
+Two separate mechanisms, both owned by the game:
+
+- **The world.** `GameRuntime::save_scene()` returns the current world as a `Scene`: every
+  entity with a component the registry knows (engine components and the module's dynamic
+  ones) and the parent links. `load_scene(scene)` replaces the scene content of the world and
+  leaves resources (`Time`, `Input`, the console log) alone. The new entities are spawned
+  first, so a scene that fails to load (a component no module registered) leaves the world
+  untouched. A game turns a `Scene` into bytes with `Scene::to_ron` and keeps them with
+  storage, below. The module's own memory is not saved; a module keeps what must survive in
+  components.
+- **Key/value storage.** The module calls the `storage_read`, `storage_write` and
+  `storage_remove` imports ([abi.md](abi.md#storage)). The host side is the `Storage` trait
+  in `ymer_runtime::storage`: `FileStorage` (one file per key in `<saves>/<game name>/`,
+  atomic writes, 1 MiB per value, 16 MiB per game, keys restricted to a safe character set)
+  and `MemoryStorage` (the default, and the only one on wasm32). `ymer-runner` installs a
+  `FileStorage` in `saves/` next to the executable with `GameRuntime::set_storage`; the
+  directory is created by the first write.
+
+## Mods
+
+`ymer-runner` layers the packs in `mods/` over the game's `AssetSource` (`OverlayAssets`,
+`ymer_runtime::mods`) before `GameRuntime::load`, so a mod can shadow scenes and assets but
+never `game.ron` or the module. See [mods.md](mods.md).
+
+## Module UI
+
+A module with the optional `ymer_ui` export describes its UI as JSON every frame. The runtime
+parses it into a `ymer-ui` document (`game_ui.rs`), `GameUiView` is the `DocumentView` the
+window draws, and button clicks go back to the module in the next frame. The view forwards
+the window size (`DocumentView::viewport`) so the module can lay out for it. A wrapper
+installed with `DocHost::wrap_view`, like the debug console layer, must forward `viewport`
+too. Format in [abi.md](abi.md#ui-export).
+
 ## The boundaries that carry everything
 
 ### The type registry
