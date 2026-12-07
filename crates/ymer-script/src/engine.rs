@@ -108,6 +108,10 @@ impl WasmtimeGuest {
             api: Box::new(NoHost),
             limits: StoreLimitsBuilder::new()
                 .memory_size(limits.max_memory_bytes)
+                .memories(1)
+                .tables(4)
+                .table_elements(100_000)
+                .instances(1)
                 .build(),
         };
         let mut store = Store::new(&engine, host);

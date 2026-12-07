@@ -114,3 +114,19 @@ fn log_entries_per_call_are_capped_and_the_drop_is_reported() {
     run(&mut m).unwrap();
     assert!(m.take_logs().len() <= 1001);
 }
+
+#[test]
+fn a_second_memory_is_refused_at_load() {
+    let err = GameModule::load(&module(r#"(memory 1)"#, 2, "")).err().expect("must fail");
+    let msg = format!("{err:#}");
+    eprintln!("{msg}");
+    assert!(msg.to_lowercase().contains("memor"), "{msg}");
+}
+
+#[test]
+fn a_huge_table_is_refused_at_load() {
+    let err = GameModule::load(&module("(table 100000000 funcref)", 2, "")).err().expect("must fail");
+    let msg = format!("{err:#}");
+    eprintln!("{msg}");
+    assert!(msg.to_lowercase().contains("table") || msg.to_lowercase().contains("limit"), "{msg}");
+}
