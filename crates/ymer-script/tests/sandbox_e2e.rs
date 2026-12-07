@@ -1,0 +1,154 @@
+//! End-to-end: the reference module `examples/sandbox`, compiled by rustc to
+//! real wasm32, loaded by the host loader. Proves that `ymer_core::guest` and
+//! `ymer-script` agree with `docs/abi.md` (the other tests use hand-written WAT).
+
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+use std::sync::OnceLock;
+use ymer_script::rows::{RowsBuilder, parse_rows};
+use ymer_script::{Command, FieldType, GameModule, Scalar};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+/// Builds the sandbox once per test run into its own target dir.
+fn sandbox_wasm() -> &'static Path {
+    static WASM: OnceLock<PathBuf> = OnceLock::new();
+    WASM.get_or_init(|| {
+        let target = std::env::var_os("SANDBOX_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp/sandbox-target"));
+        let manifest = repo_root().join("examples/sandbox/Cargo.toml");
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let out = Process::new(cargo)
+            .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+            .arg(&manifest)
+            .env("CARGO_TARGET_DIR", &target)
+            .output()
+            .expect("could not start cargo");
+        assert!(
+            out.status.success(),
+            "building the sandbox failed (is the wasm32-unknown-unknown target installed?):\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        target.join("wasm32-unknown-unknown/release/sandbox.wasm")
+    })
+}
+
+fn load() -> GameModule {
+    GameModule::load(&std::fs::read(sandbox_wasm()).unwrap()).expect("module loads")
+}
+
+fn f32s(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+fn read_f32s(b: &[u8]) -> Vec<f32> {
+    b.chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+}
+
+#[test]
+fn description_lists_components_and_systems() {
+    let m = load();
+    let d = m.description();
+    let names: Vec<&str> = d.components.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Position", "Velocity", "Lifetime"]);
+    assert_eq!(d.components[0].fields[0].ty, FieldType::Array(Scalar::F32, 3));
+    assert_eq!(d.components[2].fields[0].ty, FieldType::Scalar(Scalar::F32));
+    assert_eq!(d.components[0].size_bytes(), 12);
+
+    let systems: Vec<(u32, &str)> = d.systems.iter().map(|s| (s.id, s.name.as_str())).collect();
+    assert_eq!(systems, [(0, "movement"), (1, "lifetime")]);
+    assert_eq!(d.systems[0].reads, ["Velocity"]);
+    assert_eq!(d.systems[0].writes, ["Position"]);
+    // Column order: reads first, then writes not already read.
+    assert_eq!(d.system_columns(&d.systems[0]).unwrap(), vec![1, 0]);
+    assert_eq!(d.row_size(&d.systems[0]).unwrap(), 4 + 12 + 12);
+}
+
+#[test]
+fn movement_system_moves_positions() {
+    let mut m = load();
+    let mut rows = RowsBuilder::new();
+    // Column order: Velocity, Position.
+    let mut a = f32s(&[1.0, 2.0, -4.0]);
+    a.extend(f32s(&[10.0, 10.0, 10.0]));
+    let mut b = f32s(&[0.0, 0.0, 8.0]);
+    b.extend(f32s(&[-1.0, 0.5, 0.0]));
+    rows.push(7, &a).unwrap();
+    rows.push(9, &b).unwrap();
+    let input = rows.finish();
+
+    let out = m.run_system(0, 0.5, &input).unwrap();
+    assert!(out.commands.is_empty());
+    assert_eq!(out.rows.len(), input.len());
+    let rows = parse_rows(&out.rows, 24).unwrap();
+    assert_eq!(rows[0].0, 7);
+    assert_eq!(rows[1].0, 9);
+    assert_eq!(read_f32s(rows[0].1), [1.0, 2.0, -4.0, 10.5, 11.0, 8.0]);
+    assert_eq!(read_f32s(rows[1].1), [0.0, 0.0, 8.0, -1.0, 0.5, 4.0]);
+    assert!(m.take_logs().is_empty());
+}
+
+#[test]
+fn lifetime_system_counts_down_and_despawns() {
+    let mut m = load();
+    let mut rows = RowsBuilder::new();
+    rows.push(3, &f32s(&[2.0])).unwrap();
+    rows.push(4, &f32s(&[0.25])).unwrap();
+    let out = m.run_system(1, 0.5, &rows.finish()).unwrap();
+
+    let parsed = parse_rows(&out.rows, 4).unwrap();
+    assert_eq!(read_f32s(parsed[0].1), [1.5]);
+    assert_eq!(read_f32s(parsed[1].1), [0.0]);
+    assert_eq!(out.commands, vec![Command::Despawn { entity: 4 }]);
+}
+
+#[test]
+fn empty_rows_and_unknown_system() {
+    let mut m = load();
+    let out = m.run_system(0, 0.016, &RowsBuilder::new().finish()).unwrap();
+    assert_eq!(out.rows, 0u32.to_le_bytes());
+    assert!(out.commands.is_empty());
+    assert!(m.run_system(99, 0.0, &RowsBuilder::new().finish()).is_err());
+}
+
+#[test]
+fn repeated_runs_do_not_leak_or_corrupt() {
+    let mut m = load();
+    for _ in 0..2000 {
+        let mut rows = RowsBuilder::new();
+        rows.push(1, &f32s(&[100.0])).unwrap();
+        let out = m.run_system(1, 0.001, &rows.finish()).unwrap();
+        assert!(out.commands.is_empty());
+    }
+}
+
+/// The committed scene and the module description agree: every dynamic
+/// component in `scenes/main.scene` is declared by the compiled module.
+#[test]
+fn project_scene_loads_against_module_description() {
+    use bevy_ecs::prelude::World;
+    use ymer_scene::{DynamicComponent, DynamicValue, Scene, TypeRegistry, register_builtin_types};
+
+    let m = load();
+    let mut reg = TypeRegistry::new();
+    register_builtin_types(&mut reg);
+    for c in &m.description().components {
+        reg.register_dynamic_json(&serde_json::to_value(c).unwrap()).unwrap();
+    }
+    let root = repo_root().join("examples/sandbox");
+    let scene = Scene::load(root.join("scenes/main.scene")).unwrap();
+    let mut world = World::new();
+    let map = scene.spawn_into(&mut world, &reg).unwrap();
+    assert_eq!(map.len(), 4);
+
+    let moving = world.get::<DynamicComponent>(map[&2]).unwrap();
+    let life = moving.get("Lifetime").unwrap().get("seconds");
+    assert_eq!(life, Some(&DynamicValue::F32(3.0)));
+    assert!(moving.get("Position").is_some() && moving.get("Velocity").is_some());
+
+    let project = std::fs::read_to_string(root.join("project.ymer")).unwrap();
+    assert!(project.contains("start_scene: \"scenes/main.scene\""), "{project}");
+}

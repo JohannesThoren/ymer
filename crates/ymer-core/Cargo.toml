@@ -6,12 +6,15 @@ authors.workspace = true
 license-file.workspace = true
 
 [dependencies]
-bevy_ecs = { workspace = true }
-glam = { workspace = true }
-serde = { workspace = true }
-log = { workspace = true }
-web-time = { workspace = true }
+bevy_ecs = { workspace = true, optional = true }
+glam = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+web-time = { workspace = true, optional = true }
 
 [features]
+default = ["engine"]
+# Motorns kärntyper (tid, transformer, fysik ...). Av för rena spelmoduler.
+engine = ["dep:bevy_ecs", "dep:glam", "dep:serde", "dep:log", "dep:web-time"]
 # Gästhjälpkod för Rust-moduler (docs/abi.md). Inga extra beroenden.
 guest = []

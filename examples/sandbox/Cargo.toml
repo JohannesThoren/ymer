@@ -1,0 +1,23 @@
+[package]
+name = "sandbox"
+version = "0.1.0"
+edition = "2024"
+description = "Ymer 2.0 reference project: a tiny generic game module that exercises the guest ABI."
+publish = false
+
+# Standalone package: it is built for wasm32 by itself and must not join the
+# engine workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ymer-core = { path = "../../crates/ymer-core", default-features = false, features = ["guest"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,35 @@
+Scene(
+  entities: [
+    SceneEntity(
+      id: 1,
+      components: {},
+      dynamic: {
+        "Position": {"pos":[0.0,0.0,0.0]},
+        "Velocity": {"vel":[1.0,0.0,0.0]},
+      },
+    ),
+    SceneEntity(
+      id: 2,
+      components: {},
+      dynamic: {
+        "Lifetime": {"seconds":3.0},
+        "Position": {"pos":[0.0,2.0,0.0]},
+        "Velocity": {"vel":[0.0,-0.5,0.25]},
+      },
+    ),
+    SceneEntity(
+      id: 3,
+      components: {},
+      dynamic: {
+        "Position": {"pos":[-4.0,1.0,2.0]},
+      },
+    ),
+    SceneEntity(
+      id: 4,
+      components: {},
+      dynamic: {
+        "Lifetime": {"seconds":10.0},
+      },
+    ),
+  ],
+)

@@ -1,0 +1,12 @@
+Project(
+    format: 1,
+    name: "sandbox",
+    ymer_version: "0.1.0",
+    start_scene: "scenes/main.scene",
+    scenes_dir: "scenes",
+    textures_dir: "textures",
+    prefabs_dir: "prefabs",
+    game: Some(Game(
+        module: "build/game.wasm",
+    )),
+)
