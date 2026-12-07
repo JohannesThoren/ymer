@@ -244,3 +244,73 @@ fn key_events_feed_input_with_text_and_repeat() {
     assert_eq!(input.typed_text(), "");
     assert!(input.just_released("KeyA"));
 }
+
+/// Remembers the size `DocumentView::viewport` last reported, as a game's view does.
+struct ViewportProbe(Rc<RefCell<Option<Rect>>>);
+
+impl DocumentView for ViewportProbe {
+    fn document(&mut self, _: &mut World) -> Option<Document> {
+        None
+    }
+    fn handle(&mut self, _: &mut World, _: &Events) {}
+    fn viewport(&mut self, viewport: Rect) {
+        *self.0.borrow_mut() = Some(viewport);
+    }
+}
+
+fn world_with_input() -> World {
+    let mut w = World::new();
+    w.insert_resource(Input::default());
+    w
+}
+
+const LOGICAL: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    width: 800.0,
+    height: 450.0,
+};
+
+#[test]
+fn the_game_view_gets_the_logical_viewport() {
+    let seen = Rc::new(RefCell::new(None));
+    let mut host = DocHost::new(vec![], Box::new(ViewportProbe(seen.clone())));
+    let mut w = world_with_input();
+    host.update_with(&mut w, (1600, 900), 2.0, &MonospaceMetrics::default());
+    assert_eq!(*seen.borrow(), Some(LOGICAL));
+}
+
+#[test]
+fn the_console_layer_forwards_the_viewport_to_the_game_view() {
+    let seen = Rc::new(RefCell::new(None));
+    let mut host = DocHost::new(vec![], Box::new(ViewportProbe(seen.clone())))
+        .with_console(ymer_runtime::console::ConsoleLayer::new());
+    let mut w = world_with_input();
+    host.update_with(&mut w, (1600, 900), 2.0, &MonospaceMetrics::default());
+    assert_eq!(*seen.borrow(), Some(LOGICAL));
+}
+
+/// A wrapper installed with `wrap_view` has to forward `viewport` itself (the trait default
+/// does nothing); this one does, and the inner view still sees the size.
+#[test]
+fn a_view_wrapped_with_wrap_view_that_forwards_still_sees_the_viewport() {
+    struct Forward(Box<dyn DocumentView>);
+    impl DocumentView for Forward {
+        fn document(&mut self, w: &mut World) -> Option<Document> {
+            self.0.document(w)
+        }
+        fn handle(&mut self, w: &mut World, e: &Events) {
+            self.0.handle(w, e);
+        }
+        fn viewport(&mut self, v: Rect) {
+            self.0.viewport(v);
+        }
+    }
+    let seen = Rc::new(RefCell::new(None));
+    let mut host = DocHost::new(vec![], Box::new(ViewportProbe(seen.clone())))
+        .with_console(ymer_runtime::console::ConsoleLayer::new());
+    host.wrap_view(|inner| Box::new(Forward(inner)));
+    let mut w = world_with_input();
+    host.update_with(&mut w, (1600, 900), 2.0, &MonospaceMetrics::default());
+    assert_eq!(*seen.borrow(), Some(LOGICAL));
+}

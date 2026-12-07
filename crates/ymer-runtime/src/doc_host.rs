@@ -232,7 +232,9 @@ impl DocHost {
         self
     }
 
-    /// Byter ut vyn mot en som omsluter den gamla (launchern lägger sig framför spelets vy).
+    /// Byter ut vyn mot en som omsluter den gamla. Omslaget måste själv vidarebefordra
+    /// [`DocumentView::viewport`] till den inre vyn (standardimplementationen gör inget), annars
+    /// får t.ex. spelmodulens UI aldrig fönstrets storlek. Konsolen (`WithConsole`) gör det.
     pub fn wrap_view(&mut self, wrap: impl FnOnce(Box<dyn DocumentView>) -> Box<dyn DocumentView>) {
         let inner = std::mem::replace(&mut self.view, Box::new(NoView));
         self.view = wrap(inner);
