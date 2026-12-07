@@ -6,7 +6,6 @@
 //! går genom registret istället för att känna till typerna.
 
 pub mod dynamic;
-pub mod typescript;
 
 pub use dynamic::{
     DynamicComponent, DynamicField, DynamicFields, DynamicSchema, DynamicValue, FieldType,
@@ -235,7 +234,7 @@ impl TypeRegistry {
 /// Registrerar motorns egna komponenter.
 pub fn register_builtin_types(registry: &mut TypeRegistry) {
     use ymer_core::{
-        Camera, Collider, EntityName, MeshInstance, RigidBody, Script, Sprite, SpriteAnimation,
+        Camera, Collider, EntityName, MeshInstance, RigidBody, Sprite, SpriteAnimation,
         Transform,
     };
 
@@ -247,8 +246,7 @@ pub fn register_builtin_types(registry: &mut TypeRegistry) {
         .register::<Sprite>("Sprite")
         .register::<SpriteAnimation>("SpriteAnimation")
         .register::<Collider>("Collider")
-        .register::<RigidBody>("RigidBody")
-        .register::<Script>("Script");
+        .register::<RigidBody>("RigidBody");
 }
 
 /// Tar bort alla entiteter som registret känner igen – alltså scenen –

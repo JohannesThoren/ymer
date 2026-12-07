@@ -76,12 +76,6 @@ physics step each frame; writing it does nothing). Collision is AABB without
 rotation. The `Gravity` resource defaults to `(0, -20, 0)`; `ymer-runner` inserts
 it if the game world has none.
 
-### `Script`
-
-A string component left over from Ymer 1. It is still registered, but no
-system in 2.0 reads it, and there is no scripting in 2.0: game logic is a Rust
-module.
-
 ### Hierarchy
 
 `ChildOf` and `Children` come from bevy_ecs. They are written to scene files as

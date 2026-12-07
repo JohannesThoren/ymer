@@ -224,8 +224,8 @@ impl Input {
 /// Var motorn läser innehåll ifrån.
 ///
 /// Editorn läser lösa filer från projektmappen; ett exporterat spel läser
-/// ur ett `.pak`-arkiv. Allt däremellan – scener, texturer, modeller,
-/// skript – går genom det här gränssnittet, så att det bara finns *en*
+/// ur ett `.pak`-arkiv. Allt däremellan – scener, texturer, modeller
+/// – går genom det här gränssnittet, så att det bara finns *en*
 /// kodväg att testa. Två vägar hade gett buggar som bara uppstår i
 /// exporterade spel, vilket är den värsta sorten.
 pub trait AssetSource: Send + Sync {
@@ -420,7 +420,7 @@ pub struct TextureId(pub u32);
 pub struct MeshInstance {
     pub mesh: String,
     // Inget skip_serializing_if: fältet måste synas i default-instansen,
-    // annars saknas det i de genererade TypeScript-typerna.
+    // annars saknas det i det dynamiska schemat.
     #[serde(default)]
     pub texture: String,
     pub color: Color,
@@ -451,18 +451,6 @@ impl Default for MeshInstance {
             texture: String::new(),
             color: Color::WHITE,
         }
-    }
-}
-
-/// Kopplar ett skript till en entitet. Strängen är sökvägen till .ts-filen
-/// relativt assets/scripts. Skript körs som system: alla entiteter med samma
-/// skript uppdateras i ett enda anrop.
-#[derive(Component, Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Script(pub String);
-
-impl Script {
-    pub fn new(path: impl Into<String>) -> Self {
-        Self(path.into())
     }
 }
 

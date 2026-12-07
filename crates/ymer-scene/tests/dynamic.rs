@@ -201,6 +201,26 @@ fn unregistered_dynamic_name_in_scene_is_error() {
     assert!(err.contains("Ghost"), "{err}");
 }
 
+/// Ymer 1-scener kan innehålla komponenten `Script`, som inte finns längre.
+/// Den hoppas över med en varning; resten av entiteten laddas som vanligt.
+#[test]
+fn legacy_script_component_is_skipped_and_others_load() {
+    let reg = registry();
+    assert!(reg.get("Script").is_none());
+    let text = r#"(entities: [(id: 0, components: {
+        "Name": ("spinnare"),
+        "Script": ("scripts/spin.ts"),
+        "Transform": (translation: (1.0, 2.0, 3.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+    })])"#;
+    let scene = Scene::from_ron(text).unwrap();
+    let mut world = World::new();
+    let map = scene.spawn_into(&mut world, &reg).unwrap();
+    let entity = map[&0];
+    assert_eq!(world.get::<ymer_core::EntityName>(entity).unwrap().0, "spinnare");
+    let transform = world.get::<ymer_core::Transform>(entity).unwrap();
+    assert_eq!(transform.translation.to_array(), [1.0, 2.0, 3.0]);
+}
+
 #[test]
 fn builtin_scenes_do_not_gain_a_dynamic_key() {
     let reg = registry();
