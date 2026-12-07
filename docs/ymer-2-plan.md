@@ -287,6 +287,14 @@ paketering för 3DS och webben. `.pak`-formatet ska inte hindra dem.
   den är inte mätt för det här fallet.
 - 2.0 kör moduler på desktop. Webben och 3DS är utanför 2.0, men gränssnittet
   mellan runtime och modul får inte anta wasmtime-specifika saker.
+- **Fler plattformar efter Askr (Johannes, 2026-12-07):** när Askr har portats
+  till Ymer 2.0 (paritet och cutover) börjar arbetet med att få Ymer 2.0 att
+  bygga för andra plattformar, till exempel Nintendo 3DS. Det blir en egen fas
+  med eget designdokument: vilken wasm-motor (`wasmi` eller Pulley) som ryms och
+  är snabb nog, ett plattformslager under runtimen (fönster, indata, ljud,
+  lagring, rendering via plattformens backend, till exempel `ymer-pica` för
+  3DS), minnes- och tidsbudget, och att samma `game.pak` körs oförändrat. Webben
+  för Askr hör också hit (E-19) men är inget krav nu.
 
 ## Så ser en utgåva ut
 
