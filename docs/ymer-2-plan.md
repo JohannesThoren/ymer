@@ -1,0 +1,422 @@
+# Ymer 2.0 – plan
+
+Status: UTKAST för godkännande. Ingen kod är skriven. Uppskattningarna är mina och är inte mätta.
+
+## Vision
+
+En runtime (`GameRuntime`) som laddar vilket Ymer-spel som helst. Runtimen äger
+allt motorspecifikt. Spelet är en Rust-modul kompilerad till `wasm32` som äger
+allt spelspecifikt. Runtimen känner inte till projekt, bara spelpaket. Editorn
+är en egen sak: den öppnar projekt (en mapp med `project.ymer` i roten, som
+Ymer själv genererar), är på engelska och exporterar projektet till ett
+spelpaket som runtimen kan köra.
+
+(Varför 2.0 och inte en ombyggnad av 1.x: inväntar Johannes svar.)
+
+Detta dokument är hela planen. Det ersätter `design-project-ymer.md`, vars
+innehåll finns här.
+
+## Vad Johannes har bestämt om 2.0
+
+Det här är hans krav, i hans ordning. Allt i resten av planen bygger på dem.
+
+1. Runtimen finns för att ladda dynamiskt. Spelmodulen är ren Rust som kompileras
+   till wasm. All kod ska vara Rust: QuickJS och TypeScript tas bort helt.
+2. Runtimen äger allt motorspecifikt (värld och entiteter, motorkomponenter,
+   rendering, input, tid, fysik, UI, scenladdning och sparning). Modulen äger
+   allt spelspecifikt (regler, spelets komponenttyper, system, data).
+3. Ymer 2.0 går före allt annat: motorn byggs om i stort, och det ska inte
+   behövas någon ny krate för det (han beskrev att det skulle fungera så från
+   början).
+4. Planen för Ymer 2.0 innehåller inget spelspecifikt. Spel byggs på Ymer i
+   egna planer. Ett litet referensprojekt (utanför motorns källträd, se Mål 5) är
+   motorns acceptanstest.
+5. En ny editor skrivs från noll (den gamla skrotas). Den kan öppna Ymer-projekt
+   och är på engelska, liksom filformatet och alla texter.
+6. Ett projekt har en `project.ymer` i roten. Ymer genererar den själv, ingen
+   skriver den för hand. Filen är bara editorns; runtimen läser den inte.
+7. Runtime-typen heter `GameRuntime` eller `Runtime`, inte `ProjectRuntime`.
+8. Scener: varje nivå är en scen, huvudmenyn är en scen och varje körning har en
+   egen scen (genererad, kan sparas som `.ron`). Objekt i en scen kan bära
+   spelkomponenter. Körningens inställningar (till exempel seed och svårighet)
+   ligger som komponenter på ett objekt i körningens scen. Vad som i övrigt är
+   en scen avgör spelet, inte motorn. Spelmenyer, butiker och game over är
+   inte beslutade som scener.
+9. Paketering måste planeras: hur ett spel exporteras, hur det ser ut, hur mods
+   fungerar och om de är plattformsoberoende.
+10. Motorns arkitektur ska gås igenom och 2.0 byggas efter vad som är bäst.
+11. Wasmi ska övervägas som wasm-motor.
+12. Processen: design, plan och sedan TDD i samma session. En ny opus-granskare
+    för hela grenen i slutet och ett enda fixpass. Inget pusha utan att han
+    skriver "pusha". Disken är trång: städa bara egna byggcachar.
+
+## Mål
+
+1. `project.ymer` är bara editorns fil. Ymer genererar den (`Project::create`
+   och `Project::init` i `ymer-editor`, samt CLI).
+2. `GameRuntime` laddar ett spel: ett spelmanifest (`game.ron`) som pekar ut
+   Rust-wasm-modulen, startscenen och formatversionen.
+3. Spelmodulen registrerar egna komponenttyper och system. Scenerna och
+   editorn hanterar dem som motorkomponenter.
+4. Editorn (engelska) öppnar projekt och kör Play genom `GameRuntime`.
+5. Ett referensprojekt bevisar allt ovan (det bor utanför Ymer-repot eller i
+   `examples/`, inte i en `games/`-mapp): en liten
+   Rust-modul med egna komponenter och system, scener och ett UI.
+
+## Icke-mål
+
+- Webbeditor, och körning av moduler i webbläsaren (efter 2.0).
+- Andra språk än Rust för spelkod.
+- Ändringar i 3DS-backenden (`ymer-pica`) och renderingsbackenderna.
+
+## Motorns delar och scener
+
+Scener är en motorfunktion, inte spelspecifika.
+
+- En scen är ett läsbart och skrivbart tillstånd för världen i RON (`.ron`):
+  entiteter med motorkomponenter och modulens komponenter.
+- Runtimen läser startscenen från `game.ron`, kan byta scen och kan spara den
+  nuvarande världen som en scen.
+- Modulen kan skapa en scen vid körning (genererad) och be runtimen spara den.
+  Det är basen för att kunna spara och återuppta något som genererats.
+- Objekt i scener kan bära modulens komponenter (spelkod som hör till objektet,
+  inställningar, utlösare). Komponenterna registreras av modulen (schema) och
+  hanteras av scener och editor som motorkomponenter.
+
+## `project.ymer` (editorns fil)
+
+Ett Ymer-projekt är en mapp med `project.ymer` i roten. Den nya editorn
+öppnar vilken sådan mapp som helst.
+
+Vem genererar filen: en funktionsuppsättning i `ymer-editor`.
+
+- `Project::create(root, name)` skapar mapparna och skriver `project.ymer`.
+- `Project::init(root)` lägger `project.ymer` i en mapp som redan har innehåll.
+- `Project::open(root)` läser och kontrollerar den; okända framtida versioner
+  vägras med ett tydligt fel.
+- `Project::save()` skriver om den (editorn sparar ändringar så).
+
+Anropare: CLI (`ymer new <namn>`, `ymer init`) och knappen "New project" i
+editorn. Samma funktion, så filen får alltid samma form. Den gamla
+`project.ron` ersätts; inget dubbelt format. Gamla projekt konverteras inte
+automatiskt (ett engångsanrop av `ymer init` räcker).
+
+Format (RON, engelska fältnamn):
+
+```ron
+Project(
+    format: 1,
+    name: "Example",
+    ymer_version: "0.1.0",
+    start_scene: "scenes/main_menu.scene",
+    scenes_dir: "scenes",
+    textures_dir: "textures",
+    prefabs_dir: "prefabs",
+    game: Some(Game(module: "build/game.wasm")),
+)
+```
+
+`format` är filens version. `game.module` är en `wasm32`-fil som byggs från
+projektets Rust-kod; editorn kan bygga om den före Play. (Fältet
+`scripts_dir` från Ymer 1 utgår.)
+
+## Spelpaketet (det runtimen läser)
+
+`GameRuntime` läser inte `project.ymer`. Den läser ett spelmanifest, `game.ron`
+(`format`, `name`, `module`, `start_scene`), och en `AssetSource` (mapp eller
+`game.pak`). Editorns Play och Export genererar `game.ron` från `project.ymer`.
+Namnet och fälten är mitt förslag, inte bekräftade.
+
+## Hur modulen kopplas in
+
+- Allt är Rust kompilerat till `wasm32`; runtimen är den enda laddaren och
+  ingenting kompileras in i den. Avvisat: dynamiska bibliotek, spel som länkar
+  editorn, andra gästspråk.
+- Vid start registrerar modulen sina komponenttyper hos runtimen (namn, fält,
+  standardvärde), så att scener och editor kan lagra och redigera dem bredvid
+  motorkomponenter.
+- Modulens system läser och skriver entiteter genom gränssnittet i `ymer-script`:
+  runtimen serialiserar de registrerade komponenterna för matchande entiteter,
+  anropar gästen, och tillämpar ändrad data plus gästens kommandobuffert
+  (spawn/despawn). Rust-hjälpkod ligger i `ymer-core` bakom feature `guest`.
+  Inga nya krates. Det här är största arbetet och största prestandarisken
+  (ännu inte mätt).
+- Öppet: lagras modulens komponenter (1) som typad data enligt schemat, som
+  editorn redigerar direkt, eller (2) som ogenomskinliga bytes som bara
+  modulen förstår? Min rekommendation: (1).
+
+## Anti-mål (misslyckande även om det fungerar)
+
+- Motorn känner till något enskilt spel.
+- Nya krates utan tvingande skäl (Johannes regel).
+- Långsammare per frame än Ymer 1.
+- Svenska texter i editorn eller i filformaten (planen själv är på svenska).
+
+## Ägandegräns (beslutad)
+
+- Runtimen: värld och entiteter, motorkomponenter (Transform, Sprite,
+  Collider, ...), rendering, input, tid, fysik, UI, scenladdning och sparning.
+- Modulen: spelregler, spelets komponenttyper, system, speldata.
+
+## Arkitektur (resultat av genomgången av Ymer 1)
+
+Vad som redan stämmer med målet:
+
+- Runnern är motorn (nu `games/ymer-play`): den kör `game.pak`, en `.pak` eller en
+  projektmapp. Filåtkomsten går genom `AssetSource` (lösa filer eller arkiv).
+- Renderingen är skild från världen: `RenderList` in, och `Backend`-gränsen
+  i `ymer-gfx` har två implementationer (wgpu, CPU). 3DS-datan ligger i
+  `ymer-pica`.
+- Wasm-gränsen är redan batch plus kommandobuffert. Värdfunktioner med
+  `&mut World` valdes bort med flit (aliasing, `unsafe`). Det behålls.
+
+Vad som avviker från målet:
+
+1. Laddningsvägen finns två gånger: `PlayMode` i editorn och `ScriptHost` i
+   runtimen. (`Project` och `project.ymer` ska fortsätta ligga i editorn.)
+2. Skriptlagret är QuickJS och TypeScript (`scripthost`, `ymer-ts`, `ymer-script`, `ymer-mod-web`), vilket inte är Rust. Det ska bort.
+3. `ymer-core` beror på `ymer-ui` (resurserna `UiDocument` och `UiEvents`).
+   Kärnan ska inte känna till UI.
+4. Rust-spel som länkar runtimen (nu `games/stad`, `games/pussel`) använder
+   `App`-byggaren. Det är en annan väg än runner plus modul.
+
+Så här byggs 2.0:
+
+1. **En laddningsväg.** `GameRuntime` i `ymer-runtime`: ett spelmanifest
+   (`game.ron`) plus en `AssetSource` blir en körbar värld. Runtimen vet inget
+   om `project.ymer`; editorn översätter sitt projekt till ett manifest. Runnern, editorns Play och tester
+   använder samma kod. `PlayMode` och `ScriptHost` slås ihop.
+2. **En sorts gäst: Rust-wasm-modulen.** QuickJS och TypeScript tas bort (se
+   Borttag). `wasmtime`-koden i `ymer-script` återanvänds för modulerna.
+3. **Modulens kontrakt.** Vid `init` registrerar modulen sina komponenter
+   (schema) och sina system (vilka komponenter, läs eller skriv). Värden
+   samlar kolumnerna, anropar `run_system(id, dt, ptr, len)`, och tillämpar
+   resultatet. Kodningen mäts i fas 0.
+4. **Lagerfix.** `UiDocument` och `UiEvents` flyttas från `ymer-core` till
+   `ymer-runtime`.
+5. **`App`-byggaren blir intern.** Runnern och editorn använder den. Spel
+   skrivs som moduler.
+
+## Borttag av `games/`-mappen
+
+Johannes: ta bort `games/`-mappen; editorn ska inte ha något sådant begrepp.
+
+- Motorrepot innehåller motor, runtime, editor och dokumentation, inga spel.
+  `games/stad`, `games/pussel`, `games/web-sprite` och `games/sandbox` tas bort ur
+  repot i fas 1 (de finns kvar på grenen `ymer-1`).
+- Runnern (nu `games/ymer-play`) blir en binär i `ymer-runtime` (ingen ny krate).
+- Referensprojektet i fas 4 skrivs om som ett vanligt Ymer-projekt och läggs i
+  `examples/` eller i ett eget repo, inte i en `games/`-mapp.
+- Editorn har ingen spellista, ingen spelmapp och ingen launcher. Den öppnar ett
+  projekt via mapp och `project.ymer`. `launcher.rs` i `ymer-runtime` och
+  spellistan i gamla editorn tas bort.
+- Jag tar inte bort något ur arbetsträdet förrän fas 1 och grenen `ymer-1`
+  finns.
+
+## Borttag av QuickJS och TypeScript
+
+Tas bort i fas 1, före allt nytt (grenen `ymer-1` skapas först):
+
+- `scripthost` (QuickJS i wasm, ca 550 rader) och `ymer-ts` (ca 130 rader).
+- `ymer-mod-web` (JS-värden för webben) och `ymer-runtime/src/web_mods.rs`.
+- Skriptdelen av `ymer-script` (QuickJS-körningen); `wasmtime`-delen och
+  `modhost.rs` granskas och återanvänds för modulerna.
+- Hela den gamla editorn (`ymer-editor`, ca 4 400 rader; finns kvar på `ymer-1`).
+- `ymer-runtime/src/scripts.rs`, `ymer-editor/src/play.rs` (ersätts av
+  `GameRuntime`) och `ymer-scene/src/typescript.rs` (`engine.d.ts`).
+- Komponenten `Script`, `ScriptHost`-traiten i `ymer-mod`, konsolskript
+  (`with_console_scripting`), skriptexempel och tester, `docs/skript.md`.
+- Beroendena `oxc` och `rquickjs`.
+
+Berörs men migreras inte här: `games/stad`, `games/pussel` (de försvinner med
+`games/`-mappen, se nedan) och Askrs
+`scripting.rs`.
+
+## Paketering
+
+Det som finns i Ymer 1: `ymer-pak` (arkivformatet `.pak`: ett index, zstd per
+fil bara när det lönar sig, crc32, sorterad ordning så att samma indata ger
+samma bytes), `ModPack` (mapp eller `.pak` med `mod.json`, `digest()` för att
+två spelare ska kunna lita på att de har samma innehåll) och exporten i
+editorn (`export.rs`: körbar runner + `script_host.wasm` + `game.pak`).
+
+För 2.0:
+
+1. **Ett projekt exporteras till en `game.pak`.** I roten ligger `game.ron`
+   (spelmanifestet, som editorns export genererar från `project.ymer`);
+   spelmodulen (`.wasm`), scenerna och tillgångarna ligger i samma arkiv.
+   `project.ymer` följer inte med.
+2. **En exporterad spelmapp är två filer:** `<namn>[.exe]` (runnern, alltså
+   runtimen) och `game.pak`.
+3. **Runnern kör antingen en spelmapp (med `game.ron`) eller en `.pak`.** Samma
+   kod, så att det som körs i editorns Play är det som exporteras.
+4. **Versioner:** `game.ron` har `format` och modulen har `abi_version`.
+   Runnern vägrar att starta en modul den inte stöder, med ett begripligt fel.
+   Att uppdatera motorn i ett utgivet spel är att byta ut runnern.
+5. **Identitet:** `digest()` över arkivet (och över modulen) kan användas av
+   spel som vill att alla spelare kör samma innehåll. Motorn erbjuder
+   funktionen och tolkar den inte.
+
+Editorns Export bygger modulen (`cargo build --target wasm32-unknown-unknown
+--release`), packar projektet och kopierar runnern.
+
+Utanför 2.0: AOT-kompilering av modulen, optimering med `wasm-opt`, signering,
+paketering för 3DS och webben. `.pak`-formatet ska inte hindra dem.
+
+## Plattformar och mods
+
+- **Mods är datapaket** (`ModPack`, mapp eller `.pak`): data, scener, tillgångar.
+  Samma bytes fungerar på alla plattformar, och paketläsningen finns redan för
+  webben (`from_pak_bytes`).
+- **Spelmodulen är en `.wasm`-fil** och är plattformsoberoende som fil, men varje
+  plattform behöver en wasm-motor som kör den:
+  - Desktop: `wasmtime` (används redan).
+  - Plattformar utan JIT: `wasmtime` har tolken Pulley, som är standard för
+    värdar utan Cranelift-backend (verifierat i dokumentationen). Den är
+    långsammare. Om den bygger och ryms på 3DS är inte provat.
+  - Webben: webbläsarens egen WebAssembly. Då måste runtimen (själv wasm)
+    instansiera en andra modul via JS. Inte provat.
+- **Wasmi som kandidat.** Wasmi är en ren Rust-tolk för wasm med no_std-stöd,
+  deterministisk körning och inbyggd bränslemätning (från deras
+  dokumentation). Den kan köra på alla plattformar Rust når, utan JIT, och
+  den är mycket lättare att bygga än `wasmtime` (Cranelift tar över tio
+  sekunder i debug enligt `arkitektur.md`). Nackdelen väntas vara hastighet;
+  den är inte mätt för det här fallet.
+- 2.0 kör moduler på desktop. Webben och 3DS är utanför 2.0, men gränssnittet
+  mellan runtime och modul får inte anta wasmtime-specifika saker.
+
+## Så ser en utgåva ut
+
+```text
+mitt-spel/
+  mitt-spel[.exe]     runnern (runtimen); samma fil för alla spel
+  game.pak            game.ron, spelmodulen (.wasm), scener, tillgångar
+  mods/               valfri; en .pak per mod
+    snygga-vapen.pak  mod.json + data, scener, tillgångar
+```
+
+- Ett spel levereras som två filer plus en valfri `mods/`-mapp.
+- En mod är en `.pak` med `mod.json` (`id`, `version`, `api`). Förslag: `mod.json`
+  får fälten `game` (spelnamnet i `game.ron`) och `ymer` (lägsta version), så att en mod för
+  ett annat spel eller en för ny motor vägras med ett tydligt fel.
+- Mods lagras ovanpå spelets filer: det som spelet läser via värdens filfunktioner
+  ger modens fil om den finns, annars spelets. Vad filerna betyder bestämmer
+  spelmodulen, inte motorn.
+- Mods byter data, scener och tillgångar, inte modulen (beslut 6).
+- Var installerade mods ligger på disk, och hur de aktiveras, avgörs i fas 1
+  utifrån `mod_store.rs` (`launcher.rs` tas bort), som jag inte har läst noga.
+
+## Faser
+
+### Fas 0 – utgår (Johannes: ingen mätning, börja bygga)
+
+- Gränsen byggs binär från start (ruling 2). Motorn är `wasmtime`, bakom ett litet
+  gränssnitt så att `wasmi` kan provas senare (ruling 7). Grenar: `ymer-1`
+  (Ymer 1, orörd) och `ymer-2` (allt arbete).
+
+### Fas 1 – borttag, projektet och modulgränssnittet (ca 16 h)
+
+- `GameRuntime` i `ymer-runtime` ersätter `PlayMode` och `ScriptHost`. Den läser
+  `game.ron` (`GameManifest`: `format`, `name`, `module`, `start_scene`).
+  `Project` och `project.ymer` byggs om i den nya editorn, inte i runtimen.
+- Skapa grenen `ymer-1`, sedan borttag av `games/`-mappen (runnern flyttas till
+  `ymer-runtime`) och av QuickJS och TypeScript (se Borttag).
+- `UiDocument` och `UiEvents` flyttas ut ur `ymer-core`. CLI `ymer new` och `ymer init` (hör till editorn, skapar `project.ymer`).
+- Gästgränssnitt v1 med version: komponentdata binärt per frame, kommandobuffert
+  (spawn/despawn), värdfunktioner för input, tid, logg, nät och lagring.
+- Rust-hjälpkod för moduler i `ymer-core` bakom feature `guest`.
+- `GameModule`-laddare i `ymer-runtime`, med wasmtime från `ymer-script`.
+- Test: en leksaksmodul kompileras till `wasm32` och körs i ett test.
+
+### Fas 2 – spelkomponenter och scener (ca 8 h)
+
+- `TypeRegistry::register_dynamic(namn, schema, standardvärde)`.
+- Scener sparar och laddar modulens komponenter. Editorns inspektor visar dem.
+- UI över gränsen: modulen lämnar ett UI-träd, runtimen ritar det och
+  skickar tillbaka klick (spel behöver HUD och menyer).
+
+### Fas 3 – ny editor och export (ca 24 h)
+
+- Den gamla editorn skrotas (finns kvar på grenen `ymer-1`). En ny editor
+  skrivs från noll i krate:n `ymer-editor` (samma namn, ingen ny krate), på
+  engelska, byggd på `ymer-ui` och `GameRuntime`. `Project` (`project.ymer`) bor här.
+- Play kör modulen i samma runtime. Knapp för att bygga om modulen.
+- Inget kopieras från den gamla editorn; den läses bara som idéförråd.
+  Det som är motorfunktion och inte editor (till exempel glTF-import) byggs om
+  i runtimen eller i den nya editorn, efter behov.
+- Export: bygger modulen, genererar `game.ron` från `project.ymer`, packar
+  `game.pak`, kopierar runnern (se Paketering).
+- Runnern kan köra både en projektmapp och en `.pak`.
+
+### Fas 4 – referensprojekt, dokumentation och städning (ca 10 h)
+
+- Referensprojektet (nuvarande `games/sandbox` flyttas) blir en Rust-modul som använder allt: egna komponenter,
+  system, scener, UI och nät. Det är motorns acceptanstest.
+- Dokumentation på engelska; `docs/` skrivs om för 2.0.
+
+Totalt ca 58 h utan Fas 0, med stor osäkerhet.
+
+## Rulings (mina beslut tills Johannes säger annat)
+
+1. QuickJS och TypeScript tas bort i början av fas 1, eftersom all kod är Rust
+   (Johannes). Ymer 1 bevaras på en lokal gren `ymer-1` innan borttaget; ingenting
+   pushas. Kostnad om fel: spel som använder skript (Askr, `games/stad`,
+   `games/pussel`) bygger inte mot 2.0 förrän de migrerats.
+11. `games/`-mappen tas bort i fas 1 efter att `ymer-1` finns; runnern flyttas
+    till `ymer-runtime`. Kostnad om fel: runnern och exempelspelen måste
+    flyttas tillbaka.
+2. Gränsen mellan modul och runtime blir binär från start, ingen mätning
+   (Johannes). Kostnad om fel: en mer osmidig gräns än JSON för modulförfattaren;
+   hjälpkoden i `guest` döljer det.
+3. Spel byggs på Ymer i egna planer. Ymer 2.0 innehåller inget spelspecifikt.
+4. Inget pushas utan att Johannes skriver "pusha".
+5. Spelmodulen ligger inne i `game.pak`, inte som en separat fil. Kostnad om
+   fel: liten, bara sökvägen i `game.ron`.
+6. Mods kan i 2.0 bara byta data, scener och tillgångar, inte spelmodulen.
+   Kostnad om fel: moddare kan inte ändra spelets logik förrän senare.
+7. Wasm-motorn är `wasmtime` (finns redan) bakom ett litet gränssnitt; `wasmi`
+   provas senare för plattformar utan JIT. Kostnad om fel: motorbyte senare,
+   avgränsat till gränssnittet.
+8. `project.ymer` är bara editorns fil och följer inte med i utgåvan. Runtimen
+   läser ett eget spelmanifest, `game.ron`, som editorns export genererar. Namnet
+   och innehållet i `game.ron` är mitt förslag. Kostnad om fel: byte av filnamn
+   och fält, inget mer.
+9. Runtime-typen heter `GameRuntime` (Johannes: inte `ProjectRuntime`).
+10. Modulens komponenter lagras som typad data enligt schemat. Kostnad om fel:
+    omtag av scenformatet för modulkomponenter.
+
+## Editorn (ny, från noll)
+
+- Skrivs i `ymer-editor` (samma krate, inga nya), på engelska, på `ymer-ui` och
+  `GameRuntime`. Den gamla finns kvar på grenen `ymer-1` och läses bara som
+  idéförråd; inget kopieras.
+- Öppnar projektmappar via `project.ymer`. Visar alla entiteter (runtimen äger
+  dem), inklusive modulens komponenter.
+- Play kör modulen i samma runtime. Export packar spelet (se Paketering).
+- Vilka tre funktioner som kommer först är inte bestämt (se Öppna frågor).
+
+## Det som saknas i motorn (att avgöra)
+
+Inte beslutat vad som måste in i 2.0: ljud, spelkontroller, ångra/gör om i
+editorn, och annat som Ymer 1 inte har. Fas 0 listar vad som saknas; Johannes
+väljer vad som hör till 2.0.
+
+## Öppna frågor till Johannes
+
+1. Varför 2.0 och inte en ombyggnad av 1.x, och vad räknar du som misslyckande?
+2. Ska Askr stanna på Ymer 1 (grenen `ymer-1`) tills det migreras i en egen plan
+   efter 2.0?
+3. Ska `mod.json` få fälten `game` och `ymer` (mitt förslag)?
+4. En wasm-motor (`wasmi`) överallt, eller `wasmtime` på desktop och `wasmi` på
+   övriga plattformar?
+5. Måste 2.0-spel köra på webben eller 3DS, eller bara desktop?
+6. Vilka tre funktioner ska den nya editorn kunna först?
+7. Vilka av ljud, spelkontroller och ångra/gör om måste in i 2.0?
+8. Vad menade du med "osv" i listan över scener?
+9. Ska `game.ron` heta så och ha de fälten?
+
+## Risker
+
+- UI och nät över wasm-gränsen är nya gränssnitt. De kan växa.
+- Prestanda över gränsen är ännu inte mätt.
+- Ett referensspel är litet och visar inte alla problem ett stort spel får.
