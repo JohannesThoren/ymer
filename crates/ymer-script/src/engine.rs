@@ -28,6 +28,8 @@ pub(crate) trait Guest {
 
 struct Host {
     logs: Vec<LogMessage>,
+    /// Loggmeddelanden som kastades eftersom `logs` var full.
+    logs_dropped: u64,
     api: Box<dyn HostApi>,
     limits: StoreLimits,
 }
@@ -46,6 +48,24 @@ pub(crate) struct WasmtimeGuest {
 }
 
 const MAX_LOG_BYTES: usize = 8192;
+/// Högsta antal väntande loggmeddelanden; resten räknas men sparas inte.
+const MAX_LOG_ENTRIES: usize = 1000;
+/// Samma gränser som `ymer_runtime::storage` (se `docs/abi.md`); kontrolleras här före kopiering.
+const MAX_KEY_BYTES: u32 = 128;
+const MAX_VALUE_BYTES: u32 = 1024 * 1024;
+/// Bytes per bränsleenhet när värden kopierar ur eller in i modulens minne.
+const BYTES_PER_FUEL: u64 = 1;
+
+/// Drar bränsle för `bytes` kopierade bytes; slut bränsle ger samma trap som annars.
+fn charge_copy(c: &mut Caller<'_, Host>, bytes: usize) -> wasmtime::Result<()> {
+    let cost = (bytes as u64).div_ceil(BYTES_PER_FUEL);
+    let left = c.get_fuel()?;
+    if left < cost {
+        c.set_fuel(0)?;
+        return Err(wasmtime::Trap::OutOfFuel.into());
+    }
+    c.set_fuel(left - cost)
+}
 
 impl WasmtimeGuest {
     pub(crate) fn new(wasm: &[u8], limits: &Limits) -> Result<Self> {
@@ -59,7 +79,12 @@ impl WasmtimeGuest {
             .func_wrap(
                 "ymer",
                 "log",
-                |mut caller: Caller<'_, Host>, level: u32, ptr: u32, len: u32| {
+                |mut caller: Caller<'_, Host>, level: u32, ptr: u32, len: u32| -> wasmtime::Result<()> {
+                    if caller.data().logs.len() >= MAX_LOG_ENTRIES {
+                        caller.data_mut().logs_dropped += 1;
+                        return Ok(());
+                    }
+                    charge_copy(&mut caller, (len as usize).min(MAX_LOG_BYTES))?;
                     let text = match caller.get_export("memory") {
                         Some(Extern::Memory(m)) => {
                             let len = (len as usize).min(MAX_LOG_BYTES);
@@ -72,12 +97,14 @@ impl WasmtimeGuest {
                         _ => "<modulen saknar memory>".into(),
                     };
                     caller.data_mut().logs.push(LogMessage { level, text });
+                    Ok(())
                 },
             )
             .map_err(|e| wt(e, "linker"))?;
         link_host_api(&mut linker)?;
         let host = Host {
             logs: Vec::new(),
+            logs_dropped: 0,
             api: Box::new(NoHost),
             limits: StoreLimitsBuilder::new()
                 .memory_size(limits.max_memory_bytes)
@@ -181,18 +208,23 @@ fn guest_bytes(c: &mut Caller<'_, Host>, ptr: u32, len: u32, what: &str) -> wasm
         return Err(wasmtime::Error::msg(format!("{what}: modulen saknar memory")));
     };
     let start = ptr as usize;
-    m.data(&*c)
-        .get(start..start.saturating_add(len as usize))
-        .map(<[u8]>::to_vec)
-        .ok_or_else(|| {
-            wasmtime::Error::msg(format!(
-                "{what}: pekaren {ptr} (längd {len}) ligger utanför modulens minne"
-            ))
-        })
+    let range = start..start.saturating_add(len as usize);
+    let Some(src) = m.data(&*c).get(range) else {
+        return Err(wasmtime::Error::msg(format!(
+            "{what}: pekaren {ptr} (längd {len}) ligger utanför modulens minne"
+        )));
+    };
+    let bytes = src.to_vec();
+    charge_copy(c, bytes.len())?;
+    Ok(bytes)
 }
 
 /// Nyckeln som text, eller `None` om den inte är UTF-8 (ogiltig nyckel, inte en trap).
 fn guest_key(c: &mut Caller<'_, Host>, ptr: u32, len: u32, what: &str) -> wasmtime::Result<Option<String>> {
+    // Längden kontrolleras före kopieringen; en för lång nyckel är en ogiltig nyckel.
+    if len > MAX_KEY_BYTES {
+        return Ok(None);
+    }
     Ok(String::from_utf8(guest_bytes(c, ptr, len, what)?).ok())
 }
 
@@ -226,6 +258,7 @@ fn link_storage(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             let Some(Extern::Memory(m)) = c.get_export("memory") else {
                 return Err(wasmtime::Error::msg("storage_read: modulen saknar memory"));
             };
+            charge_copy(&mut c, value.len())?;
             let start = out as usize;
             match m.data_mut(&mut c).get_mut(start..start.saturating_add(value.len())) {
                 Some(dst) => {
@@ -245,6 +278,9 @@ fn link_storage(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             let Some(key) = guest_key(&mut c, kp, kl, "storage_write")? else {
                 return Ok(StorageFault::InvalidKey.code());
             };
+            if vl > MAX_VALUE_BYTES {
+                return Ok(StorageFault::ValueTooLarge.code());
+            }
             let value = guest_bytes(&mut c, vp, vl, "storage_write")?;
             Ok(match c.data_mut().api.storage_write(&key, &value) {
                 Ok(()) => 0,
@@ -371,7 +407,16 @@ impl Guest for WasmtimeGuest {
     }
 
     fn take_logs(&mut self) -> Vec<LogMessage> {
-        std::mem::take(&mut self.store.data_mut().logs)
+        let data = self.store.data_mut();
+        let mut logs = std::mem::take(&mut data.logs);
+        let dropped = std::mem::take(&mut data.logs_dropped);
+        if dropped > 0 {
+            logs.push(LogMessage {
+                level: 1,
+                text: format!("{dropped} loggmeddelanden kastades (gräns {MAX_LOG_ENTRIES})"),
+            });
+        }
+        logs
     }
 
     fn set_host(&mut self, host: Box<dyn HostApi>) {
