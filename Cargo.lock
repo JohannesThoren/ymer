@@ -5016,6 +5016,8 @@ dependencies = [
  "ron",
  "serde",
  "tempfile",
+ "ymer-core",
+ "ymer-pak",
  "ymer-runtime",
  "ymer-scene",
 ]
@@ -5135,6 +5137,7 @@ dependencies = [
  "pollster",
  "ron",
  "serde",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
@@ -5145,6 +5148,7 @@ dependencies = [
  "ymer-mod",
  "ymer-render",
  "ymer-scene",
+ "ymer-script",
  "ymer-ui",
 ]
 
@@ -5166,10 +5170,12 @@ name = "ymer-script"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bevy_ecs",
  "log",
  "serde",
  "serde_json",
  "wasmtime",
+ "ymer-scene",
 ]
 
 [[package]]

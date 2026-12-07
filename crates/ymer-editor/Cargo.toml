@@ -20,6 +20,8 @@ ymer-scene = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
+ymer-pak = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+ymer-core = { workspace = true }
