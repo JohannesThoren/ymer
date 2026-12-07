@@ -2,13 +2,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use bevy_ecs::prelude::{Entity, World};
 use image::RgbaImage;
 use ron::value::RawValue;
-use ymer_core::{AssetSource, EntityName, GlobalTransform, Sprite, Time, Transform, Vec2};
+use ymer_core::{AssetSource, EntityName, GlobalTransform, Sprite, Transform, Vec2};
 use ymer_pak::{LooseFiles, PakArchive};
 use ymer_runtime::game_runtime::GameRuntime;
 use ymer_scene::{Scene, SceneEntity, TypeRegistry, register_builtin_types};
@@ -278,11 +277,6 @@ impl EditorState {
     /// A failing system stops the game and reports in the status text.
     pub fn step(&mut self, dt: f32) {
         let Some(playing) = self.playing.as_mut() else { return };
-        playing
-            .runtime
-            .world_mut()
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_secs_f32(dt.max(0.0)));
         match playing.runtime.step(dt) {
             Ok(()) => playing.steps += 1,
             Err(err) => {
