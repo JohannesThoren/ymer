@@ -1120,7 +1120,9 @@ mod tests {
         m.system(0, "s", &["game:Pos"], &["game:Pos"], |_, _| {});
         let json = m.description_json();
         assert!(json.contains(r#""default":{"hp":10.0,"max":10.0},"public":true}"#));
-        assert!(json.contains(r#"{"name":"game:Pos","fields":[{"name":"pos","type":"f32x3"}],"default":{}}"#));
+        assert!(json.contains(
+            r#"{"name":"game:Pos","fields":[{"name":"pos","type":"f32x3"}],"default":{}}"#
+        ));
         assert!(json.contains(r#""reads":["game:Pos"]"#));
     }
 

@@ -46,7 +46,13 @@ fn build(dir: &str, artifact: &str) -> Vec<u8> {
         .unwrap_or_else(|| PathBuf::from("/tmp/sandbox-target-mod"));
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let out = Process::new(cargo)
-        .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .args([
+            "build",
+            "--release",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--manifest-path",
+        ])
         .arg(repo_root().join("examples").join(dir).join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", &target)
         .output()
@@ -99,7 +105,12 @@ fn the_bob_mod_makes_the_sandbox_position_oscillate() {
     pack.check_compat("sandbox", "0.1.0").unwrap();
 
     let mut rt = GameRuntime::load_with_mods(Arc::new(MemSource(files)), &[pack]).unwrap();
-    assert_eq!(rt.mod_status()[0].state, ModState::Loaded, "{:?}", rt.mod_status());
+    assert_eq!(
+        rt.mod_status()[0].state,
+        ModState::Loaded,
+        "{:?}",
+        rt.mod_status()
+    );
 
     let mut seen_up = false;
     let mut seen_down = false;
@@ -111,7 +122,11 @@ fn the_bob_mod_makes_the_sandbox_position_oscillate() {
         assert!(pos.contains(&[9.0, 9.0, 9.0]), "frame {frame}: {pos:?}");
         let bobbing = pos.iter().find(|p| p[0] == 1.0).expect("bobbing entity");
         let want = 5.0 + 2.0 * (3.0 * 0.1 * frame as f32).sin();
-        assert!((bobbing[1] - want).abs() < 1e-3, "frame {frame}: {} vs {want}", bobbing[1]);
+        assert!(
+            (bobbing[1] - want).abs() < 1e-3,
+            "frame {frame}: {} vs {want}",
+            bobbing[1]
+        );
         seen_up |= bobbing[1] > 6.5;
         seen_down |= bobbing[1] < 3.5;
     }

@@ -67,7 +67,10 @@ pub fn apply_mods(
     no_mods: bool,
 ) -> Result<(Arc<dyn AssetSource>, Vec<String>)> {
     let (source, packs) = apply_mods_packs(base, exe_dir, no_mods)?;
-    Ok((source, packs.iter().map(|p| p.manifest.id.clone()).collect()))
+    Ok((
+        source,
+        packs.iter().map(|p| p.manifest.id.clone()).collect(),
+    ))
 }
 
 /// Som [`apply_mods`], men returnerar själva paketen. Skicka dem till

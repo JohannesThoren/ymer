@@ -503,7 +503,10 @@ fn mod_storage_keys_are_prefixed_so_a_mod_cannot_touch_the_games_saves() {
     let mut rt = GameRuntime::load_with_mods(game, &[counter_mod("sv", Op::Store)]).unwrap();
     rt.set_storage(Box::new(Recording(Arc::clone(&keys))));
     rt.step(0.1).unwrap();
-    assert_eq!(*keys.lock().unwrap(), vec!["k".to_string(), "mod.sv.k".to_string()]);
+    assert_eq!(
+        *keys.lock().unwrap(),
+        vec!["k".to_string(), "mod.sv.k".to_string()]
+    );
 }
 
 #[test]
@@ -515,7 +518,11 @@ fn the_runner_path_hands_the_packs_to_the_runtime() {
     let game_dir = dir.path().join("game");
     std::fs::create_dir_all(game_dir.join("scenes")).unwrap();
     std::fs::write(game_dir.join("game.ron"), GAME_RON).unwrap();
-    std::fs::write(game_dir.join("scenes/main.scene"), scene_text(COUNTER_SCENE)).unwrap();
+    std::fs::write(
+        game_dir.join("scenes/main.scene"),
+        scene_text(COUNTER_SCENE),
+    )
+    .unwrap();
     std::fs::write(
         game_dir.join("game.wasm"),
         wat_module(&desc("Counter", true, "Counter"), Op::Add(1.0), 1),
@@ -530,7 +537,11 @@ fn the_runner_path_hands_the_packs_to_the_runtime() {
     .unwrap();
     std::fs::write(
         mod_dir.join("code.wasm"),
-        wat_module(&desc("game:Counter", false, "game:Counter"), Op::Mul(10.0), 1),
+        wat_module(
+            &desc("game:Counter", false, "game:Counter"),
+            Op::Mul(10.0),
+            1,
+        ),
     )
     .unwrap();
 

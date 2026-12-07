@@ -33,6 +33,18 @@ memory (`u32`). Status: draft for 2.0, subject to change until `format` 1 is rel
 
 `default` may be left out, `null` or partial: missing fields become zero (`0`, `false`, zero arrays).
 
+`public` (optional, default `false`) on a component: `"public": true` lets modules that
+mods ship (`mods.md`, "Mods with code") read and write it. A mod module declares it under
+the name `game:<Name>` with exactly the same fields and uses that name in `reads`/`writes`.
+Without `public` a mod module that names the component is disabled at load. The flag means
+nothing to the game module itself; in the guest helpers it is `ModuleBuilder::public(name)`
+(game side) and `ModuleBuilder::game_component(name, fields)` (mod side).
+
+Component names must not contain `/` or `:` (the host reserves them for mod namespacing;
+`game:` is the only allowed use of `:`, and only in a mod module). A mod module's own
+component `Name` appears in the world, in scenes and in `save_scene` as `<mod-id>/<Name>`;
+the module itself keeps using the plain name.
+
 Field types (fixed size, 4 bytes each unless an array): `f32`, `i32`, `u32`,
 `bool` (stored as `u32` 0/1), and `[f32; N]`, `[i32; N]`, `[u32; N]` with `N` from 1 to 16
 written as `"f32x3"`, `"i32x2"` and so on. A component's binary layout is its fields in

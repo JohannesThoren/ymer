@@ -7,8 +7,9 @@ What the files mean (monsters, rooms, images) is up to the game, not Ymer.
 
 ## Status
 
-Mod loading is implemented in the native runner (`ymer-runner`). On the web
-target modules do not run, so mods are not loaded there. `abi.md` has no host
+Mod loading is implemented in the native runner (`ymer-runner`), including mod
+modules (`GameRuntime::load_with_mods`). On the web target modules do not run, so
+mods are not loaded there. `abi.md` has no host
 import for a module to read mod files; a module sees mod files only through the
 same file functions it uses for the game's own files.
 

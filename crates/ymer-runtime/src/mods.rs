@@ -21,8 +21,8 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Mappen bredvid runnern där mods ligger.
 pub const MODS_DIR: &str = "mods";
 
-/// Filer ett mod aldrig får byta: spelmanifestet och spelmodulen. Ett mod byter data,
-/// inte kod (beslut 6), och en modul som byts ut skulle kringgå wasm-gränsen.
+/// Filer ett mod aldrig får byta: spelmanifestet och spelmodulen. Ett mod byter data och
+/// kan lägga till en egen modul (`module` i `mod.json`), men kan aldrig ersätta spelets.
 pub fn protected_paths(manifest: &GameManifest) -> Vec<String> {
     vec![MANIFEST_FILE.to_string(), manifest.module.clone()]
 }

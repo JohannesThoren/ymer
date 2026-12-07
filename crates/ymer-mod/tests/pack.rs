@@ -155,7 +155,8 @@ fn os_junk_files_are_not_part_of_a_directory_pack() {
 }
 
 fn code_files(module_bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
-    let manifest = r#"{"id":"code","version":"1.0.0","api":1,"name":"Code","module":"code/mod.wasm"}"#;
+    let manifest =
+        r#"{"id":"code","version":"1.0.0","api":1,"name":"Code","module":"code/mod.wasm"}"#;
     vec![
         ("mod.json".to_string(), manifest.as_bytes().to_vec()),
         ("code/mod.wasm".to_string(), module_bytes.to_vec()),
@@ -186,10 +187,16 @@ fn module_must_name_a_file_in_the_mod() {
     ));
     for bad in [r#""../x.wasm""#, r#""""#, r#""a\\b.wasm""#] {
         assert!(
-            matches!(ModPack::from_files(with(bad)), Err(ModError::BadManifest(_))),
+            matches!(
+                ModPack::from_files(with(bad)),
+                Err(ModError::BadManifest(_))
+            ),
             "{bad}"
         );
     }
     // A mod without `module` is data only.
-    assert_eq!(ModPack::from_files(files(&[])).unwrap().manifest.module, None);
+    assert_eq!(
+        ModPack::from_files(files(&[])).unwrap().manifest.module,
+        None
+    );
 }

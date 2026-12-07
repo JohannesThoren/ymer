@@ -279,5 +279,8 @@ fn component_public_flag_defaults_to_false_and_round_trips() {
     assert!(!d.components[1].public);
     let json = serde_json::to_value(&d.components[1]).unwrap();
     assert!(json.get("public").is_none(), "a false flag is not written");
-    assert_eq!(serde_json::to_value(&d.components[0]).unwrap()["public"], true);
+    assert_eq!(
+        serde_json::to_value(&d.components[0]).unwrap()["public"],
+        true
+    );
 }
