@@ -179,8 +179,8 @@ fn escaping_keys_are_rejected_and_nothing_is_written_outside() {
     assert!(!dir.path().join("evil").exists());
     assert!(!saves.join("evil").exists());
     assert!(!saves.join("Host").join("evil").exists());
-    let names: Vec<_> = std::fs::read_dir(saves.join("Host")).unwrap().collect();
-    assert!(names.is_empty(), "nothing should be stored: {names:?}");
+    // Nothing valid was written, so the game's directory was never even created.
+    assert!(!saves.join("Host").exists(), "nothing should be stored");
 }
 
 #[test]
@@ -242,8 +242,11 @@ fn file_storage_basics_and_atomic_write_leaves_no_temp_files() {
 fn game_name_cannot_escape_the_saves_directory() {
     let dir = tempfile::tempdir().unwrap();
     let saves = dir.path().join("saves");
-    let s = FileStorage::for_game(&saves, "../../x").unwrap();
+    let mut s = FileStorage::for_game(&saves, "../../x").unwrap();
     assert!(s.root().starts_with(&saves), "{:?}", s.root());
+    s.write("k", b"v").unwrap();
+    assert!(s.root().join("k").is_file());
+    assert!(!dir.path().join("x").exists());
 }
 
 #[test]

@@ -142,11 +142,10 @@ pub struct FileStorage {
 }
 
 impl FileStorage {
-    /// Storage in exactly `root`; the directory is created if missing.
+    /// Storage in exactly `root`. The directory is created by the first write, so a game that
+    /// never saves leaves nothing behind and a read-only install fails only when it saves.
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, StorageError> {
-        let root = root.into();
-        std::fs::create_dir_all(&root).map_err(io)?;
-        Ok(Self { root })
+        Ok(Self { root: root.into() })
     }
 
     /// Storage for one game: the directory `<saves_dir>/<game name>`. The name is reduced
@@ -162,7 +161,12 @@ impl FileStorage {
 
     fn total_excluding(&self, key: &str) -> Result<usize, StorageError> {
         let mut total = 0usize;
-        for entry in std::fs::read_dir(&self.root).map_err(io)? {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(err) => return Err(io(err)),
+        };
+        for entry in entries {
             let entry = entry.map_err(io)?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
@@ -207,6 +211,7 @@ impl Storage for FileStorage {
         if self.total_excluding(key)? + value.len() > MAX_TOTAL_BYTES {
             return Err(StorageError::QuotaExceeded);
         }
+        std::fs::create_dir_all(&self.root).map_err(io)?;
         let tmp = self.root.join(format!(".tmp-{key}"));
         let result = std::fs::write(&tmp, value).and_then(|()| std::fs::rename(&tmp, self.root.join(key)));
         if let Err(err) = result {
