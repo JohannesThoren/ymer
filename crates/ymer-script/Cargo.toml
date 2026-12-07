@@ -10,3 +10,5 @@ description = "Laddar och kör spelmoduler (Rust kompilerad till wasm32)."
 wasmtime = { workspace = true }
 anyhow = { workspace = true }
 log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

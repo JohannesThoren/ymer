@@ -1,0 +1,202 @@
+//! Gräns mot wasm-motorn. Inget wasmtime-typer lämnar den här modulen.
+
+use anyhow::{Result, anyhow, bail};
+use wasmtime::{
+    Caller, Config, Engine, Extern, Instance, Linker, Memory, Module, Store, StoreLimits,
+    StoreLimitsBuilder, TypedFunc,
+};
+
+use crate::module::{Limits, LogMessage};
+
+/// Det modulen behöver av en wasm-motor. Varje anrop får en egen bränslebudget.
+pub(crate) trait Guest {
+    fn abi_version(&mut self) -> Result<u32>;
+    fn alloc(&mut self, len: u32) -> Result<u32>;
+    fn dealloc(&mut self, ptr: u32, len: u32) -> Result<()>;
+    fn describe(&mut self) -> Result<u64>;
+    fn run_system(&mut self, id: u32, dt: f32, ptr: u32, len: u32) -> Result<u64>;
+    fn write_memory(&mut self, ptr: u32, data: &[u8]) -> Result<()>;
+    fn read_memory(&mut self, ptr: u32, len: u32) -> Result<Vec<u8>>;
+    fn take_logs(&mut self) -> Vec<LogMessage>;
+}
+
+struct Host {
+    logs: Vec<LogMessage>,
+    limits: StoreLimits,
+}
+
+pub(crate) struct WasmtimeGuest {
+    store: Store<Host>,
+    fuel: u64,
+    memory: Memory,
+    f_version: TypedFunc<(), u32>,
+    f_alloc: TypedFunc<u32, u32>,
+    f_dealloc: TypedFunc<(u32, u32), ()>,
+    f_describe: TypedFunc<(), u64>,
+    f_run: TypedFunc<(u32, f32, u32, u32), u64>,
+}
+
+const MAX_LOG_BYTES: usize = 8192;
+
+impl WasmtimeGuest {
+    pub(crate) fn new(wasm: &[u8], limits: &Limits) -> Result<Self> {
+        let mut cfg = Config::new();
+        cfg.consume_fuel(true);
+        let engine = Engine::new(&cfg).map_err(|e| wt(e, "motor"))?;
+        let module =
+            Module::new(&engine, wasm).map_err(|e| wt(e, "kunde inte kompilera modulen"))?;
+        let mut linker: Linker<Host> = Linker::new(&engine);
+        linker
+            .func_wrap(
+                "ymer",
+                "log",
+                |mut caller: Caller<'_, Host>, level: u32, ptr: u32, len: u32| {
+                    let text = match caller.get_export("memory") {
+                        Some(Extern::Memory(m)) => {
+                            let len = (len as usize).min(MAX_LOG_BYTES);
+                            let start = ptr as usize;
+                            m.data(&caller)
+                                .get(start..start.saturating_add(len))
+                                .map(|b| String::from_utf8_lossy(b).into_owned())
+                                .unwrap_or_else(|| "<ogiltigt loggmeddelande>".into())
+                        }
+                        _ => "<modulen saknar memory>".into(),
+                    };
+                    caller.data_mut().logs.push(LogMessage { level, text });
+                },
+            )
+            .map_err(|e| wt(e, "linker"))?;
+        let host = Host {
+            logs: Vec::new(),
+            limits: StoreLimitsBuilder::new()
+                .memory_size(limits.max_memory_bytes)
+                .build(),
+        };
+        let mut store = Store::new(&engine, host);
+        store.limiter(|h| &mut h.limits);
+        store.set_fuel(limits.fuel).map_err(|e| wt(e, "set_fuel"))?;
+        let instance: Instance = linker.instantiate(&mut store, &module).map_err(|e| {
+            wt(
+                e,
+                "kunde inte instansiera modulen (saknas importer eller fastnade start?)",
+            )
+        })?;
+        let memory = instance
+            .get_memory(&mut store, "memory")
+            .ok_or_else(|| anyhow!("modulen exporterar inte `memory`"))?;
+        let f_version = export(&instance, &mut store, "ymer_abi_version")?;
+        let f_alloc = export(&instance, &mut store, "alloc")?;
+        let f_dealloc = export(&instance, &mut store, "dealloc")?;
+        let f_describe = export(&instance, &mut store, "ymer_describe")?;
+        let f_run = export(&instance, &mut store, "ymer_run_system")?;
+        Ok(Self {
+            store,
+            fuel: limits.fuel,
+            memory,
+            f_version,
+            f_alloc,
+            f_dealloc,
+            f_describe,
+            f_run,
+        })
+    }
+
+    fn refuel(&mut self) -> Result<()> {
+        self.store
+            .set_fuel(self.fuel)
+            .map_err(|e| wt(e, "set_fuel"))
+    }
+}
+
+fn export<P, R>(inst: &Instance, store: &mut Store<Host>, name: &str) -> Result<TypedFunc<P, R>>
+where
+    P: wasmtime::WasmParams,
+    R: wasmtime::WasmResults,
+{
+    inst.get_typed_func(&mut *store, name).map_err(|e| {
+        wt(
+            e,
+            &format!("modulen saknar export `{name}` med rätt signatur"),
+        )
+    })
+}
+
+fn wt(e: wasmtime::Error, what: &str) -> anyhow::Error {
+    anyhow!("{what}: {e:#}")
+}
+
+fn trap_context(e: wasmtime::Error, what: &str) -> anyhow::Error {
+    if matches!(
+        e.downcast_ref::<wasmtime::Trap>(),
+        Some(wasmtime::Trap::OutOfFuel)
+    ) {
+        anyhow!("{what}: bränslet tog slut (gränsen för anropet överskreds)")
+    } else {
+        anyhow!("{what}: modulen kraschade (trap): {e:#}")
+    }
+}
+
+impl Guest for WasmtimeGuest {
+    fn abi_version(&mut self) -> Result<u32> {
+        self.refuel()?;
+        self.f_version
+            .call(&mut self.store, ())
+            .map_err(|e| trap_context(e, "ymer_abi_version"))
+    }
+
+    fn alloc(&mut self, len: u32) -> Result<u32> {
+        self.refuel()?;
+        self.f_alloc
+            .call(&mut self.store, len)
+            .map_err(|e| trap_context(e, "alloc"))
+    }
+
+    fn dealloc(&mut self, ptr: u32, len: u32) -> Result<()> {
+        self.refuel()?;
+        self.f_dealloc
+            .call(&mut self.store, (ptr, len))
+            .map_err(|e| trap_context(e, "dealloc"))
+    }
+
+    fn describe(&mut self) -> Result<u64> {
+        self.refuel()?;
+        self.f_describe
+            .call(&mut self.store, ())
+            .map_err(|e| trap_context(e, "ymer_describe"))
+    }
+
+    fn run_system(&mut self, id: u32, dt: f32, ptr: u32, len: u32) -> Result<u64> {
+        self.refuel()?;
+        self.f_run
+            .call(&mut self.store, (id, dt, ptr, len))
+            .map_err(|e| trap_context(e, "ymer_run_system"))
+    }
+
+    fn write_memory(&mut self, ptr: u32, data: &[u8]) -> Result<()> {
+        let start = ptr as usize;
+        let end = start.checked_add(data.len());
+        match end.and_then(|end| self.memory.data_mut(&mut self.store).get_mut(start..end)) {
+            Some(dst) => {
+                dst.copy_from_slice(data);
+                Ok(())
+            }
+            None => bail!("alloc gav ptr {ptr} som inte rymmer {} bytes", data.len()),
+        }
+    }
+
+    fn read_memory(&mut self, ptr: u32, len: u32) -> Result<Vec<u8>> {
+        let start = ptr as usize;
+        match self
+            .memory
+            .data(&self.store)
+            .get(start..start.saturating_add(len as usize))
+        {
+            Some(src) => Ok(src.to_vec()),
+            None => bail!("modulen pekar utanför sitt minne (ptr {ptr}, len {len})"),
+        }
+    }
+
+    fn take_logs(&mut self) -> Vec<LogMessage> {
+        std::mem::take(&mut self.store.data_mut().logs)
+    }
+}
