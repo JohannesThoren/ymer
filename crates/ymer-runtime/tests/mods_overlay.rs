@@ -13,7 +13,7 @@ use ymer_runtime::runner::{apply_mods, resolve_source};
 struct Mem(HashMap<String, Vec<u8>>);
 
 impl Mem {
-    fn new(files: &[(&str, &str)]) -> Arc<dyn AssetSource> {
+    fn source(files: &[(&str, &str)]) -> Arc<dyn AssetSource> {
         Arc::new(Mem(files
             .iter()
             .map(|(p, c)| (p.to_string(), c.as_bytes().to_vec()))
@@ -61,7 +61,7 @@ fn write_pak(path: &Path, id: &str, extra: &str, files: &[(&str, &str)]) {
 
 #[test]
 fn mod_file_shadows_base_file() {
-    let base = Mem::new(&[("data/a.ron", "base"), ("data/b.ron", "base")]);
+    let base = Mem::source(&[("data/a.ron", "base"), ("data/b.ron", "base")]);
     let o = OverlayAssets::new(base, vec![pack("m", "", &[("data/a.ron", "mod")])], &[]);
     assert_eq!(o.read("data/a.ron").unwrap(), b"mod");
     assert_eq!(o.read("data/b.ron").unwrap(), b"base");
@@ -72,7 +72,7 @@ fn mod_file_shadows_base_file() {
 #[test]
 fn later_mod_id_wins_regardless_of_input_order() {
     let build = |order: [&str; 2]| {
-        let base = Mem::new(&[("x.txt", "base")]);
+        let base = Mem::source(&[("x.txt", "base")]);
         let mods = order
             .iter()
             .map(|id| pack(id, "", &[("x.txt", id)]))
@@ -85,7 +85,7 @@ fn later_mod_id_wins_regardless_of_input_order() {
 
 #[test]
 fn list_merges_names_without_duplicates() {
-    let base = Mem::new(&[("d/a.ron", "1"), ("d/b.ron", "1"), ("d/c.txt", "1")]);
+    let base = Mem::source(&[("d/a.ron", "1"), ("d/b.ron", "1"), ("d/c.txt", "1")]);
     let o = OverlayAssets::new(
         base,
         vec![pack(
@@ -101,7 +101,7 @@ fn list_merges_names_without_duplicates() {
 
 #[test]
 fn mod_json_is_metadata_not_a_game_file() {
-    let base = Mem::new(&[("a.txt", "1")]);
+    let base = Mem::source(&[("a.txt", "1")]);
     let o = OverlayAssets::new(base, vec![pack("m", "", &[])], &[]);
     assert!(!o.exists("mod.json"));
     assert!(o.list("", "json").is_empty());
@@ -109,7 +109,7 @@ fn mod_json_is_metadata_not_a_game_file() {
 
 #[test]
 fn protected_files_cannot_be_shadowed() {
-    let base = Mem::new(&[("game.ron", "real"), ("game.wasm", "real-wasm")]);
+    let base = Mem::source(&[("game.ron", "real"), ("game.wasm", "real-wasm")]);
     let mods = vec![pack(
         "m",
         "",

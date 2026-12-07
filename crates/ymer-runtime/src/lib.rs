@@ -26,18 +26,13 @@ pub mod demo;
 pub mod doc_host;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod game_runtime;
-pub mod launcher;
 pub mod manifest;
-pub mod mod_store;
 pub mod mods;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runner;
 pub mod screenshot;
-pub mod settings;
 pub mod ui_backend;
 pub mod ui_resources;
-#[cfg(target_arch = "wasm32")]
-pub mod web_mods;
 
 pub use ui_resources::{UiDocument, UiEvents};
 
@@ -74,13 +69,6 @@ impl Default for AppConfig {
 /// Typsnittet för gränssnitt som motorn själv ritar (debugkonsolen) när spelet inte gav något.
 const DEFAULT_FONT: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
 
-fn default_store() -> Box<dyn settings::SettingsStore> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return Box::new(settings::FileStore::new("settings.ron"));
-    #[cfg(target_arch = "wasm32")]
-    return Box::new(settings::LocalStorageStore::new("ymer.settings"));
-}
-
 type SetupFn = Box<dyn FnOnce(&mut World, &mut Renderer, &mut Assets)>;
 
 /// Händelser som skickas till appen utifrån event-loopen.
@@ -106,16 +94,6 @@ pub struct App {
     /// Debugkonsolen; läggs som ett lager i `doc_host` när renderaren finns.
     console: Option<console::ConsoleLayer>,
     doc_host: Option<doc_host::DocHost>,
-    /// Launchern; `Some` tills `finish_init` har lagt den i världen.
-    launcher: Option<launcher::LauncherConfig>,
-    settings_store: Option<Box<dyn settings::SettingsStore>>,
-    /// Var tillagda modpaket sparas (webben). `None` = inget att spara i.
-    mod_store: Option<Box<dyn mod_store::ModStore>>,
-    /// Svar från webbläsarens filväljare och IndexedDB på väg till launchern.
-    #[cfg(target_arch = "wasm32")]
-    web_inbox: web_mods::WebInbox,
-    /// Spelarens val av gränssnittsskala, multiplicerad med skärmens skalfaktor.
-    ui_scale: f32,
     /// Ett laddat spel: när det finns är dess värld den som uppdateras och ritas.
     #[cfg(not(target_arch = "wasm32"))]
     game: Option<game_runtime::GameRuntime>,
@@ -181,12 +159,6 @@ impl App {
             proxy: None,
             console: None,
             doc_host: None,
-            launcher: None,
-            settings_store: None,
-            mod_store: None,
-            #[cfg(target_arch = "wasm32")]
-            web_inbox: web_mods::WebInbox::default(),
-            ui_scale: 1.0,
             #[cfg(not(target_arch = "wasm32"))]
             game: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -198,7 +170,6 @@ impl App {
     /// stegas (`GameRuntime::step`), sedan appens schema (animation, fysik, transformer), och
     /// spelets värld ritas. Texturer och modeller läses ur spelpaketet när renderaren finns;
     /// scenens entiteter pekar på dem med namn, så de behöver inte spawnas om.
-    /// Spelets system står stilla medan en launcher visas, som appens egna.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_game(mut self, mut game: game_runtime::GameRuntime) -> Self {
         let world = game.world_mut();
@@ -251,28 +222,6 @@ impl App {
         self
     }
 
-    /// Startar med en inbyggd meny (Spela, Inställningar och – om `config.mods` är `Some` –
-    /// Mods). Spelets `with_setup` körs först när spelaren trycker Spela, så mod-valet hinner
-    /// göras innan världen byggs: setup läser det ur [`launcher::LauncherState`] i världen.
-    pub fn with_launcher(mut self, config: launcher::LauncherConfig) -> Self {
-        self.launcher = Some(config);
-        self
-    }
-
-    /// Var launchern sparar inställningar. Standard: `settings.ron` bredvid programmet på
-    /// native, `localStorage` på webben.
-    pub fn with_settings_store(mut self, store: Box<dyn settings::SettingsStore>) -> Self {
-        self.settings_store = Some(store);
-        self
-    }
-
-    /// Var mods som spelaren lägger till i launchern sparas. På webben är standard
-    /// IndexedDB, med minnet som reserv när den saknas (privat läge).
-    pub fn with_mod_store(mut self, store: Box<dyn mod_store::ModStore>) -> Self {
-        self.mod_store = Some(store);
-        self
-    }
-
     pub fn world_mut(&mut self) -> &mut World {
         &mut self.world
     }
@@ -293,75 +242,6 @@ impl App {
             event_loop.spawn_app(self);
         }
         Ok(())
-    }
-
-    /// Gör det launchern bad om och som kräver fönster, renderare eller disk.
-    fn process_launcher(&mut self, event_loop: &ActiveEventLoop) {
-        let Some((requests, settings)) = self
-            .world
-            .get_resource_mut::<launcher::LauncherState>()
-            .map(|mut state| (std::mem::take(&mut state.requests), state.settings.clone()))
-        else {
-            return;
-        };
-
-        #[cfg(target_arch = "wasm32")]
-        {
-            let events = self.web_inbox.drain();
-            if !events.is_empty()
-                && let Some(store) = self.mod_store.as_mut()
-            {
-                mod_store::apply_web_events(world!(self), store.as_mut(), events);
-            }
-        }
-        if let Some(id) = &requests.remove_mod
-            && let Some(store) = self.mod_store.as_mut()
-        {
-            mod_store::apply_remove_request(world!(self), store.as_mut(), id);
-        }
-        #[cfg(target_arch = "wasm32")]
-        if requests.add_mod {
-            web_mods::pick_pak_files(self.web_inbox.clone());
-        }
-        if requests.apply {
-            self.ui_scale = settings.ui_scale;
-            if let Some(renderer) = &mut self.renderer {
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(window) = &self.window {
-                    settings.apply(window, renderer);
-                }
-                #[cfg(target_arch = "wasm32")]
-                settings.apply_renderer(renderer);
-            }
-        }
-        if requests.save
-            && let Some(store) = &self.settings_store
-            && let Err(err) = store.save(&settings)
-        {
-            log::warn!("kunde inte spara inställningarna: {err}");
-        }
-        if requests.play
-            && let (Some(setup), Some(renderer)) = (self.setup.take(), self.renderer.as_mut())
-        {
-            if let Some(store) = &self.mod_store {
-                mod_store::stage_stored_mods(world!(self), store.as_ref());
-            }
-            setup(world!(self), renderer, &mut self.assets);
-        }
-        if requests.quit {
-            event_loop.exit();
-        }
-    }
-
-    /// Spelets egna system körs inte medan launchern visas.
-    fn game_running(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        let world = self.game.as_ref().map_or(&self.world, |g| g.world());
-        #[cfg(target_arch = "wasm32")]
-        let world = &self.world;
-        world
-            .get_resource::<launcher::LauncherState>()
-            .is_none_or(launcher::LauncherState::is_playing)
     }
 
     /// Kör spelmodulens system en gång med framens `dt`. Ett fel loggas en gång och stoppar
@@ -390,41 +270,8 @@ impl App {
             runner::load_game_assets(&mut renderer, &mut self.assets, game.source().as_ref());
         }
 
-        // Med launcher väntar setup på Spela; utan den körs den direkt.
-        let launcher_config = self.launcher.take();
-        if launcher_config.is_none()
-            && let Some(setup) = self.setup.take()
-        {
+        if let Some(setup) = self.setup.take() {
             setup(world!(self), &mut renderer, &mut self.assets);
-        }
-        if let Some(config) = launcher_config {
-            let store = self.settings_store.take().unwrap_or_else(default_store);
-            let settings = store.load();
-            self.ui_scale = settings.ui_scale;
-            #[cfg(not(target_arch = "wasm32"))]
-            settings.apply(&window, &mut renderer);
-            #[cfg(target_arch = "wasm32")]
-            settings.apply_renderer(&mut renderer);
-            #[cfg(target_arch = "wasm32")]
-            if config.mods.as_ref().is_some_and(|m| m.can_add) && self.mod_store.is_none() {
-                match web_mods::IndexedDbStore::new(self.web_inbox.clone()) {
-                    Ok(store) => {
-                        web_mods::IndexedDbStore::restore(self.web_inbox.clone());
-                        self.mod_store = Some(Box::new(store));
-                    }
-                    Err(reason) => {
-                        self.web_inbox
-                            .push(mod_store::WebModEvent::Unavailable(reason));
-                        self.mod_store = Some(Box::<mod_store::MemoryStore>::default());
-                    }
-                }
-            }
-            world!(self).insert_resource(launcher::LauncherState::new(config, settings));
-            self.settings_store = Some(store);
-            let host = self.doc_host.get_or_insert_with(|| {
-                doc_host::DocHost::new(DEFAULT_FONT.to_vec(), Box::new(doc_host::NoView))
-            });
-            host.wrap_view(|game| Box::new(launcher::Launcher::new(game)));
         }
 
         // Konsolen behöver ett gränssnittslager: finns ingen dokumentvy skapas en tom,
@@ -569,15 +416,12 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 // Esc avslutar bara native: på webben stoppar exit() hela
                 // runnern och canvasen fryser tills sidan laddas om.
-                // Med launcher hanterar den Esc själv (paus, tillbaka, avsluta).
                 #[cfg(not(target_arch = "wasm32"))]
-                if self.launcher.is_none()
-                    && !world!(self).contains_resource::<launcher::LauncherState>()
-                    && let winit::event::KeyEvent {
-                        physical_key: PhysicalKey::Code(winit::keyboard::KeyCode::Escape),
-                        state: ElementState::Pressed,
-                        ..
-                    } = event
+                if let winit::event::KeyEvent {
+                    physical_key: PhysicalKey::Code(winit::keyboard::KeyCode::Escape),
+                    state: ElementState::Pressed,
+                    ..
+                } = event
                 {
                     event_loop.exit();
                 }
@@ -618,19 +462,12 @@ impl ApplicationHandler<AppEvent> for App {
                 // Gränssnittets steg först: det läser klickkanterna som `end_frame` rensar, och
                 // spelsystemen ska se aktuell `DocumentFocus`.
                 if let (Some(host), Some(renderer)) = (&mut self.doc_host, &self.renderer) {
-                    let scale = self
-                        .window
-                        .as_ref()
-                        .map_or(1.0, |w| w.scale_factor() as f32)
-                        * self.ui_scale;
+                    let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
                     host.update(world!(self), renderer.size(), scale);
                 }
-                self.process_launcher(event_loop);
-                if self.game_running() {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    self.step_game();
-                    self.schedule.run(world!(self));
-                }
+                #[cfg(not(target_arch = "wasm32"))]
+                self.step_game();
+                self.schedule.run(world!(self));
                 world!(self).resource_mut::<Input>().end_frame();
 
                 if let Some(renderer) = &mut self.renderer {
@@ -642,11 +479,7 @@ impl ApplicationHandler<AppEvent> for App {
                     let mut list =
                         build_render_list(world!(self), renderer.aspect_ratio(), &self.assets);
                     if let Some(host) = &mut self.doc_host {
-                        let scale = self
-                            .window
-                            .as_ref()
-                            .map_or(1.0, |w| w.scale_factor() as f32)
-                            * self.ui_scale;
+                        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32);
                         let items = host.render(renderer, &self.assets, scale);
                         list.ui_items.extend(items);
                     }
