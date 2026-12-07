@@ -42,7 +42,7 @@ fn log_messages(w: &World) -> Vec<String> {
 }
 
 fn host() -> DocHost {
-    DocHost::new(vec![], Box::new(Nothing)).with_console(ConsoleLayer::new(None))
+    DocHost::new(vec![], Box::new(Nothing)).with_console(ConsoleLayer::new())
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn arrow_up_recalls_the_previous_command() {
 
 #[test]
 fn log_lines_are_shown_in_the_console_document() {
-    let mut layer = ConsoleLayer::new(None);
+    let mut layer = ConsoleLayer::new();
     let mut w = world();
     w.resource_mut::<ConsoleLog>()
         .push(LogLevel::Warn, "något hände", "skript");

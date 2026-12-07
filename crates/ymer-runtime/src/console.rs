@@ -30,6 +30,12 @@ pub struct ConsoleLayer {
     input_replaced: bool,
 }
 
+impl Default for ConsoleLayer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ConsoleLayer {
     pub fn new() -> Self {
         Self {

@@ -25,6 +25,7 @@ pub mod console;
 pub mod demo;
 pub mod doc_host;
 pub mod launcher;
+pub mod manifest;
 pub mod mod_store;
 pub mod screenshot;
 pub mod settings;
