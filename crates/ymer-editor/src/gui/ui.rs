@@ -1007,6 +1007,42 @@ impl EditorGui {
         }
     }
 
+    /// Saves the dirty source files so Play, Reload code and Export see what is
+    /// on screen. A failure is reported in the status bar and returns false.
+    fn save_sources(&mut self) -> bool {
+        match self.code.save_all() {
+            Ok(_) => true,
+            Err(err) => {
+                self.state.set_status(err);
+                false
+            }
+        }
+    }
+
+    /// Starts the game (after saving the source files) or stops it.
+    pub fn toggle_play(&mut self) {
+        if self.state.play_state() == PlayState::Stopped && !self.save_sources() {
+            return;
+        }
+        self.state.toggle_play();
+    }
+
+    /// Saves the source files, then loads the module's components and systems.
+    pub fn reload_code(&mut self) {
+        if self.state.play_state() == PlayState::Stopped && !self.save_sources() {
+            return;
+        }
+        self.state.reload_module();
+    }
+
+    /// Saves the source files, then exports the game with the edited scene.
+    pub fn export(&mut self) {
+        if !self.save_sources() {
+            return;
+        }
+        self.state.export();
+    }
+
     /// Saves the dirty source files, builds the module and collects the
     /// compiler's messages into the Problems panel. A successful build reloads
     /// the module's components and systems.
@@ -1104,15 +1140,15 @@ impl EditorGui {
             let name = name.to_string();
             self.jump_to_system(&name);
         } else if id == "play" {
-            self.state.toggle_play();
+            self.toggle_play();
         } else if id == "reload_code" {
-            self.state.reload_module();
+            self.reload_code();
         } else if let Some(name) = id.strip_prefix("component_remove:") {
             if let Some(selected) = self.state.selected() {
                 let _ = self.state.remove_component(selected, name);
             }
         } else if id == "export" {
-            self.state.export();
+            self.export();
         } else if id == "save" {
             self.save_all();
         } else if id == "entity_add" {
