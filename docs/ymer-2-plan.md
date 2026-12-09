@@ -11,7 +11,7 @@ allt spelspecifikt. Runtimen känner inte till projekt, bara spelpaket. Editorn
 Ymer själv genererar), är på engelska och exporterar projektet till ett
 spelpaket som runtimen kan köra.
 
-(Varför 2.0 och inte en ombyggnad av 1.x: inväntar Johannes svar.)
+(Varför 2.0 och inte en ombyggnad av 1.x: Johannes svarade 2026-12-07: många stora saker ändras som förstör kompatibiliteten mellan 1.0 och 2.0. Vad som räknas som misslyckande är fortfarande öppet, se Anti-mål.)
 
 Detta dokument är hela planen. Det ersätter `design-project-ymer.md`, vars
 innehåll finns här.
@@ -501,7 +501,7 @@ Johannes (jämför "Det som saknas i motorn" och öppna fråga 7).
 
 ## Öppna frågor till Johannes
 
-1. Varför 2.0 och inte en ombyggnad av 1.x, och vad räknar du som misslyckande?
+1. (Delvis besvarad: 2.0 för att många stora ändringar bryter kompatibiliteten mellan 1.0 och 2.0.) Vad räknar du som misslyckande?
 2. Ska Askr stanna på Ymer 1 (grenen `ymer-1`) tills det migreras i en egen plan
    efter 2.0?
 3. Ska `mod.json` få fälten `game` och `ymer` (mitt förslag)?
