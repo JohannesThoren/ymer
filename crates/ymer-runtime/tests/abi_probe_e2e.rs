@@ -263,3 +263,47 @@ fn frames_and_an_http_round_trip_over_the_loopback_in_real_wasm() {
         .collect();
     assert!(logs.is_empty(), "{logs:?}");
 }
+
+#[test]
+fn the_mod_list_digest_and_choice_work_in_real_wasm() {
+    use ymer_runtime::mods::{ModInfo, mods_digest};
+    let mut files = HashMap::new();
+    files.insert(
+        "game.ron".to_string(),
+        br#"GameManifest(format: 1, name: "probe", module: "game.wasm", start_scene: "main.scene")"#.to_vec(),
+    );
+    files.insert("main.scene".to_string(), b"(entities: [])".to_vec());
+    files.insert("game.wasm".to_string(), probe_wasm());
+    let pack = |id: &str| {
+        ymer_mod::ModPack::from_files(vec![(
+            "mod.json".to_string(),
+            format!(r#"{{"id":"{id}","version":"1","api":1,"name":"{id}"}}"#).into_bytes(),
+        )])
+        .unwrap()
+    };
+    let (a, b) = (pack("a"), pack("b"));
+    let mut rt =
+        GameRuntime::load_with_mods(Arc::new(MemSource(files)), &[b.clone(), a.clone()]).unwrap();
+    // The runner's list: b is off (found in mods/ but not loaded).
+    rt.set_mod_catalog(vec![ModInfo::of(&a, true), ModInfo::of(&b, false)]);
+    let (_, digest) = mods_digest(&rt.mod_catalog());
+
+    rt.step(0.1).unwrap(); // the Mods entity is spawned
+    rt.step(0.1).unwrap();
+    let mut q = rt.world_mut().query::<&DynamicComponent>();
+    let v = match q
+        .iter(rt.world())
+        .find_map(|dc| dc.get("Mods"))
+        .and_then(|c| c.get("v"))
+    {
+        Some(DynamicValue::I32s(v)) => v.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(v[0], 2, "both mods are listed");
+    assert_eq!(v[1], 1, "only a is active");
+    assert_eq!(v[2], i32::from(digest[0]));
+    assert_eq!(v[3], i32::from(b.digest()[0]));
+    assert_eq!(v[4], 0, "the choice is stored");
+    let b_now = rt.mod_catalog().into_iter().find(|m| m.id == "b").unwrap();
+    assert!(!b_now.enabled);
+}

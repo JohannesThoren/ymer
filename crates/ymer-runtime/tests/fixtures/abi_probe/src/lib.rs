@@ -19,6 +19,7 @@ thread_local! {
     /// id, HTTP status, HTTP body length, failed sends.
     static NET: Cell<[i32; 8]> = const { Cell::new([0; 8]) };
     static PINGED: Cell<bool> = const { Cell::new(false) };
+    static MODS_SPAWNED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn init(m: &mut ModuleBuilder) {
@@ -168,6 +169,37 @@ fn init(m: &mut ModuleBuilder) {
         let f = rows.field("Net", "v");
         for (i, x) in v.into_iter().enumerate() {
             rows.set_i32_at(0, f, i, x);
+        }
+    });
+
+    // E-17: one `Mods` entity: number of listed mods, active count, first digest byte, the
+    // listed digest of mod "b" matches `ModPack::digest` (first byte), set_enabled("b", off).
+    m.component("Mods", &[("v", FieldType::I32s(5))], "{}");
+    m.system(5, "mods", &["Mods"], &["Mods"], |_, rows| {
+        if rows.is_empty() {
+            if !MODS_SPAWNED.with(|s| s.replace(true)) {
+                rows.spawn(&[("Mods", &[])]).unwrap();
+            }
+            return;
+        }
+        let list = guest::mods::list();
+        let (count, digest) = guest::mods::digest();
+        let b = list.iter().find(|m| m.id == "b");
+        let slots = [
+            list.len() as i32,
+            count as i32,
+            i32::from(digest[0]),
+            b.map_or(-1, |m| i32::from(m.digest[0])),
+            match guest::mods::set_enabled("b", false) {
+                Ok(()) => 0,
+                Err(guest::mods::ModsError::NotFound) => -1,
+                Err(guest::mods::ModsError::InvalidId) => -3,
+                Err(guest::mods::ModsError::Unavailable) => -6,
+            },
+        ];
+        let f = rows.field("Mods", "v");
+        for (i, v) in slots.into_iter().enumerate() {
+            rows.set_i32_at(0, f, i, v);
         }
     });
 }
