@@ -272,8 +272,9 @@ fn entities_without_the_component_are_not_passed() {
 
 #[test]
 fn system_can_despawn_an_entity_by_handle() {
-    // Handle 0 är Counter-entiteten med lägst Entity (handle-tabellen sorteras på Entity).
-    let mut rt = runtime(despawn_module(0));
+    // Id:n delas ut från 1 i den ordning entiteterna först når modulen; rows sorteras på
+    // Entity, så id 1 är Counter-entiteten med lägst Entity.
+    let mut rt = runtime(despawn_module(1));
     let lowest = {
         let mut q = rt.world_mut().query::<(Entity, &DynamicComponent)>();
         let mut with: Vec<_> = q
@@ -287,7 +288,7 @@ fn system_can_despawn_an_entity_by_handle() {
     rt.step(0.0).unwrap();
     assert!(
         rt.world().get_entity(lowest).is_err(),
-        "handle 0 ska vara borta"
+        "id 1 ska vara borta"
     );
     assert_eq!(counters(&mut rt).len(), 1);
 }

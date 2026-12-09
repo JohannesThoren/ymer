@@ -185,15 +185,58 @@ struct ComponentDef {
 }
 
 type SystemFn = Box<dyn FnMut(f32, &mut Rows)>;
+type QueriesFn = Box<dyn FnMut(f32, &mut [Rows])>;
+
+/// Kroppen i ett system: den gamla formen (en radmängd) eller flera frågor (E-6).
+enum SystemRun {
+    One(SystemFn),
+    Many(QueriesFn),
+}
+
+/// En fråga i ett system, så som den deklareras med [`ModuleBuilder::system_queries`].
+/// Kolumnordningen i raderna är `reads`, sedan de `writes` som inte redan finns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Query {
+    name: String,
+    reads: Vec<String>,
+    writes: Vec<String>,
+}
+
+impl Query {
+    /// En fråga med ett namn som är unikt i systemet.
+    pub fn new(name: &str) -> Self {
+        Query {
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    /// Komponenter som läses (kolumner).
+    pub fn reads(mut self, names: &[&str]) -> Self {
+        self.reads = names.iter().map(|s| s.to_string()).collect();
+        self
+    }
+
+    /// Komponenter som skrivs tillbaka (kolumner).
+    pub fn writes(mut self, names: &[&str]) -> Self {
+        self.writes = names.iter().map(|s| s.to_string()).collect();
+        self
+    }
+}
+
+struct QueryDef {
+    query: Query,
+    /// Komponent-id (modulindex eller `ENGINE_FLAG | index`), i kolumnordning (reads, sedan writes som inte redan finns).
+    columns: Vec<usize>,
+}
 
 struct SystemDef {
     id: u32,
     name: String,
-    reads: Vec<String>,
-    writes: Vec<String>,
-    /// Komponent-id (modulindex eller `ENGINE_FLAG | index`), i kolumnordning (reads, sedan writes som inte redan finns).
-    columns: Vec<usize>,
-    run: SystemFn,
+    /// Deklarerat med `queries` (annars är fråga 0 den gamla formens `reads`/`writes`).
+    multi: bool,
+    queries: Vec<QueryDef>,
+    run: SystemRun,
 }
 
 // ------------------------------------------------------------------ builder
@@ -291,32 +334,73 @@ impl ModuleBuilder {
         writes: &[&str],
         run: impl FnMut(f32, &mut Rows) + 'static,
     ) -> &mut Self {
+        let query = Query {
+            name: String::new(),
+            reads: reads.iter().map(|s| s.to_string()).collect(),
+            writes: writes.iter().map(|s| s.to_string()).collect(),
+        };
+        self.push_system(id, name, false, &[query], SystemRun::One(Box::new(run)));
+        self
+    }
+
+    /// Deklarerar ett system med flera frågor (E-6): det får en radmängd per fråga, i
+    /// deklarationsordning, som en slice av [`Rows`]. Frågenamn måste vara unika och
+    /// icke-tomma. En fråga får skriva sina egna `writes`; kommandon (spawn, despawn)
+    /// går att köa från vilken fråga som helst. Panikar som [`ModuleBuilder::system`].
+    pub fn system_queries(
+        &mut self,
+        id: u32,
+        name: &str,
+        queries: &[Query],
+        run: impl FnMut(f32, &mut [Rows]) + 'static,
+    ) -> &mut Self {
+        assert!(!queries.is_empty(), "system {name}: inga frågor");
+        for (i, q) in queries.iter().enumerate() {
+            assert!(!q.name.is_empty(), "system {name}: fråga {i} saknar namn");
+            assert!(
+                !queries[..i].iter().any(|o| o.name == q.name),
+                "system {name}: frågan {} finns två gånger",
+                q.name
+            );
+        }
+        self.push_system(id, name, true, queries, SystemRun::Many(Box::new(run)));
+        self
+    }
+
+    fn push_system(&mut self, id: u32, name: &str, multi: bool, queries: &[Query], run: SystemRun) {
         assert!(
             !self.systems.iter().any(|s| s.id == id),
             "system-id {id} används redan"
         );
-        let mut names: Vec<&str> = reads.to_vec();
-        for w in writes {
-            if !names.contains(w) {
-                names.push(w);
-            }
-        }
-        let columns = names
+        let queries = queries
             .iter()
-            .map(|n| {
-                component_id(&self.components, n)
-                    .unwrap_or_else(|| panic!("system {name}: okänd komponent {n}"))
+            .map(|q| {
+                let mut names: Vec<&String> = q.reads.iter().collect();
+                for w in &q.writes {
+                    if !names.contains(&w) {
+                        names.push(w);
+                    }
+                }
+                let columns = names
+                    .iter()
+                    .map(|n| {
+                        component_id(&self.components, n)
+                            .unwrap_or_else(|| panic!("system {name}: okänd komponent {n}"))
+                    })
+                    .collect();
+                QueryDef {
+                    query: q.clone(),
+                    columns,
+                }
             })
             .collect();
         self.systems.push(SystemDef {
             id,
             name: name.into(),
-            reads: reads.iter().map(|s| s.to_string()).collect(),
-            writes: writes.iter().map(|s| s.to_string()).collect(),
-            columns,
-            run: Box::new(run),
+            multi,
+            queries,
+            run,
         });
-        self
     }
 
     /// Registrerar modulens UI-funktion: anropas en gång per bildruta efter systemen med
@@ -371,10 +455,21 @@ impl ModuleBuilder {
             }
             o.push_str(&format!("{{\"id\":{},\"name\":", s.id));
             json_str(&mut o, &s.name);
-            o.push_str(",\"reads\":");
-            json_str_list(&mut o, &s.reads);
-            o.push_str(",\"writes\":");
-            json_str_list(&mut o, &s.writes);
+            if s.multi {
+                o.push_str(",\"queries\":[");
+                for (j, q) in s.queries.iter().enumerate() {
+                    if j > 0 {
+                        o.push(',');
+                    }
+                    o.push_str("{\"name\":");
+                    json_str(&mut o, &q.query.name);
+                    query_json(&mut o, &q.query);
+                    o.push('}');
+                }
+                o.push(']');
+            } else {
+                query_json(&mut o, &s.queries[0].query);
+            }
             o.push('}');
         }
         o.push_str("]}");
@@ -394,42 +489,81 @@ impl ModuleBuilder {
             .iter_mut()
             .find(|s| s.id == id)
             .ok_or_else(|| format!("okänt system-id {id}"))?;
-        let stride = 4 + sys
-            .columns
-            .iter()
-            .map(|&c| def_of(components, engine, c).size)
-            .sum::<usize>();
-        if input.len() < 4 {
-            return Err("rows-blob kortare än 4 byte".into());
+        // En radmängd per fråga, efter varandra (den gamla formen har en).
+        let mut sections = Vec::with_capacity(sys.queries.len());
+        let mut at = 0usize;
+        for q in &sys.queries {
+            let stride = 4 + q
+                .columns
+                .iter()
+                .map(|&c| def_of(components, engine, c).size)
+                .sum::<usize>();
+            let head = input
+                .get(at..at + 4)
+                .ok_or_else(|| format!("rows-blob kortare än väntat (fråga {:?})", q.query.name))?;
+            let count = u32::from_le_bytes(head.try_into().unwrap()) as usize;
+            let end = count
+                .checked_mul(stride)
+                .and_then(|n| n.checked_add(at + 4))
+                .ok_or("rows-blob: antal överflödar")?;
+            if end > input.len() {
+                return Err(format!(
+                    "rows-blob har {} byte, väntade minst {end} ({count} rader à {stride})",
+                    input.len()
+                ));
+            }
+            sections.push((q, stride, count, at, end));
+            at = end;
         }
-        let count = u32::from_le_bytes(input[0..4].try_into().unwrap()) as usize;
-        let expected = count
-            .checked_mul(stride)
-            .and_then(|n| n.checked_add(4))
-            .ok_or("rows-blob: antal överflödar")?;
-        if input.len() != expected {
-            return Err(format!(
-                "rows-blob har {} byte, väntade {expected} ({count} rader à {stride})",
-                input.len()
-            ));
+        if at != input.len() {
+            return Err(format!("rows-blob har {} byte, väntade {at}", input.len()));
         }
-        let mut rows = Rows {
-            components,
-            engine,
-            columns: &sys.columns,
-            stride,
-            data: input.to_vec(),
-            count,
-            commands: Vec::new(),
-        };
-        (sys.run)(dt, &mut rows);
-        let mut out = rows.data;
-        out.extend_from_slice(&(rows.commands.len() as u32).to_le_bytes());
-        for c in &rows.commands {
-            out.extend_from_slice(c);
+        let mut rows: Vec<Rows> = sections
+            .into_iter()
+            .map(|(q, stride, count, start, end)| Rows {
+                name: &q.query.name,
+                components,
+                engine,
+                columns: &q.columns,
+                stride,
+                data: input[start..end].to_vec(),
+                count,
+                commands: Vec::new(),
+            })
+            .collect();
+        match &mut sys.run {
+            SystemRun::One(f) => f(dt, &mut rows[0]),
+            SystemRun::Many(f) => f(dt, &mut rows),
+        }
+        let mut out = Vec::with_capacity(input.len() + 4);
+        for r in &rows {
+            out.extend_from_slice(&r.data);
+        }
+        let commands: usize = rows.iter().map(|r| r.commands.len()).sum();
+        out.extend_from_slice(&(commands as u32).to_le_bytes());
+        for r in &rows {
+            for c in &r.commands {
+                out.extend_from_slice(c);
+            }
         }
         Ok(out)
     }
+}
+
+/// `,"reads":[...],"writes":[...]` för en fråga.
+fn query_json(o: &mut String, q: &Query) {
+    o.push_str(",\"reads\":");
+    json_str_list(o, &q.reads);
+    o.push_str(",\"writes\":");
+    json_str_list(o, &q.writes);
+}
+
+/// Index för frågan `name` bland ett systems radmängder. Panikar om den saknas.
+pub fn query_index(queries: &[Rows], name: &str) -> usize {
+    queries
+        .iter()
+        .position(|r| r.name == name)
+        .unwrap_or_else(|| panic!("systemet har ingen fråga {name}"))
 }
 
 fn json_str(o: &mut String, s: &str) {
@@ -472,6 +606,8 @@ pub struct Field {
 
 /// Vy över input-bloben för ett system, med skrivbar kopia och kommandobuffert.
 pub struct Rows<'a> {
+    /// Frågans namn (tomt i den gamla formen).
+    name: &'a str,
     components: &'a [ComponentDef],
     engine: &'a [ComponentDef],
     columns: &'a [usize],
@@ -482,6 +618,11 @@ pub struct Rows<'a> {
 }
 
 impl Rows<'_> {
+    /// Frågans namn (tomt för ett system som deklarerats med [`ModuleBuilder::system`]).
+    pub fn name(&self) -> &str {
+        self.name
+    }
+
     /// Antal rader (entiteter).
     pub fn len(&self) -> usize {
         self.count

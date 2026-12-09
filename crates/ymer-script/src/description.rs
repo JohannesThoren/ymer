@@ -1,6 +1,6 @@
 //! `Description` (JSON från `ymer_describe`) och dess validering.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::de::{self, Deserializer};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
@@ -133,6 +133,18 @@ impl ComponentDesc {
     }
 }
 
+/// En fråga i ett system (E-6): en radmängd i rows-blobben.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct QueryDesc {
+    /// Unikt och icke-tomt i ett system med `queries`; tomt för den gamla formens fråga 0.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub reads: Vec<String>,
+    #[serde(default)]
+    pub writes: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct SystemDesc {
     pub id: u32,
@@ -141,6 +153,24 @@ pub struct SystemDesc {
     pub reads: Vec<String>,
     #[serde(default)]
     pub writes: Vec<String>,
+    /// Flera frågor (E-6). Utan den är `reads`/`writes` systemets enda fråga.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queries: Option<Vec<QueryDesc>>,
+}
+
+impl SystemDesc {
+    /// Systemets frågor i deklarationsordning. Ett system utan `queries` har en fråga,
+    /// med tomt namn, av sina `reads` och `writes`.
+    pub fn queries(&self) -> Vec<QueryDesc> {
+        match &self.queries {
+            Some(qs) => qs.clone(),
+            None => vec![QueryDesc {
+                name: String::new(),
+                reads: self.reads.clone(),
+                writes: self.writes.clone(),
+            }],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -185,11 +215,32 @@ impl Description {
 
     /// Komponent-id i kolumnordning: `reads`, sedan `writes` som inte redan finns i `reads`.
     /// Ett id är modulens komponentindex eller `ENGINE_COMPONENT_FLAG | motorindex`.
+    /// För ett system med `queries` gäller fråga 0.
     pub fn system_columns(&self, sys: &SystemDesc) -> Result<Vec<usize>> {
+        let q = sys.queries().into_iter().next().unwrap_or_default();
+        self.query_columns(sys, &q)
+    }
+
+    /// Bytes per rad (entitets-id + alla kolumner) för ett system (fråga 0).
+    pub fn row_size(&self, sys: &SystemDesc) -> Result<usize> {
+        let q = sys.queries().into_iter().next().unwrap_or_default();
+        self.query_row_size(sys, &q)
+    }
+
+    /// Komponent-id i en frågas kolumnordning: `reads`, sedan `writes` som inte redan
+    /// finns. Ett okänt namn är ett fel som nämner systemet och frågan.
+    pub fn query_columns(&self, sys: &SystemDesc, q: &QueryDesc) -> Result<Vec<usize>> {
         let mut cols = Vec::new();
-        for name in sys.reads.iter().chain(sys.writes.iter()) {
+        for name in q.reads.iter().chain(q.writes.iter()) {
             let idx = self.component_id(name).with_context(|| {
-                format!("system {:?} nämner okänd komponent {name:?}", sys.name)
+                if q.name.is_empty() {
+                    format!("system {:?} nämner okänd komponent {name:?}", sys.name)
+                } else {
+                    format!(
+                        "system {:?}, fråga {:?} nämner okänd komponent {name:?}",
+                        sys.name, q.name
+                    )
+                }
             })?;
             if !cols.contains(&idx) {
                 cols.push(idx);
@@ -198,10 +249,10 @@ impl Description {
         Ok(cols)
     }
 
-    /// Bytes per rad (entitets-id + alla kolumner) för ett system.
-    pub fn row_size(&self, sys: &SystemDesc) -> Result<usize> {
+    /// Bytes per rad i en fråga (entitets-id + alla kolumner).
+    pub fn query_row_size(&self, sys: &SystemDesc, q: &QueryDesc) -> Result<usize> {
         Ok(4 + self
-            .system_columns(sys)?
+            .query_columns(sys, q)?
             .iter()
             .map(|&i| self.component(i).map_or(0, ComponentDesc::size_bytes))
             .sum::<usize>())
@@ -232,7 +283,34 @@ impl Description {
             if self.systems[..i].iter().any(|o| o.id == s.id) {
                 bail!("system-id {} används två gånger", s.id);
             }
-            self.system_columns(s)?;
+            if let Some(qs) = &s.queries {
+                ensure!(
+                    s.reads.is_empty() && s.writes.is_empty(),
+                    "system {:?} har både reads/writes och queries (välj en av formerna)",
+                    s.name
+                );
+                ensure!(
+                    !qs.is_empty(),
+                    "system {:?} har en tom queries-lista",
+                    s.name
+                );
+                for (j, q) in qs.iter().enumerate() {
+                    ensure!(
+                        !q.name.is_empty(),
+                        "system {:?}: fråga {j} saknar namn",
+                        s.name
+                    );
+                    ensure!(
+                        !qs[..j].iter().any(|o| o.name == q.name),
+                        "system {:?} har frågan {:?} två gånger",
+                        s.name,
+                        q.name
+                    );
+                }
+            }
+            for q in s.queries() {
+                self.query_columns(s, &q)?;
+            }
         }
         Ok(())
     }

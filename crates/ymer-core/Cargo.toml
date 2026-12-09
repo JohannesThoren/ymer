@@ -18,3 +18,7 @@ default = ["engine"]
 engine = ["dep:bevy_ecs", "dep:glam", "dep:serde", "dep:log", "dep:web-time"]
 # Gästhjälpkod för Rust-moduler (docs/abi.md). Inga extra beroenden.
 guest = []
+
+[[test]]
+name = "guest_queries"
+required-features = ["guest"]

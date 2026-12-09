@@ -53,6 +53,34 @@ Engine components (below) use the same layout rules.
 A system's component list is `reads` followed by any names in `writes` not already in
 `reads`; that order is the column order in the rows blob.
 
+### Several queries per system
+
+A system may declare `queries` instead of `reads`/`writes` (additive; `ymer_abi_version`
+stays `1`):
+
+```json
+{ "id": 1, "name": "chase", "queries": [
+    { "name": "hunters", "reads": ["Hunter", "Transform"], "writes": ["Transform"] },
+    { "name": "prey",    "reads": ["Prey", "Transform"],   "writes": ["Prey"] } ] }
+```
+
+- Each query is one set of rows with its own column order (its `reads`, then its `writes`
+  not already in `reads`), exactly like a system of the old form. The input blob holds one
+  rows blob per query, in declaration order, back to back; the output blob holds the rows of
+  every query in the same order and sizes, then the commands.
+- A system of the old form is a system with one query (its `reads`/`writes`, unnamed): its
+  blobs are unchanged. Declaring both `reads`/`writes` and `queries` is refused at load, as is
+  an empty `queries` list, a query without a `name` or two queries with the same name.
+- An entity may appear in several queries. Each query applies only the columns in its own
+  `writes`. An entity in two queries that both write the same column is an error naming the
+  system, the queries and the column (`GameRuntime::step` fails before the module is called);
+  queries that write the same column but never share an entity are fine.
+- Commands (spawn, despawn) are not tied to a query.
+
+Guest side: `ModuleBuilder::system_queries(id, name, &[Query::new("hunters").reads(..).writes(..), ..],
+|dt, queries: &mut [Rows]| ..)`; `Rows::name()` and `guest::query_index(queries, "prey")` find a
+query, `split_at_mut` gives two at once.
+
 ## Engine components
 
 A system may name the runtime's own components in `reads` and `writes`. They are not
@@ -87,12 +115,18 @@ Rules the runtime applies:
 ```
 u32 entity_count
 repeat entity_count times:
-    u32 entity_id            (runtime-assigned handle, opaque to the module)
+    u32 entity_id            (runtime-assigned id, opaque to the module)
     for each component in the system's column order:
         component bytes      (layout from its schema)
 ```
 
-Only entities that have all the system's components are included.
+Only entities that have all the system's components are included. A system with
+`queries` gets one such blob per query, back to back.
+
+Entity ids are stable: an entity keeps its id for as long as it exists, in every system,
+query and frame, and in the game module and every mod module alike. Ids start at 1, are
+handed out the first time an entity reaches a module and are never reused; `0` is never an
+entity. Rows are in a stable order (the runtime's internal entity order), not in id order.
 
 ## Output blob (module to runtime)
 
@@ -112,6 +146,9 @@ repeat command_count times:
                        component_index >= 0x8000_0000: engine table index `component_index - 0x8000_0000`,
                        e.g. 0x8000_0000 is `Transform`, 0x8000_0001 is `Sprite`)
 ```
+
+A despawn of an id whose entity is already gone (for example removed earlier in the frame)
+does nothing; an id that was never handed out (or `0`) fails the system.
 
 A spawn that carries `Transform` also gets a `GlobalTransform`, as in scene loading. A spawn
 with only engine components gets no (empty) module data. The runtime applies row changes, then commands, after the call returns. Modules never

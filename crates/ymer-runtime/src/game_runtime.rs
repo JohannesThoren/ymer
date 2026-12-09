@@ -5,6 +5,7 @@
 //! modulens system mot världen: entiteter med systemets komponenter blir en
 //! rows-blob, modulen skriver tillbaka värden och kommandon, runtimen tillämpar dem.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,8 +20,8 @@ use ymer_mod::ModPack;
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
 use ymer_script::rows::{RowsBuilder, parse_rows};
 use ymer_script::{
-    Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, Limits, StorageFault, SystemDesc, UiInput,
-    encode_ui_input,
+    Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, Limits, QueryDesc, StorageFault,
+    SystemDesc, UiInput, encode_ui_input,
 };
 use ymer_ui::Document;
 
@@ -399,6 +400,8 @@ pub struct GameRuntime {
     mods: Vec<ModInstance>,
     /// En rad per mod med modul (laddad eller avstängd), i mod-id-ordning.
     mod_reports: Vec<ModLoadReport>,
+    /// Stabila entitets-id:n som modulerna ser (delas av spelets och modernas moduler).
+    ids: AbiIds,
 }
 
 /// Läget för en modmodul.
@@ -475,6 +478,7 @@ impl GameRuntime {
             storage: Arc::new(Mutex::new(Box::new(MemoryStorage::new()))),
             mods: Vec::new(),
             mod_reports: Vec::new(),
+            ids: AbiIds::default(),
         };
         runtime.load_mods(mods);
 
@@ -746,12 +750,20 @@ impl GameRuntime {
             storage: Arc::clone(&self.storage),
             key_prefix,
         };
+        self.ids.prune(&self.world);
         self.module.set_host(Box::new(host(None)));
         let mut systems: Vec<SystemDesc> = self.module.description().systems.clone();
         systems.sort_by_key(|s| s.id);
         let names = Names::game(self.module.description());
         for sys in &systems {
-            let result = run_one(&mut self.world, &mut self.module, &names, sys, dt);
+            let result = run_one(
+                &mut self.world,
+                &mut self.module,
+                &names,
+                sys,
+                dt,
+                &mut self.ids,
+            );
             drain_logs(&mut self.world, &mut self.module, "module");
             result.with_context(|| format!("systemet {:?} (id {})", sys.name, sys.id))?;
         }
@@ -770,6 +782,7 @@ impl GameRuntime {
                     &instance.names,
                     sys,
                     dt,
+                    &mut self.ids,
                 );
                 drain_logs(
                     &mut self.world,
@@ -865,94 +878,212 @@ impl GameRuntime {
     }
 }
 
+/// Stabila entitets-id:n i ABI:t (rows, kommandon, entitetsfält). Ett id delas ut första
+/// gången en entitet når en modul och återanvänds aldrig; 0 är aldrig ett id.
+pub(crate) struct AbiIds {
+    to_id: HashMap<Entity, u32>,
+    to_entity: HashMap<u32, Entity>,
+    next: u32,
+}
+
+/// Vad ett id från modulen pekar på.
+pub(crate) enum IdLookup {
+    Live(Entity),
+    /// Id:t har delats ut men entiteten finns inte längre.
+    Gone,
+    /// Id:t har aldrig delats ut (eller är 0).
+    Unknown,
+}
+
+impl Default for AbiIds {
+    fn default() -> Self {
+        AbiIds {
+            to_id: HashMap::new(),
+            to_entity: HashMap::new(),
+            next: 1,
+        }
+    }
+}
+
+impl AbiIds {
+    pub(crate) fn id_of(&mut self, entity: Entity) -> u32 {
+        if let Some(&id) = self.to_id.get(&entity) {
+            return id;
+        }
+        let id = self.next;
+        self.next = self.next.checked_add(1).expect("entitets-id:n är slut");
+        self.to_id.insert(entity, id);
+        self.to_entity.insert(id, entity);
+        id
+    }
+
+    pub(crate) fn lookup(&self, world: &World, id: u32) -> IdLookup {
+        match self.to_entity.get(&id) {
+            Some(&e) if world.get_entity(e).is_ok() => IdLookup::Live(e),
+            _ if id != 0 && id < self.next => IdLookup::Gone,
+            _ => IdLookup::Unknown,
+        }
+    }
+
+    /// Glömmer entiteter som inte finns längre (deras id:n förblir förbrukade).
+    fn prune(&mut self, world: &World) {
+        self.to_id.retain(|e, _| world.get_entity(*e).is_ok());
+        let to_id = &self.to_id;
+        self.to_entity.retain(|_, e| to_id.contains_key(e));
+    }
+}
+
+/// En fråga i ett system, klar att kodas: kolumner och de entiteter som matchar.
+struct QueryPlan {
+    query: QueryDesc,
+    columns: Vec<usize>,
+    cols: Vec<Column>,
+    handles: Vec<Entity>,
+    ids: Vec<u32>,
+    payload_size: usize,
+    /// Frågans del av input- (och output-) blobben.
+    range: std::ops::Range<usize>,
+}
+
+fn matches(e: &EntityRef, cols: &[Column]) -> bool {
+    // Utan kolumner gäller som förut: entiteter med dynamiska komponenter.
+    if cols.is_empty() {
+        return e.contains::<DynamicComponent>();
+    }
+    cols.iter().all(|c| match c {
+        Column::Module(name) => e
+            .get::<DynamicComponent>()
+            .is_some_and(|dc| dc.get(name).is_some()),
+        Column::Transform => e.contains::<Transform>(),
+        Column::Sprite => e.contains::<Sprite>(),
+    })
+}
+
+fn query_label(q: &QueryDesc) -> String {
+    if q.name.is_empty() {
+        String::new()
+    } else {
+        format!(", fråga {:?}", q.name)
+    }
+}
+
 fn run_one(
     world: &mut World,
     module: &mut GameModule,
     names: &Names,
     sys: &SystemDesc,
     dt: f32,
+    ids: &mut AbiIds,
 ) -> Result<()> {
     let desc = module.description().clone();
-    let columns = desc.system_columns(sys)?;
-    let cols: Vec<Column> = columns
-        .iter()
-        .map(|&id| Column::of(&desc, names, id))
-        .collect::<Result<_>>()?;
 
-    // Handle-tabell i Entity-ordning, så att ordningen är stabil mellan körningar.
-    // Utan kolumner gäller som förut: entiteter med dynamiska komponenter.
-    let mut handles: Vec<Entity> = world
-        .iter_entities()
-        .filter(|e| {
-            if cols.is_empty() {
-                return e.contains::<DynamicComponent>();
-            }
-            cols.iter().all(|c| match c {
-                Column::Module(name) => e
-                    .get::<DynamicComponent>()
-                    .is_some_and(|dc| dc.get(name).is_some()),
-                Column::Transform => e.contains::<Transform>(),
-                Column::Sprite => e.contains::<Sprite>(),
-            })
-        })
-        .map(|e| e.id())
-        .collect();
-    handles.sort();
-
-    let mut builder = RowsBuilder::new();
-    let mut payload_size = 0;
-    for (handle, &entity) in handles.iter().enumerate() {
-        let e = world.entity(entity);
-        let mut payload = Vec::new();
-        for (col, &id) in cols.iter().zip(&columns) {
-            match col {
-                Column::Module(name) => {
-                    let comp = desc.component(id).context("komponent saknas")?;
-                    let dc = e
-                        .get::<DynamicComponent>()
-                        .context("entiteten förlorade sina dynamiska komponenter")?;
-                    let fields = dc.get(name).context("komponent saknas")?;
-                    codec::encode_component(comp, fields, &mut payload)?;
-                }
-                Column::Transform => codec::encode_transform(
-                    e.get::<Transform>().context("Transform saknas")?,
-                    &mut payload,
-                ),
-                Column::Sprite => {
-                    codec::encode_sprite(e.get::<Sprite>().context("Sprite saknas")?, &mut payload)
-                }
-            }
-        }
-        payload_size = payload.len();
-        builder.push(handle as u32, &payload)?;
-    }
-    if handles.is_empty() {
-        payload_size = columns
+    // Bygg varje fråga: kolumner, matchande entiteter i Entity-ordning (stabil mellan körningar).
+    let mut plans = Vec::new();
+    let mut input = Vec::new();
+    for query in sys.queries() {
+        let columns = desc.query_columns(sys, &query)?;
+        let cols: Vec<Column> = columns
+            .iter()
+            .map(|&id| Column::of(&desc, names, id))
+            .collect::<Result<_>>()?;
+        let mut handles: Vec<Entity> = world
+            .iter_entities()
+            .filter(|e| matches(e, &cols))
+            .map(|e| e.id())
+            .collect();
+        handles.sort();
+        let payload_size: usize = columns
             .iter()
             .map(|&i| desc.component(i).map_or(0, |c| c.size_bytes()))
             .sum();
+        let mut builder = RowsBuilder::new();
+        let mut row_ids = Vec::with_capacity(handles.len());
+        for &entity in &handles {
+            let e = world.entity(entity);
+            let mut payload = Vec::with_capacity(payload_size);
+            for (col, &id) in cols.iter().zip(&columns) {
+                match col {
+                    Column::Module(name) => {
+                        let comp = desc.component(id).context("komponent saknas")?;
+                        let dc = e
+                            .get::<DynamicComponent>()
+                            .context("entiteten förlorade sina dynamiska komponenter")?;
+                        let fields = dc.get(name).context("komponent saknas")?;
+                        codec::encode_component(comp, fields, &mut payload)?;
+                    }
+                    Column::Transform => codec::encode_transform(
+                        e.get::<Transform>().context("Transform saknas")?,
+                        &mut payload,
+                    ),
+                    Column::Sprite => codec::encode_sprite(
+                        e.get::<Sprite>().context("Sprite saknas")?,
+                        &mut payload,
+                    ),
+                }
+            }
+            let id = ids.id_of(entity);
+            row_ids.push(id);
+            builder.push(id, &payload)?;
+        }
+        let start = input.len();
+        input.extend_from_slice(&builder.finish());
+        plans.push(QueryPlan {
+            query,
+            columns,
+            cols,
+            handles,
+            ids: row_ids,
+            payload_size,
+            range: start..input.len(),
+        });
     }
-    let input = builder.finish();
+
+    // En entitet får finnas i högst en fråga som skriver en viss kolumn.
+    for (i, a) in plans.iter().enumerate() {
+        for b in &plans[i + 1..] {
+            for name in a.query.writes.iter().filter(|w| b.query.writes.contains(w)) {
+                if let Some(pos) = a.handles.iter().position(|e| b.handles.contains(e)) {
+                    bail!(
+                        "system {:?}: entitet {} finns i frågorna {:?} och {:?}, som båda skriver {name:?}",
+                        sys.name,
+                        a.ids[pos],
+                        a.query.name,
+                        b.query.name
+                    );
+                }
+            }
+        }
+    }
 
     let output = module.run_system(sys.id, dt, &input)?;
 
     // Validera allt innan världen ändras.
-    let rows = parse_rows(&output.rows, payload_size)?;
-    ensure!(rows.len() == handles.len(), "modulen ändrade antalet rader");
     let mut row_updates = Vec::new();
-    for (handle, (id, payload)) in rows.iter().enumerate() {
+    for plan in &plans {
+        let label = query_label(&plan.query);
+        let rows = parse_rows(&output.rows[plan.range.clone()], plan.payload_size)
+            .with_context(|| format!("output{label}"))?;
         ensure!(
-            *id as usize == handle,
-            "modulen ändrade entitets-id på rad {handle} till {id}"
+            rows.len() == plan.handles.len(),
+            "modulen ändrade antalet rader{label}"
         );
-        let mut at = 0;
-        for (col, &cid) in cols.iter().zip(&columns) {
-            let comp = desc.component(cid).context("komponent saknas")?;
-            let size = comp.size_bytes();
-            let bytes = &payload[at..at + size];
-            if sys.writes.contains(&comp.name) {
+        for (row, (id, payload)) in rows.iter().enumerate() {
+            ensure!(
+                *id == plan.ids[row],
+                "modulen ändrade entitets-id på rad {row}{label} till {id}"
+            );
+            let entity = plan.handles[row];
+            let mut at = 0;
+            for (col, &cid) in plan.cols.iter().zip(&plan.columns) {
+                let comp = desc.component(cid).context("komponent saknas")?;
+                let size = comp.size_bytes();
+                let bytes = &payload[at..at + size];
+                at += size;
+                if !plan.query.writes.contains(&comp.name) {
+                    continue;
+                }
                 row_updates.push((
-                    handle,
+                    entity,
                     match col {
                         Column::Module(name) => {
                             RowUpdate::Module(name.clone(), codec::decode_component(comp, bytes)?)
@@ -961,7 +1092,7 @@ fn run_one(
                         // Texturen följer med: den finns inte i ABI:t, så den läses från entiteten.
                         Column::Sprite => {
                             let texture = world
-                                .get::<Sprite>(handles[handle])
+                                .get::<Sprite>(entity)
                                 .map(|s| s.texture.clone())
                                 .unwrap_or_default();
                             RowUpdate::Sprite(codec::decode_sprite(bytes, &texture)?)
@@ -969,22 +1100,20 @@ fn run_one(
                     },
                 ));
             }
-            at += size;
         }
     }
     let mut despawns = Vec::new();
     let mut spawns = Vec::new();
     for command in &output.commands {
         match command {
-            Command::Despawn { entity } => {
-                let Some(&e) = handles.get(*entity as usize) else {
-                    bail!(
-                        "modulen försökte ta bort entitet {entity}, men bara {} skickades",
-                        handles.len()
-                    );
-                };
-                despawns.push(e);
-            }
+            Command::Despawn { entity } => match ids.lookup(world, *entity) {
+                IdLookup::Live(e) => despawns.push(e),
+                // Redan borta (t.ex. med sin förälder): inget att göra.
+                IdLookup::Gone => {}
+                IdLookup::Unknown => bail!(
+                    "modulen försökte ta bort entitet {entity}, som inte finns (id:t har aldrig delats ut)"
+                ),
+            },
             Command::Spawn { components } => {
                 let mut spawn = Spawn::default();
                 for (index, bytes) in components {
@@ -1015,8 +1144,7 @@ fn run_one(
     }
 
     // Tillämpa: rader, sedan kommandon.
-    for (handle, update) in row_updates {
-        let entity = handles[handle];
+    for (entity, update) in row_updates {
         match update {
             RowUpdate::Module(name, fields) => {
                 if let Some(mut dc) = world.get_mut::<DynamicComponent>(entity)
