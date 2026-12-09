@@ -419,3 +419,131 @@ fn module_ui_numbers_are_range_checked() {
     }
     assert!(parse_ui_tree(br#"{"nodes":[{"kind":"panel","offset":[1000000,-1000000]}]}"#).is_ok());
 }
+
+// ------------------------------------------------------------ E-13: text_field
+
+#[test]
+fn text_field_parses_with_value_placeholder_and_password() {
+    let tree = parse_ui_tree(
+        r#"{"nodes":[{"kind":"text_field","id":"name","value":"Åsa","placeholder":"Name","password":true,"size":[200,28]}]}"#
+            .as_bytes(),
+    )
+    .unwrap();
+    let doc = Document::new(tree);
+    let node = doc.find("name").expect("the field");
+    match &node.kind {
+        Kind::TextInput {
+            text,
+            placeholder,
+            secret,
+        } => {
+            assert_eq!(text, "Åsa");
+            assert_eq!(placeholder, "Name");
+            assert!(*secret);
+        }
+        other => panic!("expected a text input, got {other:?}"),
+    }
+    let plain = parse_ui_tree(br#"{"nodes":[{"kind":"text_field","id":"q"}]}"#).unwrap();
+    let doc = Document::new(plain);
+    assert!(matches!(&doc.find("q").unwrap().kind,
+        Kind::TextInput { text, secret: false, .. } if text.is_empty()));
+}
+
+#[test]
+fn malformed_text_fields_name_the_node_and_the_field() {
+    let cases: &[(&str, &str)] = &[
+        (r#"{"nodes":[{"kind":"text_field"}]}"#, "id"),
+        (
+            r#"{"nodes":[{"kind":"text_field","id":"a","value":3}]}"#,
+            "value",
+        ),
+        (
+            r#"{"nodes":[{"kind":"text_field","id":"a","password":"yes"}]}"#,
+            "password",
+        ),
+        (
+            r#"{"nodes":[{"kind":"label","placeholder":"x"}]}"#,
+            "placeholder",
+        ),
+        (
+            r#"{"nodes":[{"kind":"button","id":"b","password":true}]}"#,
+            "password",
+        ),
+        (r#"{"nodes":[{"kind":"bar","value":"full"}]}"#, "value"),
+    ];
+    for (json, field) in cases {
+        let err = err_of(json);
+        assert!(err.contains(field), "{json}: {err}");
+    }
+}
+
+/// A module that counts the text field changes it is told about (u32 at offset 16 when there
+/// are no clicks) like `click_counter` counts clicks.
+fn change_counter(tpl: &str) -> Vec<u8> {
+    let at = 2048 + tpl.find(r#""0""#).expect("template has a \"0\" text") + 1;
+    let body = format!(
+        r#"(i32.store8 (i32.const {at})
+             (i32.add (i32.load8_u (i32.const {at}))
+                      (i32.load (i32.add (local.get $ptr) (i32.const 16)))))
+           (i64.or (i64.shl (i64.const 2048) (i64.const 32)) (i64.const {len}))"#,
+        len = tpl.len()
+    );
+    module(&body, tpl.as_bytes())
+}
+
+#[test]
+fn typing_in_a_text_field_reports_the_new_value_on_the_next_frame() {
+    let tpl = r#"{"nodes":[{"kind":"text_field","id":"name","value":"","size":[200,30]},
+        {"kind":"label","id":"n","text":"0","anchor":"bottom_left"}]}"#;
+    let mut rt = runtime(change_counter(tpl));
+    rt.step(0.016).unwrap();
+    let mut view = rt.ui_view();
+    let mut state = State::default();
+    let mut world = World::new();
+    let m = MonospaceMetrics::default();
+    let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let at = Vec2::new(20.0, 15.0);
+    // Click into the field, then type two characters.
+    let press = Pointer {
+        position: at,
+        down: true,
+        pressed: true,
+        ..Default::default()
+    };
+    let release = Pointer {
+        position: at,
+        released: true,
+        ..Default::default()
+    };
+    run_ui_frame(&mut view, &mut state, &mut world, viewport, press, &m);
+    run_ui_frame(&mut view, &mut state, &mut world, viewport, release, &m);
+    let input = ymer_ui::Input {
+        pointer: Pointer {
+            position: at,
+            ..Default::default()
+        },
+        text: "åb".to_string(),
+        ..Default::default()
+    };
+    ymer_runtime::doc_host::run_ui_frame_with_input(
+        &mut view, &mut state, &mut world, viewport, &input, &m,
+    );
+    assert!(rt.pending_ui_clicks().is_empty(), "typing is not a click");
+    assert_eq!(
+        rt.pending_ui_changes(),
+        [("name".to_string(), "åb".to_string())]
+    );
+    rt.step(0.016).unwrap();
+    assert_eq!(doc(&rt).find("n").unwrap().kind.text(), Some("1"));
+    assert!(rt.pending_ui_changes().is_empty(), "consumed");
+
+    // Two changes of one field before a step: only the last value is sent.
+    rt.queue_ui_change("name", "x");
+    rt.queue_ui_change("name", "xy");
+    assert_eq!(
+        rt.pending_ui_changes(),
+        [("name".to_string(), "xy".to_string())]
+    );
+    rt.step(0.016).unwrap();
+    assert_eq!(doc(&rt).find("n").unwrap().kind.text(), Some("2"));
+}

@@ -51,10 +51,13 @@ pub struct UiInput<'a> {
     pub viewport: [f32; 2],
     pub scale: f32,
     pub clicked: &'a [String],
+    /// E-13: textfält vars värde ändrades sedan förra bildrutan: `(id, nytt värde)`.
+    pub changed: &'a [(String, String)],
 }
 
 /// Kodar [`UiInput`] som UI-indata-blobben: `f32 width, f32 height, f32 scale,
-/// u32 click_count`, sedan per klick `u32 len` och UTF-8-bytes. Little-endian.
+/// u32 click_count`, sedan per klick `u32 len` och UTF-8-bytes, sist (E-13) `u32 change_count`
+/// och per ändring id och värde som `u32 len` plus UTF-8-bytes. Little-endian.
 pub fn encode_ui_input(input: &UiInput) -> Vec<u8> {
     let mut out = Vec::new();
     for v in [input.viewport[0], input.viewport[1], input.scale] {
@@ -64,6 +67,13 @@ pub fn encode_ui_input(input: &UiInput) -> Vec<u8> {
     for id in input.clicked {
         out.extend_from_slice(&(id.len() as u32).to_le_bytes());
         out.extend_from_slice(id.as_bytes());
+    }
+    out.extend_from_slice(&(input.changed.len() as u32).to_le_bytes());
+    for (id, value) in input.changed {
+        for s in [id, value] {
+            out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            out.extend_from_slice(s.as_bytes());
+        }
     }
     out
 }

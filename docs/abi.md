@@ -273,7 +273,10 @@ what to show and reacts to clicks. Guest side: `ymer_core::guest::{Ui, UiNode, U
 **Input blob** (runtime to module), little-endian: `f32 width`, `f32 height` (view size in logical
 points, the unit of `size`/`offset`; 0 before a window exists), `f32 scale` (window pixels per
 point), `u32 click_count`, then per click `u32 len` and `len` bytes of UTF-8: the id of a button
-clicked since the previous frame, in order.
+clicked since the previous frame, in order. Then (E-13, additive; a guest that stops reading after
+the clicks still works) `u32 change_count`, and per change the id and the new value of a
+`text_field` the player edited since the previous frame, each as `u32 len` and UTF-8 bytes. A
+field appears at most once (its latest value), in the order of its first edit.
 
 **Output blob**: packed `(ptr << 32) | len` of UTF-8 JSON, freed with `dealloc` after reading.
 `len` 0 means no UI this frame. An invalid tree is an error from `GameRuntime::step` naming the node
@@ -291,7 +294,8 @@ and field (`nodes[1].children[0] ("hp"): field "size": ...`); the previous tree 
 and must be 1. Unknown fields are errors (strict). Limits: 1 MiB, 2000 nodes, depth 24.
 
 `kind`: `panel` (layout column unless `layout`), `row`, `column`, `label`, `button` (needs a non-empty
-`id`), `image`, `bar`, `spacer`. Ids that are non-empty must be unique.
+`id`), `image`, `bar`, `spacer`, `text_field` (needs a non-empty `id`). Ids that are non-empty must be
+unique.
 
 | Field | Applies to | Value |
 |---|---|---|
@@ -299,6 +303,7 @@ and must be 1. Unknown fields are errors (strict). Limits: 1 MiB, 2000 nodes, de
 | `text` | label, button | string |
 | `image` | image | texture name in the game package (required) |
 | `value`, `fill` | bar | `value` 0 to 1 (clamped); `fill` colour (default `#4aa3df`) |
+| `value`, `placeholder`, `password` | text_field | `value`: the text shown (string, default empty); `placeholder`: grey text while empty; `password`: bool, draw the text as stars |
 | `layout` | panel | `column`, `row`, `stack`, `wrap`. Children of a `stack` use their `anchor` |
 | `children` | panel, row, column | list of nodes |
 | `anchor` | all | `top_left`, `top_center`, `top_right`, `center_left`, `center`, `center_right`, `bottom_left`, `bottom_center`, `bottom_right` (only in a `stack` parent) |
@@ -314,7 +319,17 @@ and must be 1. Unknown fields are errors (strict). Limits: 1 MiB, 2000 nodes, de
 | `nine_slice` | all | `{ "image": name, "size": [w, h], "border": b }` background image in nine parts, sizes in image pixels |
 
 Button defaults: background `#3d4a66`, padding `[12, 6]`, centred text, radius 4. Bar defaults:
-size `[120, 10]`, background `#00000080`, radius 2.
+size `[120, 10]`, background `#00000080`, radius 2. Text field defaults: background `#1c2030`,
+padding `[6, 4]`, radius 3, width at least one short line.
+
+A `text_field` (E-13) is edited by the runtime: clicking it gives it the keyboard, typing and the
+editing keys change its text, and the new value is reported in the next frame's input blob (see
+above; guest side `UiCtx::changed(id)`, `UiCtx::changes()`). The tree is rebuilt every frame, so
+the module keeps the value and sends it back as `value`; a module that ignores the change makes the
+field show its old text again. Focus follows the id across frames. While a field has the
+keyboard, `text_input` returns nothing (the field takes the text); key imports are unchanged.
+Guest side: `UiNode::text_field(id, value).placeholder(..).password(true)`. Headless:
+`GameRuntime::queue_ui_change(id, value)` and `pending_ui_changes()`.
 
 ## Host imports (module `"ymer"`)
 
@@ -328,6 +343,7 @@ size `[120, 10]`, background `#00000080`, radius 2.
 | `key_pressed` | `(code: u32) -> u32` | 1 if the key went down this frame (no auto-repeat), else 0. |
 | `mouse_position` | `(out_ptr: u32)` | Writes two little-endian `f32` (x, y in window pixels) at `out_ptr`. A pointer outside the module's memory traps. |
 | `mouse_down` | `(button: u32) -> u32` | 1 if the button is held down. 0 left, 1 right, 2 middle, 3 back, 4 forward. |
+| `text_input` | `(out_ptr: u32, out_cap: u32) -> i32` | E-13: the text typed since the previous frame, UTF-8 as the window system interpreted it (layout, shift, dead keys: `å` is `å`); control characters are not included. Returns its length in bytes (0 if nothing), `-2` if longer than `out_cap` (nothing written; `out_cap = 0` is a size query). Empty while a UI `text_field` has the keyboard. Editing keys are read with `key_pressed`. |
 | `mouse_pressed` | `(button: u32) -> u32` | 1 if the button went down this frame, else 0. Same codes as `mouse_down`. |
 | `mouse_wheel` | `(out_ptr: u32)` | Writes two `f32` (x, y): the wheel since the previous frame in lines (one notch = 1; pixel deltas from touchpads count 40 px per line). Positive y is the wheel turned up (away from the user), positive x is right. |
 | `ui_has_pointer` | `() -> u32` | 1 if the pointer is over a UI node that takes clicks (the module's UI or the engine's console), else 0. Check it before reacting to clicks in the world. Headless: 0. |
@@ -465,6 +481,12 @@ Guest side: `ymer_core::guest::Key`, host side: `ymer_core::keys`. The host matc
 | 52 | `Escape` |
 | 53 | `Shift` (`ShiftLeft` or `ShiftRight`) |
 | 54 | `Ctrl` (`ControlLeft` or `ControlRight`) |
+| 55, 56, 57, 58, 59 | `Backspace`, `Tab`, `Delete`, `Home`, `End` (E-13) |
+| 60 to 71 | `F1` to `F12` (E-13; `ymer-runner` also takes a screenshot on `F12`) |
+| 72 to 81 | `Numpad0` to `Numpad9` (E-13) |
+
+`key_pressed` is true again for held editing keys when the window system repeats them
+(`Input::repeat`), so a held Backspace in a module's own text box keeps deleting.
 
 ## Versioning
 

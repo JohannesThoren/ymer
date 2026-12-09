@@ -200,6 +200,7 @@ fn hud(m: &mut GameModule, clicked: &[String]) -> serde_json::Value {
         viewport: [800.0, 600.0],
         scale: 1.0,
         clicked,
+        ..Default::default()
     });
     let out = m
         .run_ui(0.016, &input)

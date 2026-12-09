@@ -158,6 +158,22 @@ impl UiNode {
             .set("id", quoted(id))
             .set("text", quoted(text))
     }
+    /// E-13: ett enradigt textfält som visar `value`. När spelaren skriver rapporteras det nya
+    /// värdet i nästa bildruta ([`UiCtx::changed`]); modulen sparar det och skickar det som
+    /// `value` igen, annars hoppar fältet tillbaka.
+    pub fn text_field(id: &str, value: &str) -> Self {
+        Self::new("text_field")
+            .set("id", quoted(id))
+            .set("value", quoted(value))
+    }
+    /// Text som visas gråtonad när ett textfält är tomt.
+    pub fn placeholder(self, text: &str) -> Self {
+        self.set("placeholder", quoted(text))
+    }
+    /// Lösenordsfält: tecknen visas som stjärnor (värdet är fortfarande klartext).
+    pub fn password(self, on: bool) -> Self {
+        self.set("password", on.to_string())
+    }
     /// En stapel som visar `value` (0 till 1).
     pub fn bar(value: f32) -> Self {
         Self::new("bar").set("value", num(value))
@@ -371,6 +387,8 @@ pub struct UiCtx {
     viewport: [f32; 2],
     scale: f32,
     clicked: Vec<String>,
+    /// E-13: textfält vars värde ändrades: `(id, nytt värde)`.
+    changed: Vec<(String, String)>,
 }
 
 impl UiCtx {
@@ -380,6 +398,7 @@ impl UiCtx {
             viewport,
             scale,
             clicked,
+            changed: Vec::new(),
         }
     }
 
@@ -406,12 +425,42 @@ impl UiCtx {
             let bytes = take(&mut b, len)?;
             clicked.push(String::from_utf8(bytes.to_vec()).map_err(|_| "klick-id är inte UTF-8")?);
         }
+        // E-13: ändrade textfält; en äldre värd skickar inte delen alls.
+        let mut changed = Vec::new();
+        if !b.is_empty() {
+            let count = u32::from_le_bytes(take(&mut b, 4)?.try_into().unwrap());
+            for _ in 0..count {
+                let mut pair = [String::new(), String::new()];
+                for s in &mut pair {
+                    let len = u32::from_le_bytes(take(&mut b, 4)?.try_into().unwrap()) as usize;
+                    *s = String::from_utf8(take(&mut b, len)?.to_vec())
+                        .map_err(|_| "textfältets id eller värde är inte UTF-8")?;
+                }
+                let [id, value] = pair;
+                changed.push((id, value));
+            }
+        }
         Ok(UiCtx {
             dt,
             viewport: [w, h],
             scale,
             clicked,
+            changed,
         })
+    }
+
+    /// E-13: textfältet `id`s nya värde, om spelaren ändrade det sedan förra bildrutan.
+    pub fn changed(&self, id: &str) -> Option<&str> {
+        self.changed
+            .iter()
+            .rev()
+            .find(|(i, _)| i == id)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// E-13: alla ändrade textfält sedan förra bildrutan, `(id, nytt värde)`.
+    pub fn changes(&self) -> &[(String, String)] {
+        &self.changed
     }
 
     /// Klickades noden `id` sedan förra bildrutan?

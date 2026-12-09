@@ -1140,6 +1140,8 @@ mod host {
         pub fn ymer_unix_seconds() -> u64;
         #[link_name = "platform"]
         pub fn ymer_platform() -> u32;
+        #[link_name = "text_input"]
+        pub fn ymer_text_input(out_ptr: u32, out_cap: u32) -> i32;
         #[link_name = "mouse_pressed"]
         pub fn ymer_mouse_pressed(button: u32) -> u32;
         #[link_name = "mouse_wheel"]
@@ -1248,6 +1250,33 @@ pub fn mouse_down(button: MouseButton) -> bool {
     return unsafe { host::ymer_mouse_down(button as u32) } != 0;
     #[cfg(not(target_arch = "wasm32"))]
     return test_host::with(|h| h.mouse_buttons.contains(&button));
+}
+
+/// E-13: tecknen som skrevs sedan förra bildrutan (UTF-8, tolkade av fönstersystemet, så en
+/// svensk å är en å). Tom medan ett textfält i UI:t har fokus. Redigeringstangenter
+/// (Backspace, pilar) läses med [`key_pressed`].
+pub fn text_input() -> String {
+    let bytes = assets::fetch(|out| {
+        #[cfg(target_arch = "wasm32")]
+        return unsafe {
+            host::ymer_text_input(out.as_mut_ptr() as usize as u32, out.len() as u32)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        test_host::with(|h| {
+            let v = h.typed.as_bytes();
+            if out.is_empty() {
+                v.len() as i32
+            } else if v.len() > out.len() {
+                -2
+            } else {
+                out[..v.len()].copy_from_slice(v);
+                v.len() as i32
+            }
+        })
+    });
+    bytes
+        .and_then(|b| String::from_utf8(b).ok())
+        .unwrap_or_default()
 }
 
 /// E-14: trycktes musknappen ned den här bildrutan?
@@ -1372,6 +1401,8 @@ pub mod test_host {
         pub assets: std::collections::BTreeMap<String, Vec<u8>>,
         /// Texturnamn i den ordning `texture_id` gav ut dem (handtag = position + 1).
         pub textures: Vec<String>,
+        /// E-13: `text_input`.
+        pub typed: String,
         /// E-14: musknappar som trycktes ned den här bildrutan.
         pub mouse_pressed: Vec<MouseButton>,
         /// E-14: `mouse_wheel`.

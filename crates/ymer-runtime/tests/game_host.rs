@@ -69,6 +69,7 @@ fn module(body: &str) -> Vec<u8> {
   (import "ymer" "mouse_wheel" (func $wheel (param i32)))
   (import "ymer" "ui_has_pointer" (func $uip (result i32)))
   (import "ymer" "screen_to_world" (func $s2w (param f32 f32 i32) (result i32)))
+  (import "ymer" "text_input" (func $text (param i32 i32) (result i32)))
   (memory (export "memory") 2)
   (global $heap (mut i32) (i32.const 4096))
   (data (i32.const 1024) "{json_esc}")
@@ -405,4 +406,40 @@ fn screen_to_world_goes_through_the_active_camera() {
     let p = probe(&mut rt);
     assert_eq!(p[0], 1);
     assert!(close(point(p), [10.0, 5.0, 0.0]), "{:?}", point(p));
+}
+
+#[test]
+fn text_input_is_the_text_typed_this_frame_unless_a_ui_field_has_focus() {
+    // a = text_input length (into 3000), b = first byte, c = key_pressed(Backspace = 55),
+    // d = key_pressed(F5 = 64).
+    let body = [
+        store(0, "(call $text (i32.const 3000) (i32.const 64))"),
+        store(1, "(i32.load8_u (i32.const 3000))"),
+        store(2, "(call $key_pressed (i32.const 55))"),
+        store(3, "(call $key_pressed (i32.const 64))"),
+    ]
+    .join("\n");
+    let mut rt = runtime(module(&body));
+    {
+        let mut input = rt.world_mut().resource_mut::<Input>();
+        input.push_text("hå");
+        input.press("Backspace");
+        input.press("F5");
+    }
+    rt.step(0.016).unwrap();
+    assert_eq!(probe(&mut rt), [3, u32::from(b'h'), 1, 1]);
+
+    rt.world_mut().resource_mut::<Input>().end_frame();
+    rt.step(0.016).unwrap();
+    assert_eq!(probe(&mut rt)[0], 0, "cleared by end_frame");
+
+    // While a UI text field has the keyboard the typed text is the field's.
+    rt.world_mut().resource_mut::<Input>().push_text("x");
+    rt.world_mut()
+        .insert_resource(ymer_runtime::doc_host::DocumentFocus {
+            pointer_over: false,
+            keyboard_captured: true,
+        });
+    rt.step(0.016).unwrap();
+    assert_eq!(probe(&mut rt)[0], 0);
 }

@@ -77,6 +77,10 @@ pub trait HostApi: Send {
     fn screen_to_world(&self, _x: f32, _y: f32) -> Option<[f32; 3]> {
         None
     }
+    /// E-13: tecknen som skrevs sedan förra bildrutan (UTF-8, tolkade av fönstersystemet).
+    fn text_input(&self) -> String {
+        String::new()
+    }
     /// Läser värdet under `key`; `Ok(None)` om det saknas. Standard: ingen lagring finns.
     fn storage_read(&self, _key: &str) -> Result<Option<Vec<u8>>, StorageFault> {
         Err(StorageFault::Io)

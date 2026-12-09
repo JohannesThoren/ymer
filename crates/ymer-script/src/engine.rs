@@ -258,7 +258,8 @@ fn f32s_le(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
-/// ABI-tillägg E-14: `mouse_pressed`, `mouse_wheel`, `ui_has_pointer`, `screen_to_world`.
+/// ABI-tillägg E-14 (`mouse_pressed`, `mouse_wheel`, `ui_has_pointer`, `screen_to_world`) och
+/// E-13 (`text_input`).
 fn link_pointer(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
@@ -271,6 +272,14 @@ fn link_pointer(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
         |mut c: Caller<'_, Host>, out: u32| -> wasmtime::Result<()> {
             let wheel = c.data().api.mouse_wheel();
             put_guest(&mut c, out, &f32s_le(&wheel), "mouse_wheel")
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "text_input",
+        |mut c: Caller<'_, Host>, out: u32, cap: u32| -> wasmtime::Result<i32> {
+            let text = c.data().api.text_input();
+            write_out(&mut c, text.as_bytes(), out, cap, "text_input")
         },
     )?;
     linker.func_wrap("ymer", "ui_has_pointer", |c: Caller<'_, Host>| -> u32 {

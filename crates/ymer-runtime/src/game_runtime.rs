@@ -324,6 +324,8 @@ struct FrameHost {
     unix_seconds: u64,
     /// E-14: pekaren var över en UI-nod som tar klick (`DocumentFocus`).
     ui_pointer: bool,
+    /// E-13: ett textfält i UI:t hade tangentbordet; då är `text_input` tom.
+    keyboard_captured: bool,
     /// E-14: den aktiva kamerans vy, om det finns en kamera och en fönsterstorlek.
     view: Option<ScreenView>,
 }
@@ -363,7 +365,7 @@ impl ScreenView {
 
     /// Där linjen genom pixeln möter planet z = 0; punkten på närplanet om linjen är
     /// parallell med planet.
-    fn to_world(&self, x: f32, y: f32) -> Option<[f32; 3]> {
+    fn world_point(&self, x: f32, y: f32) -> Option<[f32; 3]> {
         use ymer_core::Vec3;
         let ndc_x = 2.0 * x / self.size.x - 1.0;
         let ndc_y = 1.0 - 2.0 * y / self.size.y;
@@ -481,11 +483,17 @@ impl HostApi for FrameHost {
     fn ui_has_pointer(&self) -> bool {
         self.ui_pointer
     }
+    fn text_input(&self) -> String {
+        if self.keyboard_captured {
+            return String::new();
+        }
+        self.input.typed_text().to_string()
+    }
     fn screen_to_world(&self, x: f32, y: f32) -> Option<[f32; 3]> {
         if !(x.is_finite() && y.is_finite()) {
             return None;
         }
-        self.view.as_ref()?.to_world(x, y)
+        self.view.as_ref()?.world_point(x, y)
     }
 }
 
@@ -954,10 +962,11 @@ impl GameRuntime {
         let unix_seconds = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let ui_pointer = self
+        let focus = self
             .world
             .get_resource::<crate::doc_host::DocumentFocus>()
-            .is_some_and(|f| f.pointer_over);
+            .copied()
+            .unwrap_or_default();
         let view = ScreenView::of(&mut self.world);
         let host = |key_prefix: Option<String>| FrameHost {
             time,
@@ -970,7 +979,8 @@ impl GameRuntime {
             textures: Arc::clone(&textures),
             launch: Arc::clone(&self.launch),
             unix_seconds,
-            ui_pointer,
+            ui_pointer: focus.pointer_over,
+            keyboard_captured: focus.keyboard_captured,
             view,
         };
         self.ids.prune(&self.world);
@@ -1036,9 +1046,13 @@ impl GameRuntime {
         if !self.module.has_ui() {
             return Ok(());
         }
-        let (clicked, viewport) = {
+        let (clicked, changed, viewport) = {
             let mut ui = lock(&self.ui);
-            (std::mem::take(&mut ui.clicks), ui.viewport)
+            (
+                std::mem::take(&mut ui.clicks),
+                std::mem::take(&mut ui.changes),
+                ui.viewport,
+            )
         };
         let screen = self
             .world
@@ -1054,6 +1068,7 @@ impl GameRuntime {
             viewport,
             scale,
             clicked: &clicked,
+            changed: &changed,
         });
         let out = self.module.run_ui(dt, &blob).context("ymer_ui")?;
         let document = match out {
@@ -1083,6 +1098,17 @@ impl GameRuntime {
     /// Lägger ett klick på nod `id` i kön, som om vyn sett det (för headless och tester).
     pub fn queue_ui_click(&mut self, id: impl Into<String>) {
         lock(&self.ui).clicks.push(id.into());
+    }
+
+    /// E-13: lägger en ändring av textfältet `id` i kön, som om spelaren skrivit `value` i
+    /// det (för headless och tester). Samma id två gånger före nästa `step`: det senaste gäller.
+    pub fn queue_ui_change(&mut self, id: impl AsRef<str>, value: impl AsRef<str>) {
+        lock(&self.ui).push_change(id.as_ref(), value.as_ref());
+    }
+
+    /// E-13: textfältsändringar som väntar på nästa `step`, `(id, värde)`.
+    pub fn pending_ui_changes(&self) -> Vec<(String, String)> {
+        lock(&self.ui).changes.clone()
     }
 
     /// Klick som väntar på nästa `step`.

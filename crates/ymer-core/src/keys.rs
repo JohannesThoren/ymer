@@ -53,6 +53,16 @@ keys! {
     Escape = 52 => ["Escape"];
     Shift = 53 => ["ShiftLeft", "ShiftRight"];
     Ctrl = 54 => ["ControlLeft", "ControlRight"];
+    // E-13: redigeringstangenter, funktionstangenter och det numeriska tangentbordet.
+    Backspace = 55 => ["Backspace"]; Tab = 56 => ["Tab"]; Delete = 57 => ["Delete"];
+    Home = 58 => ["Home"]; End = 59 => ["End"];
+    F1 = 60 => ["F1"]; F2 = 61 => ["F2"]; F3 = 62 => ["F3"]; F4 = 63 => ["F4"];
+    F5 = 64 => ["F5"]; F6 = 65 => ["F6"]; F7 = 66 => ["F7"]; F8 = 67 => ["F8"];
+    F9 = 68 => ["F9"]; F10 = 69 => ["F10"]; F11 = 70 => ["F11"]; F12 = 71 => ["F12"];
+    Numpad0 = 72 => ["Numpad0"]; Numpad1 = 73 => ["Numpad1"]; Numpad2 = 74 => ["Numpad2"];
+    Numpad3 = 75 => ["Numpad3"]; Numpad4 = 76 => ["Numpad4"]; Numpad5 = 77 => ["Numpad5"];
+    Numpad6 = 78 => ["Numpad6"]; Numpad7 = 79 => ["Numpad7"]; Numpad8 = 80 => ["Numpad8"];
+    Numpad9 = 81 => ["Numpad9"];
 }
 
 /// `KeyboardEvent.code` för ABI-koden, tom för okända koder.
@@ -95,6 +105,19 @@ mod tests {
         assert_eq!(Key::ArrowLeft as u32, 40);
         assert_eq!(Key::Space as u32, 50);
         assert_eq!(Key::Ctrl as u32, 54);
+        // E-13: appended after Ctrl.
+        assert_eq!(Key::Backspace as u32, 55);
+        assert_eq!(Key::Tab as u32, 56);
+        assert_eq!(Key::Delete as u32, 57);
+        assert_eq!(Key::Home as u32, 58);
+        assert_eq!(Key::End as u32, 59);
+        assert_eq!(Key::F1 as u32, 60);
+        assert_eq!(Key::F12 as u32, 71);
+        assert_eq!(Key::Numpad0 as u32, 72);
+        assert_eq!(Key::Numpad9 as u32, 81);
+        assert_eq!(Key::F5.web_codes(), ["F5"]);
+        assert_eq!(Key::Numpad7.web_codes(), ["Numpad7"]);
+        assert_eq!(Key::Backspace.web_codes(), ["Backspace"]);
         assert_eq!(Key::W.web_codes(), ["KeyW"]);
         assert_eq!(Key::Shift.web_codes(), ["ShiftLeft", "ShiftRight"]);
         assert_eq!(web_codes(999), &[] as &[&str]);

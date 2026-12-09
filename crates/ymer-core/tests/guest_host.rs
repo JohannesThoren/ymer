@@ -46,3 +46,58 @@ fn mouse_pressed_wheel_ui_pointer_and_screen_to_world() {
     assert!(guest::ui_has_pointer());
     assert_eq!(guest::screen_to_world(20.0, 30.0), Some((2.0, -3.0, 0.0)));
 }
+
+#[test]
+fn text_input_and_new_key_codes() {
+    use ymer_core::guest::Key;
+    test_host::reset();
+    assert_eq!(guest::text_input(), "");
+    test_host::set(|h| {
+        h.typed = "hej å".into();
+        h.keys_pressed = vec![Key::Backspace, Key::F5];
+    });
+    assert_eq!(guest::text_input(), "hej å");
+    assert!(guest::key_pressed(Key::Backspace) && guest::key_pressed(Key::F5));
+    assert_eq!(Key::Numpad0 as u32, 72);
+}
+
+#[test]
+fn text_field_node_and_changes_in_the_ui_context() {
+    use ymer_core::guest::{Ui, UiCtx, UiNode};
+    let json = Ui::new()
+        .node(
+            UiNode::text_field("name", "Å\"sa")
+                .placeholder("Your name")
+                .password(true),
+        )
+        .finish_json();
+    assert_eq!(
+        json,
+        r#"{"version":1,"nodes":[{"kind":"text_field","id":"name","value":"Å\"sa","placeholder":"Your name","password":true}]}"#
+    );
+
+    let mut blob = Vec::new();
+    for f in [800.0f32, 600.0, 1.0] {
+        blob.extend(f.to_le_bytes());
+    }
+    blob.extend(0u32.to_le_bytes());
+    let old = UiCtx::from_blob(0.0, &blob).unwrap();
+    assert!(
+        old.changes().is_empty(),
+        "a blob without the change section still parses"
+    );
+    blob.extend(1u32.to_le_bytes());
+    for s in ["name", "Åsa"] {
+        blob.extend((s.len() as u32).to_le_bytes());
+        blob.extend(s.as_bytes());
+    }
+    let ctx = UiCtx::from_blob(0.0, &blob).unwrap();
+    assert_eq!(ctx.changed("name"), Some("Åsa"));
+    assert_eq!(ctx.changed("other"), None);
+    assert_eq!(ctx.changes(), [("name".to_string(), "Åsa".to_string())]);
+    blob.truncate(blob.len() - 1);
+    assert!(
+        UiCtx::from_blob(0.0, &blob).is_err(),
+        "a cut change is an error"
+    );
+}

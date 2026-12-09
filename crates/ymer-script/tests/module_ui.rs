@@ -86,6 +86,7 @@ fn input_blob_layout_reaches_the_module() {
         viewport: [800.0, 600.0],
         scale: 2.0,
         clicked: &clicked,
+        ..Default::default()
     });
     let echoed = m.run_ui(0.5, &input).unwrap().unwrap();
     assert_eq!(echoed, input);
@@ -99,6 +100,29 @@ fn input_blob_layout_reaches_the_module() {
     expect.extend(b"reset");
     expect.extend(2u32.to_le_bytes());
     expect.extend(b"ok");
+    expect.extend(0u32.to_le_bytes()); // E-13: no text field changes
+    assert_eq!(input, expect);
+}
+
+#[test]
+fn ui_input_blob_ends_with_text_field_changes() {
+    let changed = vec![("name".to_string(), "Åsa".to_string())];
+    let input = encode_ui_input(&UiInput {
+        viewport: [10.0, 20.0],
+        scale: 1.0,
+        clicked: &[],
+        changed: &changed,
+    });
+    let mut expect = Vec::new();
+    for f in [10.0f32, 20.0, 1.0] {
+        expect.extend(f.to_le_bytes());
+    }
+    expect.extend(0u32.to_le_bytes()); // clicks
+    expect.extend(1u32.to_le_bytes()); // changes
+    expect.extend(4u32.to_le_bytes());
+    expect.extend(b"name");
+    expect.extend(4u32.to_le_bytes());
+    expect.extend("Åsa".as_bytes());
     assert_eq!(input, expect);
 }
 

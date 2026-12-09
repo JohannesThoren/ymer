@@ -35,8 +35,20 @@ pub const ROOT_ID: &str = "ymer_ui_root";
 pub(crate) struct UiShared {
     pub document: Option<Document>,
     pub clicks: Vec<String>,
+    /// E-13: ändrade textfält `(id, värde)`, ett per id (det senaste), i första ändringens ordning.
+    pub changes: Vec<(String, String)>,
     /// Senaste vyn i logiska punkter, om fönstret har gett den.
     pub viewport: Option<[f32; 2]>,
+}
+
+impl UiShared {
+    /// E-13: lägger en ändring i kön; samma id två gånger behåller bara det senaste värdet.
+    pub(crate) fn push_change(&mut self, id: &str, value: &str) {
+        match self.changes.iter_mut().find(|(i, _)| i == id) {
+            Some((_, v)) => *v = value.to_string(),
+            None => self.changes.push((id.to_string(), value.to_string())),
+        }
+    }
 }
 
 pub(crate) type SharedUi = Arc<Mutex<UiShared>>;
@@ -57,10 +69,13 @@ impl DocumentView for GameUiView {
     }
 
     fn handle(&mut self, _: &mut World, events: &Events) {
-        if !events.clicked.is_empty() {
-            lock(&self.shared)
-                .clicks
-                .extend(events.clicked.iter().cloned());
+        if events.clicked.is_empty() && events.texts.is_empty() {
+            return;
+        }
+        let mut shared = lock(&self.shared);
+        shared.clicks.extend(events.clicked.iter().cloned());
+        for (id, text) in &events.texts {
+            shared.push_change(id, text);
         }
     }
 
@@ -75,6 +90,7 @@ impl DocumentView for GameUiView {
 const BUTTON_BG: Color = Color::rgb(0.24, 0.29, 0.40);
 const BAR_BG: Color = Color::rgba(0.0, 0.0, 0.0, 0.5);
 const BAR_FILL: Color = Color::rgb(0.29, 0.64, 0.87);
+const FIELD_BG: Color = Color::rgb(0.11, 0.13, 0.19);
 
 /// Tolkar modulens JSON till ett nodträd: en helskärms-`stack`-panel (`ROOT_ID`) som bär
 /// toppnoderna, var och en placerad med sitt `anchor`.
@@ -84,7 +100,7 @@ const BAR_FILL: Color = Color::rgb(0.29, 0.64, 0.87);
 /// ```
 ///
 /// Varje nod har `kind` (`panel`, `row`, `column`, `label`, `button`, `image`, `bar`,
-/// `spacer`) och valfria fält; okända fält är fel. Se `docs/abi.md` för hela listan.
+/// `spacer`, `text_field`) och valfria fält; okända fält är fel. Se `docs/abi.md` för hela listan.
 pub fn parse_ui_tree(json: &[u8]) -> Result<Node> {
     ensure!(
         json.len() <= MAX_BYTES,
@@ -132,7 +148,15 @@ struct Parser {
 }
 
 const KINDS: &[&str] = &[
-    "panel", "row", "column", "label", "button", "image", "bar", "spacer",
+    "panel",
+    "row",
+    "column",
+    "label",
+    "button",
+    "image",
+    "bar",
+    "spacer",
+    "text_field",
 ];
 
 impl Parser {
@@ -182,6 +206,10 @@ impl Parser {
                 .with_size(Size::Fixed(120.0), Size::Fixed(10.0))
                 .with_background(BAR_BG)
                 .with_radius(2.0),
+            "text_field" => Style::default()
+                .with_background(FIELD_BG)
+                .with_padding(Edges::new(6.0, 6.0, 4.0, 4.0))
+                .with_radius(3.0),
             _ => Style::default(),
         };
         // Etiketter, bilder och staplar tar inte klick som standard (spelet bakom ska nås).
@@ -196,6 +224,8 @@ impl Parser {
         let fill = f.take("fill");
         let layout = f.take("layout");
         let children = f.take("children");
+        let placeholder = f.take("placeholder");
+        let password = f.take("password");
         let only = |present: bool, field: &str, kinds: &[&str], f: &Fields| -> Result<()> {
             ensure!(
                 !present || kinds.contains(&kind.as_str()),
@@ -206,7 +236,9 @@ impl Parser {
         };
         only(text.is_some(), "text", &["label", "button"], &f)?;
         only(image.is_some(), "image", &["image"], &f)?;
-        only(value_field.is_some(), "value", &["bar"], &f)?;
+        only(value_field.is_some(), "value", &["bar", "text_field"], &f)?;
+        only(placeholder.is_some(), "placeholder", &["text_field"], &f)?;
+        only(password.is_some(), "password", &["text_field"], &f)?;
         only(fill.is_some(), "fill", &["bar"], &f)?;
         only(layout.is_some(), "layout", &["panel"], &f)?;
         only(
@@ -354,6 +386,17 @@ impl Parser {
                 Node::bar(v.clamp(0.0, 1.0), fill)
             }
             "spacer" => Node::spacer(),
+            "text_field" => {
+                ensure!(!id.is_empty(), "{}: ett textfält måste ha ett id", f.path);
+                let mut node = Node::text_input("", f.string("value", value_field, "")?)
+                    .with_placeholder(f.string("placeholder", placeholder, "")?);
+                if let Some(v) = password
+                    && f.boolean("password", &v)?
+                {
+                    node = node.secret();
+                }
+                node
+            }
             _ => Node::panel(),
         }
         .with_id(id)

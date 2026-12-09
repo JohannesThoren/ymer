@@ -363,3 +363,37 @@ fn mouse_wheel_and_screen_to_world_outside_memory_trap() {
     }
 }
 
+// ------------------------------------------------------------ E-13: text_input
+
+const E13_IMPORTS: &str =
+    r#"(import "ymer" "text_input" (func $text (param i32 i32) (result i32)))"#;
+
+/// Slots: 0 text_input into 3000 (cap 64), 1-2 the first two bytes, 3 size query, 4 cap 1.
+const E13_BODY: &str = r#"
+    (i32.store (local.get $a) (call $text (i32.const 3000) (i32.const 64)))
+    (i32.store (i32.add (local.get $a) (i32.const 4)) (i32.load8_u (i32.const 3000)))
+    (i32.store (i32.add (local.get $a) (i32.const 8)) (i32.load8_u (i32.const 3001)))
+    (i32.store (i32.add (local.get $a) (i32.const 12)) (call $text (i32.const 0) (i32.const 0)))
+    (i32.store (i32.add (local.get $a) (i32.const 16)) (call $text (i32.const 3100) (i32.const 1)))"#;
+
+struct Typed;
+
+impl HostApi for Typed {
+    fn text_input(&self) -> String {
+        "åb".into()
+    }
+}
+
+#[test]
+fn text_input_copies_the_typed_text() {
+    let mut m = GameModule::load(&probe(E13_IMPORTS, E13_BODY)).unwrap();
+    m.set_host(Box::new(Typed));
+    let p = run(&mut m);
+    assert_eq!(u32_at(&p, 0), 3, "å is two bytes");
+    assert_eq!([u32_at(&p, 1), u32_at(&p, 2)], [0xC3, 0xA5]);
+    assert_eq!(u32_at(&p, 3), 3, "size query");
+    assert_eq!(u32_at(&p, 4) as i32, -2, "cap too small");
+
+    let mut m = GameModule::load(&probe(E13_IMPORTS, E13_BODY)).unwrap();
+    assert_eq!(u32_at(&run(&mut m), 0), 0, "nothing typed without a host");
+}
