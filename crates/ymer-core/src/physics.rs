@@ -115,15 +115,6 @@ impl RigidBody {
     }
 }
 
-fn overlaps(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> bool {
-    a.0.x < b.1.x
-        && a.1.x > b.0.x
-        && a.0.y < b.1.y
-        && a.1.y > b.0.y
-        && a.0.z < b.1.z
-        && a.1.z > b.0.z
-}
-
 /// Flyttar kroppar, löser kollisioner och sätter `grounded`.
 ///
 /// Kör efter spelets egna system men före `propagate_transforms`, så att
@@ -169,69 +160,108 @@ fn step_bodies(
         let scale = body.gravity_scale;
         body.velocity += gravity * scale * dt;
 
-        let mut position = transform.translation;
         let motion = body.velocity * dt;
-        let mut grounded = false;
+        let (position, contacts) = move_box(
+            &obstacles,
+            collider.half_extents,
+            collider.offset,
+            transform.translation,
+            motion,
+        );
+        // Stoppad längs en axel betyder att farten längs den är slut.
+        if contacts.left || contacts.right {
+            body.velocity.x = 0.0;
+        }
+        if contacts.down || contacts.up {
+            body.velocity.y = 0.0;
+        }
+        if contacts.back || contacts.front {
+            body.velocity.z = 0.0;
+        }
+        transform.translation = position;
+        body.grounded = contacts.down;
+    }
+}
 
-        // En axel i taget: tillåter att man glider längs en vägg i stället
-        // för att fastna i den.
-        for axis in 0..3 {
-            if motion[axis] == 0.0 {
+/// Åt vilka håll [`move_box`] stoppades.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Contacts {
+    /// -x
+    pub left: bool,
+    /// +x
+    pub right: bool,
+    /// -y (står på något)
+    pub down: bool,
+    /// +y
+    pub up: bool,
+    /// -z
+    pub back: bool,
+    /// +z
+    pub front: bool,
+}
+
+/// Svept AABB (E-15): flyttar lådan (`half`, `offset` från `position`) med `motion` mot
+/// hindren (min, max), en axel i taget (x, y, z), och stannar kant mot kant mot det som är i
+/// vägen. Ett hinder som lådan redan överlappar stoppar den inte (den kan ta sig ut). Ren
+/// funktion: samma indata ger samma svar, och hindrens ordning spelar ingen roll (närmaste
+/// gräns väljs med min/max). `step_physics` och modulens `move_aabb` använder samma kod.
+pub fn move_box(
+    obstacles: &[(Vec3, Vec3)],
+    half: Vec3,
+    offset: Vec3,
+    position: Vec3,
+    motion: Vec3,
+) -> (Vec3, Contacts) {
+    let bounds = |p: Vec3| {
+        let center = p + offset;
+        (center - half, center + half)
+    };
+    let mut position = position;
+    let mut contacts = Contacts::default();
+    // En axel i taget: tillåter att man glider längs en vägg i stället för att fastna i den.
+    for axis in 0..3 {
+        if motion[axis] == 0.0 {
+            continue;
+        }
+        // Svept: allt mellan där lådan står och dit den ska räknas, så att en snabb låda
+        // inte hoppar över en tunn vägg.
+        let target = position[axis] + motion[axis];
+        let still = bounds(position);
+        let mut closest = target;
+        for obstacle in obstacles {
+            // Bara hinder som faktiskt är i vägen längs den här axeln.
+            let blocking = (0..3).all(|other| {
+                other == axis
+                    || (still.0[other] < obstacle.1[other] && still.1[other] > obstacle.0[other])
+            });
+            if !blocking {
                 continue;
             }
-
-            let mut candidate = position;
-            candidate[axis] += motion[axis];
-
-            let moved = collider.bounds(candidate);
-            let hit = obstacles.iter().any(|obstacle| overlaps(moved, *obstacle));
-
-            if !hit {
-                position = candidate;
-                continue;
-            }
-
-            // Backa till kant mot kant i stället för att bara avbryta,
-            // annars blir det ett synligt glapp mot marken.
-            let mut closest = position[axis];
-            for obstacle in &obstacles {
-                let still = collider.bounds(position);
-                // Bara hinder som faktiskt är i vägen längs den här axeln.
-                let blocking = (0..3).all(|other| {
-                    other == axis
-                        || (still.0[other] < obstacle.1[other]
-                            && still.1[other] > obstacle.0[other])
-                });
-                if !blocking {
-                    continue;
+            if motion[axis] > 0.0 {
+                let limit = obstacle.0[axis] - half[axis] - offset[axis];
+                if limit >= position[axis] {
+                    closest = closest.min(limit);
                 }
-
-                if motion[axis] > 0.0 {
-                    let limit =
-                        obstacle.0[axis] - collider.half_extents[axis] - collider.offset[axis];
-                    if limit >= position[axis] {
-                        closest = closest.min(limit).max(position[axis]);
-                    }
-                } else {
-                    let limit =
-                        obstacle.1[axis] + collider.half_extents[axis] - collider.offset[axis];
-                    if limit <= position[axis] {
-                        closest = closest.max(limit).min(position[axis]);
-                    }
+            } else {
+                let limit = obstacle.1[axis] + half[axis] - offset[axis];
+                if limit <= position[axis] {
+                    closest = closest.max(limit);
                 }
-            }
-            position[axis] = closest;
-
-            // Stoppad längs en axel betyder att farten längs den är slut.
-            body.velocity[axis] = 0.0;
-            if axis == 1 && motion[axis] < 0.0 {
-                grounded = true;
             }
         }
-
-        transform.translation = position;
-        body.grounded = grounded;
+        if closest != target {
+            match (axis, motion[axis] > 0.0) {
+                (0, false) => contacts.left = true,
+                (0, true) => contacts.right = true,
+                (1, false) => contacts.down = true,
+                (1, true) => contacts.up = true,
+                (_, false) => contacts.back = true,
+                (_, true) => contacts.front = true,
+            }
+        }
+        position[axis] = closest;
     }
+    (position, contacts)
 }
 
 #[cfg(test)]
