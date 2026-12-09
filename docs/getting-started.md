@@ -1,8 +1,9 @@
 # Getting started
 
 This walks through making a game: create a project, write a module, build it,
-run it and export it. Ymer 2.0 has no GUI editor yet (planned), so everything is
-done with the `ymer` command line tool and a text editor.
+run it and export it. The steps below use the `ymer` command line tool and a
+text editor; the windowed editor (see [Start the editor](#start-the-editor)) can
+open and edit the same project.
 
 ## Requirements
 
@@ -18,9 +19,25 @@ cd $YMER
 cargo build -p ymer-editor -p ymer-runtime
 ```
 
-This produces `target/debug/ymer` (the CLI) and `target/debug/ymer-runner` (the
-runner), next to each other. `ymer export` looks for `ymer-runner` next to its
+This produces `target/debug/ymer` (the CLI), `target/debug/ymer-editor` (the
+editor window) and `target/debug/ymer-runner` (the runner), next to each other. `ymer export` looks for `ymer-runner` next to its
 own executable, so keep them together or pass `--runner`.
+
+## Start the editor
+
+```bash
+$YMER/target/debug/ymer-editor              # welcome screen
+$YMER/target/debug/ymer-editor ~/games/my-game
+$YMER/target/debug/ymer edit ~/games/my-game   # the same
+```
+
+Started without a project (or with a path that is not one), the editor shows a
+welcome screen that says "No project is open. Open a project to start." There
+you type or paste a project folder (or its `project.ymer`) and press Open, pick
+one under *Recent projects*, or choose *New project...* to create one (a name
+and a folder). Inside a project the top bar's *Open...* and *Close* come back to
+this screen. The editor needs a display; without one it exits with
+`error: no display`. [editor.md](editor.md#starting-the-editor) has the details.
 
 ## 1. Create a project
 

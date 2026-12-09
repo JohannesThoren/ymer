@@ -1,10 +1,12 @@
 # Editor
 
-**Status:** a windowed GUI editor is planned and not written. `ymer-editor`
-today is four things: the `project.ymer` file (`Project`), the `ymer` command
-line tool, export, and a first slice of the GUI (see below). The Ymer 1 editor,
-with its panels, gizmos and play mode, is gone from this branch; it remains on
-the `ymer-1` branch.
+**Status:** the editor starts in its own window (`ymer-editor`, `ymer edit`,
+see [Starting the editor](#starting-the-editor)). It has the scene, inspector,
+Code and Play parts described below; gizmos and some panels of the Ymer 1 editor
+(which remains on the `ymer-1` branch) are not back yet. `ymer-editor` is also
+the `project.ymer` file (`Project`), the `ymer` command line tool and export.
+The window itself has not been tried on a real display yet (the development
+machine has none); everything it does goes through the tested headless layer.
 
 ## `project.ymer`
 
@@ -43,14 +45,76 @@ Project(
 It does not create a `Cargo.toml` or any module code; see
 [getting-started.md](getting-started.md).
 
+## Starting the editor
+
+```bash
+ymer-editor                 # welcome screen
+ymer-editor path/to/project # open a project (a directory, or its project.ymer)
+ymer edit [path]            # the same, from the ymer tool
+ymer                        # with no arguments: the same as `ymer edit`
+```
+
+The editor can be started on its own. With no project, or when the path is not
+a project, it shows the **welcome screen**: "Ymer Editor", "No project is open.
+Open a project to start.", and
+
+- **Open project...** and a **path input** with an **Open** button (Enter in the
+  input opens too). The input takes a project directory or a `project.ymer`
+  path; quotes around it and a leading `~` are handled. There is no native
+  folder picker (no such dependency in the workspace), so *Open project...*
+  just moves the cursor to the path input.
+- **New project...**: a form with a name and a folder. It creates
+  `<folder>/<name>` like `ymer new` (the same name rules) and opens it.
+- **Recent projects**: the last 10 opened, most recent first; click one to open
+  it. The list is the text file `ymer/recent-projects.txt` in the config
+  directory (`$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application
+  Support` on macOS, `%APPDATA%` on Windows), one path per line. Projects that
+  no longer exist are dropped when the list is read.
+- A status line under the input shows why a project could not be opened, in
+  plain words: `Not a Ymer project: <dir> (no project.ymer found)`, `Path does
+  not exist: ...`, an unsupported `project.ymer` format, an unreadable file.
+
+With a project open, the top bar's **Open...** and **Close** return to the
+welcome screen. If the scene or a source file has unsaved changes, a
+**Discard changes?** question with Save, Discard and Cancel comes first (Escape
+cancels); the window's close button asks the same. The window title is
+`<project> - Ymer Editor`, with `*` after the name while there are unsaved
+changes.
+
+Mouse and keyboard act exactly as the headless `EditorGui` API: click, drag
+(a press that moves more than 4 pixels is a drag, applied on release), wheel,
+typed text, Delete, Tab, Enter, Escape, arrows, Home/End and PageUp/PageDown
+(source editor), Ctrl+S save, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo, Ctrl+B
+build, Ctrl+D duplicate (and Ctrl+C/X/V/A in the source editor; on macOS the
+Command key counts as Ctrl). Resizing the window lays the editor out again.
+
+Without a display (Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`) it exits
+with status 1 and `error: no display: ...`. It never panics for that.
+
+How a frame reaches the window: the editor draws with its own software renderer
+(the one that writes the screenshots), and each frame's pixels are uploaded to a
+wgpu texture and drawn over the window's surface as one fullscreen triangle.
+Frames are only drawn when something changed, or about 60 times a second while
+a game is playing. The layout uses physical pixels, so on a high-DPI screen the
+editor is small (no scale factor yet).
+
+In the code, `ymer_editor::app::EditorApp` is the state machine
+(`Welcome | Project(EditorGui)`, `open`, `request_close`, recents),
+`app::input::InputTranslator` turns window events into calls on it, and
+`window` holds the winit and wgpu glue. `cargo run -p ymer-editor --example
+editor_shot -- <out dir>` also writes `editor_welcome.png`,
+`editor_new_project.png` and `editor_confirm.png`.
+
 ## Command line
 
 ```text
 ymer new <name>   Create a new project in ./<name>
 ymer init         Make the current directory a Ymer project
+ymer edit [path]  Open the editor window (see above)
 ymer export [--out <dir>] [--runner <path>] [--module <wasm>]
                   Build the game and write the release layout
                   (default out: ./export; --module skips the cargo build)
+ymer              With no arguments: the same as `ymer edit`
 ymer --help       Show this help
 ```
 
@@ -87,7 +151,7 @@ of a released game means replacing the runner.
 
 ## GUI, first slice
 
-`ymer_editor::gui` has, so far, no window:
+`ymer_editor::gui` is the headless GUI layer the window is built on:
 
 - `EditorState`: a pure state model for an open project (entity list read from the
   start scene, selection, inspector rows, a play/stop flag, a status line).
@@ -238,8 +302,8 @@ section still works.
 
 ## Planned
 
-- The windowed editor (built on `ymer-ui` and `GameRuntime`, in English): show all
-  entities including the module's components, edit scenes, Play through
-  `GameRuntime`, rebuild the module, export from the GUI. The Ymer 2.0 plan
-  describes this.
+- Live feedback while dragging in the window (a drag is applied when the button
+  is released), a native folder picker for *Open project...*, a high-DPI scale
+  factor, and the remaining panels of the Ymer 1 editor. The Ymer 2.0 plan
+  describes these.
 - Importing glTF models as prefabs.
