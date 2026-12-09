@@ -417,82 +417,30 @@ fn emit(
             secret,
         } => {
             let focused = state.focused.as_deref() == Some(node.id.as_str());
-            let inner = rect.shrink(node.style.padding);
-            let empty = real.is_empty();
-            let masked;
-            let value = if *secret {
-                masked = stars(real);
-                &masked
+            let value = if *secret { stars(real) } else { real.clone() };
+            let field = Field::new(node, rect, clip, false, state, text);
+            if real.is_empty() {
+                field.text(list, placeholder, node.style.color.with_alpha(0.45));
             } else {
-                real
-            };
-            list.push(
-                clip,
-                Command::Text {
-                    rect: inner,
-                    text: if empty {
-                        placeholder.clone()
-                    } else {
-                        value.clone()
-                    },
-                    size: node.style.font_size,
-                    color: if empty {
-                        node.style.color.with_alpha(0.45)
-                    } else {
-                        node.style.color
-                    },
-                    align: TextAlign::Middle,
-                },
-            );
+                if focused {
+                    field.selection(list, &value, state.selection());
+                }
+                field.text(list, &value, node.style.color);
+            }
             if focused {
-                caret(
-                    list,
-                    clip,
-                    Field {
-                        inner,
-                        size: node.style.font_size,
-                        color: node.style.color,
-                        text,
-                    },
-                    value,
-                    state.caret,
-                );
+                field.caret(list, &value, state.caret);
             }
         }
 
         Kind::TextArea { text: value, .. } => {
             let focused = state.focused.as_deref() == Some(node.id.as_str());
-            let inner = rect.shrink(node.style.padding);
-            list.push(
-                clip,
-                Command::Text {
-                    rect: inner,
-                    text: value.clone(),
-                    size: node.style.font_size,
-                    color: node.style.color,
-                    align: TextAlign::Start,
-                },
-            );
+            let field = Field::new(node, rect, clip, true, state, text);
             if focused {
-                // Markören hamnar på den rad den står i.
-                let before: String = value.chars().take(state.caret).collect();
-                let line = before.rsplit('\n').next().unwrap_or("");
-                let row = before.matches('\n').count() as f32;
-                let line_height = text.measure("M", node.style.font_size).y;
-                let offset = text.measure(line, node.style.font_size).x;
-                list.push(
-                    clip,
-                    Command::Rect {
-                        rect: Rect::new(
-                            inner.x + offset,
-                            inner.y + row * line_height,
-                            metrics::CARET,
-                            line_height,
-                        ),
-                        color: node.style.color,
-                        radius: 0.0,
-                    },
-                );
+                field.selection(list, value, state.selection());
+            }
+            field.text(list, value, node.style.color);
+            if focused {
+                field.caret(list, value, state.caret);
             }
         }
 
@@ -629,35 +577,18 @@ fn emit(
             editing,
             ..
         } => {
-            let inner = rect.shrink(node.style.padding);
-            let focused = state.focused.as_deref() == Some(node.id.as_str());
+            let focused = state.focused.as_deref() == Some(node.id.as_str()) && editing.is_some();
             let shown = match editing {
                 Some(draft) => draft.clone(),
                 None => format_number(*value, *step),
             };
-            list.push(
-                clip,
-                Command::Text {
-                    rect: inner,
-                    text: shown.clone(),
-                    size: node.style.font_size,
-                    color: node.style.color,
-                    align: TextAlign::Middle,
-                },
-            );
-            if focused && editing.is_some() {
-                caret(
-                    list,
-                    clip,
-                    Field {
-                        inner,
-                        size: node.style.font_size,
-                        color: node.style.color,
-                        text,
-                    },
-                    &shown,
-                    state.caret,
-                );
+            let field = Field::new(node, rect, clip, false, state, text);
+            if focused {
+                field.selection(list, &shown, state.selection());
+            }
+            field.text(list, &shown, node.style.color);
+            if focused {
+                field.caret(list, &shown, state.caret);
             }
         }
 
@@ -731,38 +662,167 @@ pub(crate) fn format_number(value: f64, step: f64) -> String {
     }
 }
 
-/// Textmarkören efter `caret` tecken.
 /// En stjärna per tecken: det ritade (och uppmätta) utseendet på ett lösenordsfält.
 pub(crate) fn stars(text: &str) -> String {
     "*".repeat(text.chars().count())
 }
 
-fn caret(list: &mut DrawList, clip: Rect, field: Field, value: &str, caret: usize) {
-    let before: String = value.chars().take(caret).collect();
-    let offset = field.text.measure(&before, field.size).x;
-    let height = field.text.measure("M", field.size).y;
-    list.push(
-        clip,
-        Command::Rect {
-            rect: Rect::new(
-                field.inner.x + offset,
-                field.inner.y + ((field.inner.height - height) / 2.0).max(0.0),
-                metrics::CARET,
-                height,
-            ),
-            color: field.color,
-            radius: 0.0,
-        },
-    );
+/// Överkanten på en ensam textrad, centrerad i höjdled i `inner`.
+///
+/// Inte klampad till `inner`: är fältet lägre än utfyllnaden lämnar plats
+/// för ska raden ändå sitta mitt i, inte hänga nedåt från utfyllnaden.
+pub(crate) fn line_top(inner: Rect, line: f32) -> f32 {
+    inner.y + (inner.height - line) * 0.5
 }
 
-/// Måtten ett textfält ritas med.
-#[derive(Clone, Copy)]
+/// Hur ett textfält ritas: var texten börjar, hur hög en rad är och vad den
+/// klipps mot. Delas av text, markering och markör, så att de aldrig kan
+/// hamna isär – och av [`State`], som räknar ut var ett klick hamnar efter
+/// samma regel ([`line_top`] och rullningen).
 struct Field<'a> {
+    /// Textens övre vänstra hörn, rullningen inräknad.
+    origin: crate::geom::Vec2,
     inner: Rect,
+    line: f32,
+    clip: Rect,
+    multiline: bool,
     size: f32,
     color: Color,
-    text: &'a dyn TextMeasure,
+    measure: &'a dyn TextMeasure,
+}
+
+impl<'a> Field<'a> {
+    fn new(
+        node: &Node,
+        rect: Rect,
+        clip: Rect,
+        multiline: bool,
+        state: &State,
+        measure: &'a dyn TextMeasure,
+    ) -> Self {
+        let size = node.style.font_size;
+        let inner = rect.shrink(node.style.padding);
+        let line = measure.measure("M", size).y;
+        let scroll = state.text_scroll(&node.id);
+        let top = if multiline {
+            inner.y
+        } else {
+            line_top(inner, line)
+        };
+        // Texten klipps i sidled vid utfyllnaden, så att en lång rad inte
+        // rinner ut över fältets kant. En enda rad klipps inte i höjdled mot
+        // `inner`: i ett lågt fält hade det kapat bokstäverna.
+        let own = if multiline {
+            inner
+        } else {
+            Rect::new(inner.x, rect.y, inner.width, rect.height)
+        };
+        Self {
+            origin: crate::geom::Vec2::new(inner.x - scroll.x, top - scroll.y),
+            inner,
+            line,
+            clip: clip.intersect(own),
+            multiline,
+            size,
+            color: node.style.color,
+            measure,
+        }
+    }
+
+    /// Texten. En rad ritas i en rektangel exakt en rad hög, så att den
+    /// hamnar på samma ställe hos varje ritare, vare sig den centrerar
+    /// `Middle` själv eller bara börjar i överkanten.
+    fn text(&self, list: &mut DrawList, value: &str, color: Color) {
+        let scroll_x = self.inner.x - self.origin.x;
+        let height = if self.multiline {
+            (self.inner.bottom() - self.origin.y).max(self.line)
+        } else {
+            self.line
+        };
+        list.push(
+            self.clip,
+            Command::Text {
+                rect: Rect::new(
+                    self.origin.x,
+                    self.origin.y,
+                    self.inner.width + scroll_x,
+                    height,
+                ),
+                text: value.to_string(),
+                size: self.size,
+                color,
+                align: if self.multiline {
+                    TextAlign::Start
+                } else {
+                    TextAlign::Middle
+                },
+            },
+        );
+    }
+
+    /// Markören, lika hög som en rad och på den rad den står.
+    fn caret(&self, list: &mut DrawList, value: &str, caret: usize) {
+        let chars: Vec<char> = value.chars().collect();
+        let (row, x) = crate::edit::position(&chars, caret, self.measure, self.size);
+        list.push(
+            self.clip,
+            Command::Rect {
+                rect: Rect::new(
+                    self.origin.x + x,
+                    self.origin.y + row as f32 * self.line,
+                    metrics::CARET,
+                    self.line,
+                ),
+                color: self.color,
+                radius: 0.0,
+            },
+        );
+    }
+
+    /// Markeringen: ett band per rad den täcker, ritat före texten så att
+    /// bokstäverna ligger ovanpå. Ett band som fortsätter förbi radens slut
+    /// får ett mellanslags bredd extra, så att en markerad radbrytning syns.
+    fn selection(&self, list: &mut DrawList, value: &str, selection: Option<(usize, usize)>) {
+        let Some((start, end)) = selection else {
+            return;
+        };
+        let chars: Vec<char> = value.chars().collect();
+        let (start, end) = (start.min(chars.len()), end.min(chars.len()));
+        let newline = self.measure.measure(" ", self.size).x;
+        let mut line_start = 0;
+        let mut row = 0;
+        loop {
+            let line_end = crate::edit::line_end(&chars, line_start);
+            let from = start.max(line_start);
+            let to = end.min(line_end);
+            let past_end = end > line_end;
+            if from <= to && (from < to || past_end) && start <= line_end {
+                let x0 = crate::edit::width(&chars[line_start..from], self.measure, self.size);
+                let mut x1 = crate::edit::width(&chars[line_start..to], self.measure, self.size);
+                if past_end {
+                    x1 += newline;
+                }
+                list.push(
+                    self.clip,
+                    Command::Rect {
+                        rect: Rect::new(
+                            self.origin.x + x0,
+                            self.origin.y + row as f32 * self.line,
+                            x1 - x0,
+                            self.line,
+                        ),
+                        color: self.color.with_alpha(0.3),
+                        radius: 0.0,
+                    },
+                );
+            }
+            if line_end >= chars.len() || line_end >= end {
+                break;
+            }
+            line_start = line_end + 1;
+            row += 1;
+        }
+    }
 }
 
 /// Räknar bort ett delträd ur `index` utan att rita det.

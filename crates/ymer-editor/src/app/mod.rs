@@ -79,7 +79,8 @@ impl Screen {
 
     fn feed(&mut self, input: Input, size: Vec2, text: &dyn TextMeasure) -> Events {
         let laid_out = layout(&self.document, Rect::new(0.0, 0.0, size.x, size.y), text);
-        self.ui.update_with(&mut self.document, &laid_out, &input)
+        self.ui
+            .update_measured(&mut self.document, &laid_out, &input, text)
     }
 
     fn replace(&mut self, mut next: Document) {

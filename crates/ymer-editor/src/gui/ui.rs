@@ -788,7 +788,7 @@ impl EditorGui {
         self.wheel_over_code(&input, size, text);
         let laid_out = self.layout(size, text);
         let before = self.ui.focused.clone();
-        let events = self.ui.update_with(&mut self.document, &laid_out, &input);
+        let events = self.ui.update_measured(&mut self.document, &laid_out, &input, text);
         self.apply_events(&events, before);
         self.rebuild();
         events
@@ -1178,6 +1178,7 @@ impl EditorGui {
             (Move::Left, Move::Right)
         };
         match key {
+            Key::SelectAll => file.select_all(),
             Key::Backspace => file.backspace(),
             Key::Delete => file.delete(),
             Key::Enter => file.newline(),

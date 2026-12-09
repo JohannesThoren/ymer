@@ -51,6 +51,7 @@
 //! ```
 
 pub mod draw;
+mod edit;
 pub mod geom;
 pub mod layout;
 pub mod metrics;

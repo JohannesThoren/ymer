@@ -6,9 +6,11 @@
 //! fokuserat just den här sekunden hör däremot hemma här, och ska varken
 //! sparas till fil eller synas i inspectorn.
 
+use crate::edit::{self, Edit};
 use crate::geom::{Rect, Vec2};
 use crate::layout::LaidOut;
 use crate::node::{Document, Kind, Node, clear_group};
+use crate::text::{MonospaceMetrics, TextMeasure};
 
 /// Vad som hänt med pekaren sedan förra framen.
 #[derive(Debug, Clone, Copy, Default)]
@@ -44,6 +46,9 @@ pub enum Key {
     Enter,
     Tab,
     Escape,
+    /// Markera allt i fältet: Ctrl+A, eller Cmd+A på en Mac. Den som bäddar
+    /// in översätter kombinationen; biblioteket ser inga modifierare utom skift.
+    SelectAll,
 }
 
 /// Allt gränssnittet får veta om en frame.
@@ -59,6 +64,9 @@ pub struct Input {
     pub text: String,
     /// Redigeringstangenter som trycktes ned.
     pub keys: Vec<Key>,
+    /// Skift hålls nere: pilar, Home och End utökar markeringen i stället
+    /// för att häva den.
+    pub shift: bool,
 }
 
 impl Input {
@@ -94,6 +102,13 @@ pub struct State {
     pub open: Option<String>,
     /// Markörens plats i det fokuserade fältet, räknat i tecken.
     pub caret: usize,
+    /// Markeringens andra ände, och fältet den gäller. Id:t följer med så att
+    /// en markering aldrig följer fokus till ett annat fält – inte ens när den
+    /// som bäddar in flyttar fokus själv. Se [`State::selection`].
+    anchor: Option<(String, usize)>,
+    /// Hur långt det fokuserade fältets text rullats för att markören ska
+    /// synas: x i ett enradigt fält, x och y i en textruta.
+    scroll: Option<(String, Vec2)>,
     /// Pekarens läge när dragningen började, och hur långt den flyttat
     /// sig. Ett sifferfält skiljer på att dras och att klickas, och
     /// skillnaden är just den här sträckan.
@@ -102,11 +117,6 @@ pub struct State {
     /// Nedtrycket som pågår var det andra i ett dubbelklick. Släppet är
     /// det som räknas som klick, så flaggan måste överleva dit.
     pressed_double: bool,
-    /// Hela utkastet i sifferfältet är markerat, så att första tecknet
-    /// ersätter det. Biblioteket har ingen allmän markering, men just den
-    /// här är inte en finess: ett fält där man klickar och skriver 7 ska
-    /// bli 7, inte 1.507.
-    select_all: bool,
     /// Pekarens senaste läge, så att ritaren kan hovra rader i en öppen
     /// dropdown utan att få pekaren skickad till sig separat.
     pointer_position: Vec2,
@@ -174,6 +184,33 @@ impl State {
         self.pointer_position
     }
 
+    /// Det markerade spannet i det fokuserade fältet, `(början, slut)` i
+    /// tecken, eller `None` när inget är markerat.
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        let (id, anchor) = self.anchor.as_ref()?;
+        if self.focused.as_deref() != Some(id.as_str()) {
+            return None;
+        }
+        edit::selection(Some(*anchor), self.caret)
+    }
+
+    /// Hur långt fältets text har rullats för att markören ska synas. Noll
+    /// för alla fält utom det fokuserade.
+    pub fn text_scroll(&self, id: &str) -> Vec2 {
+        match &self.scroll {
+            Some((owner, scroll)) if owner == id && self.focused.as_deref() == Some(id) => *scroll,
+            _ => Vec2::ZERO,
+        }
+    }
+
+    /// Markeringens andra ände i fältet `id`, om den hör dit.
+    fn anchor_in(&self, id: &str) -> Option<usize> {
+        match &self.anchor {
+            Some((owner, anchor)) if owner == id => Some(*anchor),
+            _ => None,
+        }
+    }
+
     /// Kortform när bara pekaren är intressant.
     pub fn update(
         &mut self,
@@ -189,12 +226,35 @@ impl State {
     /// Dokumentet tas som `&mut` eftersom interaktion *är* en ändring av
     /// det: en ibockad ruta är ett nytt värde på noden, inte ett
     /// sidotillstånd som någon annan måste kopiera tillbaka.
+    ///
+    /// Mäter text som monospace. Ett klick i ett textfält hamnar då fel med
+    /// ett proportionellt typsnitt – använd [`State::update_measured`] med
+    /// samma mätning som layouten fick.
     pub fn update_with(
         &mut self,
         document: &mut Document,
         laid_out: &LaidOut,
         input: &Input,
     ) -> Events {
+        self.update_measured(document, laid_out, input, &MonospaceMetrics::default())
+    }
+
+    /// Som [`State::update_with`], med den mätning layouten använde.
+    ///
+    /// Behövs för det som beror på var tecknen står: markören hamnar vid
+    /// tecknet man klickade på, och pil upp och ned håller samma x.
+    pub fn update_measured(
+        &mut self,
+        document: &mut Document,
+        laid_out: &LaidOut,
+        input: &Input,
+        text: &dyn TextMeasure,
+    ) -> Events {
+        // En markering i ett fält som tappat fokus är borta, även om fokus
+        // flyttades utifrån.
+        if self.anchor.as_ref().map(|(id, _)| id) != self.focused.as_ref() {
+            self.anchor = None;
+        }
         let pointer = input.pointer;
         // Vad pekaren står på, och skilt från det: vad som går att
         // rapportera. En namnlös panel skymmer spelet utan att kunna
@@ -258,12 +318,13 @@ impl State {
             if pointer.down {
                 let delta = pointer.position - self.drag_origin;
                 self.drag_distance += delta.x.abs() + delta.y.abs();
-                if self.drag(document, laid_out, &active, pointer.position, delta) {
+                if self.drag(document, laid_out, &active, pointer.position, delta, text) {
                     events.changed.push(active);
                 }
                 self.drag_origin = pointer.position;
                 events.pointer_over_ui = true;
                 events.keyboard_captured = self.focused.is_some();
+                self.keep_caret_visible(document, laid_out, text);
                 return events;
             }
             self.active = None;
@@ -291,11 +352,21 @@ impl State {
                     .filter(|node| takes_keyboard(&node.kind))
                     .map(|_| id.clone())
             });
+            // Markören hamnar där man tryckte. Ett dubbelklick markerar
+            // ordet; annars börjar en markering som en dragning kan dra ut.
             if let Some(focused) = self.focused.clone() {
-                self.caret = document
-                    .find(&focused)
-                    .and_then(|n| n.kind.text())
-                    .map_or(0, |t| t.chars().count());
+                let index = self.index_at(document, laid_out, &focused, pointer.position, text);
+                if pointer.double {
+                    let (start, end) = self.word_at(document, &focused, index);
+                    self.anchor = Some((focused.clone(), start));
+                    self.caret = end;
+                } else {
+                    self.anchor = Some((focused.clone(), index));
+                    self.caret = index;
+                    self.active = Some(focused);
+                    self.drag_origin = pointer.position;
+                    self.drag_distance = 0.0;
+                }
             }
 
             if let Some(id) = hit.clone()
@@ -343,10 +414,11 @@ impl State {
         // --- tangenter ---------------------------------------------------
         if let Some(focused) = self.focused.clone() {
             events.keyboard_captured = true;
-            if self.type_into(document, &focused, input, &mut events) {
+            if self.type_into(document, &focused, input, &mut events, text) {
                 events.changed.push(focused);
             }
         }
+        self.keep_caret_visible(document, laid_out, text);
 
         for id in &events.changed {
             if let Some(value) = document.find(id).and_then(|node| node.value()) {
@@ -418,7 +490,9 @@ impl State {
         self.caret = text.chars().count();
         *editing = Some(text);
         self.focused = Some(id.to_string());
-        self.select_all = true;
+        // Hela utkastet markeras, så att första tecknet ersätter det: ett
+        // fält där man klickar och skriver 7 ska bli 7, inte 1.507.
+        self.anchor = Some((id.to_string(), 0));
     }
 
     /// Rullar en yta, klamrat till vad innehållet räcker till.
@@ -449,8 +523,17 @@ impl State {
         id: &str,
         position: Vec2,
         delta: Vec2,
+        text: &dyn TextMeasure,
     ) -> bool {
         match document.find(id).map(|n| &n.kind) {
+            // Markeringen dras ut från nedtrycket. Inte efter ett dubbelklick:
+            // då är ordet redan markerat, och en darrig hand ska inte häva det.
+            Some(Kind::TextInput { .. } | Kind::TextArea { .. }) => {
+                if !self.pressed_double {
+                    self.caret = self.index_at(document, laid_out, id, position, text);
+                }
+                false
+            }
             Some(Kind::Slider { .. }) => self.drag_slider(document, laid_out, id, position),
             Some(Kind::NumberField { .. }) => {
                 // Bara i sidled. Ett fält som ändrades av lodrät rörelse
@@ -516,72 +599,47 @@ impl State {
         id: &str,
         input: &Input,
         events: &mut Events,
+        text: &dyn TextMeasure,
     ) -> bool {
-        let Some(Kind::NumberField {
+        let anchor = self.anchor_in(id);
+        let Some(node) = document.find_mut(id) else {
+            return false;
+        };
+        let size = node.style.font_size;
+        let Kind::NumberField {
             value,
             step,
             editing,
             ..
-        }) = document.find_mut(id).map(|n| &mut n.kind)
+        } = &mut node.kind
         else {
             return false;
         };
 
-        let mut chars: Vec<char> = editing
-            .clone()
-            .unwrap_or_else(|| crate::draw::format_number(*value, *step))
-            .chars()
-            .collect();
-        let mut caret = self.caret.min(chars.len());
-        let mut commit = false;
-        let mut abort = false;
+        let mut edit = Edit {
+            chars: editing
+                .clone()
+                .unwrap_or_else(|| crate::draw::format_number(*value, *step))
+                .chars()
+                .collect(),
+            caret: self.caret,
+            anchor,
+            multiline: false,
+            measure: text,
+            size,
+        };
+        let out = edit.apply(input);
+        self.caret = edit.caret;
+        self.anchor = edit.anchor.map(|a| (id.to_string(), a));
+        let draft: String = edit.chars.into_iter().collect();
 
-        // Att skriva eller radera ersätter markeringen; att flytta
-        // markören häver den bara.
-        if self.select_all && (!input.text.is_empty() || raderar(&input.keys)) {
-            chars.clear();
-            caret = 0;
-            self.select_all = false;
-        } else if !input.keys.is_empty() || !input.text.is_empty() {
-            self.select_all = false;
-        }
-
-        for key in &input.keys {
-            match key {
-                Key::Backspace if caret > 0 => {
-                    chars.remove(caret - 1);
-                    caret -= 1;
-                }
-                Key::Delete if caret < chars.len() => {
-                    chars.remove(caret);
-                }
-                Key::Left => caret = caret.saturating_sub(1),
-                Key::Right => caret = (caret + 1).min(chars.len()),
-                Key::Home => caret = 0,
-                Key::End => caret = chars.len(),
-                Key::Enter | Key::Tab => commit = true,
-                Key::Escape => abort = true,
-                _ => {}
-            }
-        }
-        for ch in input.text.chars() {
-            if ch.is_control() {
-                continue;
-            }
-            chars.insert(caret, ch);
-            caret += 1;
-        }
-
-        let draft: String = chars.into_iter().collect();
-        self.caret = caret;
-
-        if abort {
+        if out.escape {
             *editing = None;
             self.focused = None;
             return false;
         }
         *editing = Some(draft);
-        if commit {
+        if out.enter || out.tab {
             self.focused = None;
             return self.commit_number(document, id, events);
         }
@@ -626,72 +684,177 @@ impl State {
         id: &str,
         input: &Input,
         events: &mut Events,
+        measure: &dyn TextMeasure,
     ) -> bool {
         if matches!(
             document.find(id).map(|n| &n.kind),
             Some(Kind::NumberField { .. })
         ) {
-            return self.type_into_number(document, id, input, events);
+            return self.type_into_number(document, id, input, events, measure);
         }
 
+        let anchor = self.anchor_in(id);
         let Some(node) = document.find_mut(id) else {
             return false;
         };
+        let size = node.style.font_size;
         let multiline = matches!(node.kind, Kind::TextArea { .. });
         let text = match &mut node.kind {
             Kind::TextInput { text, .. } | Kind::TextArea { text, .. } => text,
             _ => return false,
         };
 
-        // Arbeta i tecken, inte byte: en å är två byte och skulle annars
-        // klyvas mitt itu av backsteg.
-        let mut chars: Vec<char> = text.chars().collect();
-        let mut caret = self.caret.min(chars.len());
-        let mut changed = false;
+        let mut edit = Edit {
+            chars: text.chars().collect(),
+            caret: self.caret,
+            anchor,
+            multiline,
+            measure,
+            size,
+        };
+        let out = edit.apply(input);
+        self.caret = edit.caret;
+        self.anchor = edit.anchor.map(|a| (id.to_string(), a));
+        if out.enter {
+            events.submitted.push(id.to_string());
+        }
+        if out.escape {
+            self.focused = None;
+        }
+        if out.changed {
+            *text = edit.chars.into_iter().collect();
+        }
+        out.changed
+    }
 
-        for key in &input.keys {
-            match key {
-                Key::Backspace if caret > 0 => {
-                    chars.remove(caret - 1);
-                    caret -= 1;
-                    changed = true;
-                }
-                Key::Delete if caret < chars.len() => {
-                    chars.remove(caret);
-                    changed = true;
-                }
-                Key::Left => caret = caret.saturating_sub(1),
-                Key::Right => caret = (caret + 1).min(chars.len()),
-                Key::Home => caret = 0,
-                Key::End => caret = chars.len(),
-                Key::Enter if multiline => {
-                    chars.insert(caret, '\n');
-                    caret += 1;
-                    changed = true;
-                }
-                Key::Enter => events.submitted.push(id.to_string()),
-                Key::Escape => {
-                    self.focused = None;
-                }
-                _ => {}
+    /// Texten i fältet `id` som den mäts och ritas (stjärnor i ett
+    /// lösenordsfält), och om den har flera rader. `None` om fältet inte
+    /// redigeras.
+    fn edited_text(document: &Document, id: &str) -> Option<(Vec<char>, bool, f32)> {
+        let node = document.find(id)?;
+        let size = node.style.font_size;
+        match &node.kind {
+            Kind::TextInput { text, secret, .. } => {
+                let shown = if *secret {
+                    crate::draw::stars(text)
+                } else {
+                    text.clone()
+                };
+                Some((shown.chars().collect(), false, size))
             }
+            Kind::TextArea { text, .. } => Some((text.chars().collect(), true, size)),
+            Kind::NumberField {
+                editing: Some(draft),
+                ..
+            } => Some((draft.chars().collect(), false, size)),
+            _ => None,
         }
+    }
 
-        for ch in input.text.chars() {
-            // Styrtecken kommer som tangenter, inte som text.
-            if ch.is_control() {
-                continue;
+    /// Var fältets text börjar på skärmen, och raderna är höga: samma
+    /// regel som ritaren följer. En rad centreras i höjdled, en textruta
+    /// börjar i utfyllnadens överkant. Rullningen är inräknad.
+    fn text_origin(
+        &self,
+        document: &Document,
+        laid_out: &LaidOut,
+        id: &str,
+        measure: &dyn TextMeasure,
+    ) -> Option<(Vec2, f32)> {
+        let node = document.find(id)?;
+        let rect = laid_out.rect(id)?;
+        let inner = rect.shrink(node.style.padding);
+        let line = measure.measure("M", node.style.font_size).y;
+        let multiline = matches!(node.kind, Kind::TextArea { .. });
+        let scroll = self.text_scroll(id);
+        let top = if multiline {
+            inner.y
+        } else {
+            crate::draw::line_top(inner, line)
+        };
+        Some((Vec2::new(inner.x - scroll.x, top - scroll.y), line))
+    }
+
+    /// Platsen i fältets text närmast punkten.
+    fn index_at(
+        &self,
+        document: &Document,
+        laid_out: &LaidOut,
+        id: &str,
+        point: Vec2,
+        measure: &dyn TextMeasure,
+    ) -> usize {
+        let (Some((chars, multiline, size)), Some((origin, line))) = (
+            Self::edited_text(document, id),
+            self.text_origin(document, laid_out, id, measure),
+        ) else {
+            return 0;
+        };
+        edit::index_at(&chars, multiline, point - origin, line, measure, size)
+    }
+
+    /// Ordet kring platsen. I ett lösenordsfält allt: ordgränser hade
+    /// avslöjat var mellanslagen står.
+    fn word_at(&self, document: &Document, id: &str, index: usize) -> (usize, usize) {
+        let secret = matches!(
+            document.find(id).map(|n| &n.kind),
+            Some(Kind::TextInput { secret: true, .. })
+        );
+        match Self::edited_text(document, id) {
+            Some((chars, ..)) if secret => (0, chars.len()),
+            Some((chars, ..)) => edit::word_at(&chars, index),
+            None => (index, index),
+        }
+    }
+
+    /// Rullar det fokuserade fältets text så att markören syns, och inte
+    /// längre än texten räcker. Utan fokus rullas inget.
+    fn keep_caret_visible(
+        &mut self,
+        document: &Document,
+        laid_out: &LaidOut,
+        measure: &dyn TextMeasure,
+    ) {
+        let Some(id) = self.focused.clone() else {
+            self.scroll = None;
+            return;
+        };
+        let (Some((chars, multiline, size)), Some(node), Some(rect)) = (
+            Self::edited_text(document, &id),
+            document.find(&id),
+            laid_out.rect(&id),
+        ) else {
+            self.scroll = None;
+            return;
+        };
+        let inner = rect.shrink(node.style.padding);
+        let line = measure.measure("M", size).y;
+        let (row, x) = edit::position(&chars, self.caret, measure, size);
+        let content = measure.measure(&chars.iter().collect::<String>(), size);
+        let mut scroll = self.text_scroll(&id);
+
+        let room = (inner.width - crate::metrics::CARET).max(0.0);
+        if x - scroll.x > room {
+            scroll.x = x - room;
+        }
+        if x < scroll.x {
+            scroll.x = x;
+        }
+        scroll.x = scroll.x.clamp(0.0, (content.x - room).max(0.0));
+
+        if multiline {
+            let y = row as f32 * line;
+            if y + line - scroll.y > inner.height {
+                scroll.y = y + line - inner.height;
             }
-            chars.insert(caret, ch);
-            caret += 1;
-            changed = true;
+            if y < scroll.y {
+                scroll.y = y;
+            }
+            scroll.y = scroll.y.clamp(0.0, (content.y - inner.height).max(0.0));
+        } else {
+            scroll.y = 0.0;
         }
-
-        self.caret = caret;
-        if changed {
-            *text = chars.into_iter().collect();
-        }
-        changed
+        self.scroll = Some((id, scroll));
     }
 
     /// Vilket alternativ i en öppen dropdown pekaren är över.
@@ -785,12 +948,6 @@ fn find_scroll(
     for child in &node.children {
         find_scroll(child, laid_out, point, index, best);
     }
-}
-
-/// Innehåller tangenterna något som raderar?
-fn raderar(keys: &[Key]) -> bool {
-    keys.iter()
-        .any(|key| matches!(key, Key::Backspace | Key::Delete))
 }
 
 /// Flyttar ett sifferfält `pixels` steg. Returnerar sant om det ändrades.

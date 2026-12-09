@@ -144,10 +144,20 @@ pub fn ui_input_from_core(input: &Input, scale: f32) -> ymer_ui::Input {
         .map(|(_, key)| *key)
         .collect();
     keys.dedup();
+    let held = |names: &[&str]| names.iter().any(|name| input.is_down(name));
+    let mut text = input.typed_text().to_string();
+    // Ctrl+A, eller Cmd+A på en Mac. Ett "a" som ändå kom som text får inte ersätta markeringen.
+    if input.just_pressed("KeyA")
+        && held(&["ControlLeft", "ControlRight", "SuperLeft", "SuperRight"])
+    {
+        keys.push(Key::SelectAll);
+        text.retain(|c| !matches!(c, 'a' | 'A'));
+    }
     ymer_ui::Input {
         pointer: pointer_from_input(input, scale),
-        text: input.typed_text().to_string(),
+        text,
         keys,
+        shift: held(&["ShiftLeft", "ShiftRight"]),
     }
 }
 
@@ -187,7 +197,7 @@ pub fn run_ui_frame_with_input(
         return None;
     };
     let laid_out = layout(&document, viewport, text);
-    let events = state.update_with(&mut document, &laid_out, input);
+    let events = state.update_measured(&mut document, &laid_out, input, text);
     set_focus(world, events.pointer_over_ui, events.keyboard_captured);
     view.handle(world, &events);
     Some(draw_with(&document, &laid_out, state, text))

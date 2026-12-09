@@ -82,8 +82,8 @@ impl Canvas {
                     text,
                     size,
                     color,
-                    ..
-                } => self.text(*rect, text, *size, *color, atlas),
+                    align,
+                } => self.text(*rect, text, *size, *color, *align, atlas),
             }
         }
     }
@@ -114,12 +114,29 @@ impl Canvas {
         }
     }
 
-    fn text(&mut self, rect: Rect, text: &str, size: f32, color: Color, atlas: &mut FontAtlas) {
+    /// Samma tolkning av `align` som motorns ritare (`ymer-runtime`): `Middle` och `Center`
+    /// centrerar raderna i höjdled, `Center` även varje rad i sidled.
+    fn text(
+        &mut self,
+        rect: Rect,
+        text: &str,
+        size: f32,
+        color: Color,
+        align: TextAlign,
+        atlas: &mut FontAtlas,
+    ) {
         let line_height = atlas.measure("M", size).y;
         let mut pen_y = rect.y + atlas.ascent(size);
+        if matches!(align, TextAlign::Middle | TextAlign::Center) {
+            let lines = text.split('\n').count() as f32;
+            pen_y += ((rect.height - line_height * lines) / 2.0).max(0.0);
+        }
 
         for line in text.split('\n') {
             let mut pen_x = rect.x;
+            if align == TextAlign::Center {
+                pen_x += ((rect.width - atlas.measure(line, size).x) / 2.0).max(0.0);
+            }
             for ch in line.chars() {
                 let Some(glyph) = atlas.glyph(ch, size) else {
                     continue;
