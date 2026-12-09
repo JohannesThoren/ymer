@@ -42,3 +42,7 @@ required-features = ["guest"]
 [[test]]
 name = "guest_mods"
 required-features = ["guest"]
+
+[[test]]
+name = "guest_physics"
+required-features = ["guest"]

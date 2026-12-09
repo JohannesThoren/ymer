@@ -25,6 +25,7 @@ pub mod assets;
 pub mod http;
 pub mod mods;
 pub mod net;
+pub mod physics;
 pub mod scene;
 pub mod storage;
 
@@ -153,6 +154,23 @@ pub const ENGINE_COMPONENTS: &[(&str, &[(&str, FieldType)])] = &[
     ),
     // E-1: spritens bild (handtag från `texture_id`, 0 = vit ruta).
     ("SpriteTexture", &[("texture_id", FieldType::U32)]),
+    // E-15: axelinriktad låda kring entitetens origo.
+    (
+        "Collider",
+        &[
+            ("half_extents", FieldType::F32s(3)),
+            ("offset", FieldType::F32s(3)),
+        ],
+    ),
+    // E-15: en kropp som motorns fysik flyttar; `grounded` sätts av fysiken.
+    (
+        "RigidBody",
+        &[
+            ("velocity", FieldType::F32s(3)),
+            ("gravity_scale", FieldType::F32),
+            ("grounded", FieldType::Bool),
+        ],
+    ),
 ];
 
 /// Komponent-id med den här biten satt är ett index i [`ENGINE_COMPONENTS`].
@@ -1187,6 +1205,27 @@ mod host {
         pub fn ymer_http_poll(id: u32, out_ptr: u32, out_cap: u32) -> i32;
         #[link_name = "http_cancel"]
         pub fn ymer_http_cancel(id: u32);
+        #[link_name = "overlap_aabb"]
+        pub fn ymer_overlap_aabb(
+            x: f32,
+            y: f32,
+            hx: f32,
+            hy: f32,
+            out_ptr: u32,
+            out_cap: u32,
+        ) -> i32;
+        #[link_name = "raycast"]
+        pub fn ymer_raycast(ox: f32, oy: f32, dx: f32, dy: f32, max: f32, out_ptr: u32) -> u32;
+        #[link_name = "move_aabb"]
+        pub fn ymer_move_aabb(
+            x: f32,
+            y: f32,
+            hx: f32,
+            hy: f32,
+            dx: f32,
+            dy: f32,
+            out_ptr: u32,
+        ) -> i32;
         #[link_name = "mods_list"]
         pub fn ymer_mods_list(out_ptr: u32, out_cap: u32) -> i32;
         #[link_name = "mods_digest"]
@@ -1476,6 +1515,12 @@ pub mod test_host {
         pub http_results: std::collections::BTreeMap<u32, Option<(u16, Vec<u8>)>>,
         /// E-12: id:n som `http::cancel` glömde.
         pub http_cancelled: Vec<u32>,
+        /// E-15: id:n som `physics::overlap_aabb` får.
+        pub overlap_ids: Vec<u32>,
+        /// E-15: träffen som `physics::raycast` får (`None`: ingen).
+        pub ray_hit: Option<super::physics::RayHit>,
+        /// E-15: svaret på `physics::move_aabb`; `None` flyttar fritt.
+        pub moved: Option<((f32, f32), u32)>,
         /// E-17: modlistan (`mods::list`); `set_enabled` ändrar `enabled`.
         pub mods: Vec<super::mods::ModEntry>,
         /// E-17: digesten som `mods::digest` lämnar ut (antalet är de aktiva i `mods`).
@@ -1813,6 +1858,16 @@ pub mod test_host {
                 .collect()
         });
         copy_out(&blob, out)
+    }
+
+    /// E-15: som värdens `overlap_aabb`: alla träffar räknas, så många som ryms skrivs.
+    pub(super) fn overlap_aabb(out: &mut [u32]) -> i32 {
+        with(|h| {
+            for (dst, id) in out.iter_mut().zip(&h.overlap_ids) {
+                *dst = *id;
+            }
+            h.overlap_ids.len() as i32
+        })
     }
 
     /// E-17: som värdens `mods_list`.
@@ -2193,7 +2248,9 @@ mod tests {
                 ("Sprite", 44),
                 ("Parent", 4),
                 ("Camera", 24),
-                ("SpriteTexture", 4)
+                ("SpriteTexture", 4),
+                ("Collider", 24),
+                ("RigidBody", 20)
             ]
         );
     }
