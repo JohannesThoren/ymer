@@ -35,6 +35,10 @@ my-game/
   `list` merges the names. When two mods have the same path, the mod whose `id`
   sorts last wins, so the order never depends on the file system.
 - `mod.json` itself is metadata and is not visible as a game file.
+- **Turning mods off (E-17):** the game module can list the mods, compare their digest
+  with another player and turn a mod on or off for the next start (`mods_list`,
+  `mods_digest`, `mods_set_enabled` in `abi.md`, "Mods"). The runner stores the choice in
+  `saves/<game name>.mods.json` and skips turned-off mods at start (they are still listed).
 - **Protected files:** `game.ron` and the game module (`module` in `game.ron`)
   can never be shadowed. A mod that contains them still loads, but those files
   are ignored with a warning. A mod adds code only through its own `module`

@@ -370,6 +370,9 @@ Guest side: `UiNode::text_field(id, value).placeholder(..).password(true)`. Head
 | `http_start` | `(method_ptr, method_len, url_ptr, url_len, headers_ptr, headers_len, body_ptr, body_len: u32) -> u32` | Start an HTTP request; an id, 0 if refused. See "Network". |
 | `http_poll` | `(id: u32, out_ptr: u32, out_cap: u32) -> i32` | The response (status and body) once it has arrived. See "Network". |
 | `http_cancel` | `(id: u32)` | Forget a request. See "Network". |
+| `mods_list` | `(out_ptr: u32, out_cap: u32) -> i32` | Every mod the runner found, as JSON. See "Mods". |
+| `mods_digest` | `(out_ptr: u32) -> u32` | SHA-256 over the active mods (32 bytes at `out_ptr`); returns how many are active. See "Mods". |
+| `mods_set_enabled` | `(id_ptr: u32, id_len: u32, on: u32) -> i32` | Turn a mod on or off from the next start. See "Mods". |
 
 `GameRuntime::step(dt)` advances the `Time` resource by `dt` itself, then takes the snapshot, so
 `time_seconds` includes the current frame's `dt`. A host that ticks `Time` from the wall clock
@@ -570,6 +573,43 @@ Guest side: `guest::net::{connect, state, send, recv, close}` (`NetState`, `Send
 given as name/value pairs and sent as the JSON object). On native, `guest::test_host` answers
 (`net_schemes`, `net_sockets`, `http_requests`, `http_results`).
 
+### Mods
+
+E-17, additive. A game module can show the player's mods, compare the active set with another
+player before a network game, and turn mods on or off. Host side: `ymer_runtime::mods`
+(`ModInfo`, `mods_digest`, `mods_list_json`, `ModChoices`, `ModSettings`, `FileModChoices`),
+`GameRuntime::set_mod_catalog`, `mod_catalog`, `set_mod_choices`; `runner::prepare_mods`.
+Guest side: `guest::mods::{list, list_json, digest, set_enabled}` (`ModEntry`, `ModsError`).
+
+`mods_list` writes a UTF-8 JSON list sorted by id, one object per mod the runner found in
+`mods/` (turned-off mods included), with the `storage_read` size convention (`out_cap = 0` asks
+for the size, `-2` too small):
+
+```json
+[{"active":true,"digest":"9f86…(64 hex digits)","enabled":true,"id":"bob","version":"1.2"}]
+```
+
+`active`: loaded in this run (its files are layered over the game, its module runs).
+`enabled`: loaded at the next start; equal to `active` until `mods_set_enabled` changes it. Key
+order is not part of the ABI. Without a runner list (a `GameRuntime` loaded from Rust) the list
+is the mods the runtime was loaded with, all active; without mods it is `[]`.
+
+`mods_digest` writes 32 bytes at `out_ptr` and returns the number of active mods: SHA-256 over
+the active mods sorted by id, each as its id's length (`u64` little-endian), the id and its
+`ModPack::digest` (SHA-256 over the mod's sorted files). The order the file system lists the
+mods in therefore never matters; turned-off mods do not count. With no active mods it is
+SHA-256 of nothing (`e3b0c442…b855`, `ymer_script::EMPTY_MODS_DIGEST`). The digest describes
+the run: `mods_set_enabled` does not change it. A pointer range outside memory traps.
+
+`mods_set_enabled(id, on)` (`on` nonzero = on) stores the choice for the next start; the running
+game is unchanged. Ids are 1 to 64 bytes of `a-z 0-9 _ -` (checked before the copy). Returns `0`
+stored (also when nothing changed), `-1` no listed mod with that id, `-3` invalid id, `-6` the
+choice could not be stored (disk error, a host without a store) or the caller is a mod module
+(mods cannot turn mods on or off; they may call `mods_list` and `mods_digest`). `ymer-runner`
+stores the choices in `saves/<game name>.mods.json` (`{"disabled": ["id", ...]}`; a mod not
+named there is on, so a new mod in `mods/` loads without being turned on), skips turned-off mods
+at start and still lists them. `--no-mods` loads, lists and stores nothing.
+
 ### Key codes
 
 Stable: a code is never reused or changed; new keys get new codes. 0 is never a key.
@@ -596,7 +636,7 @@ Guest side: `ymer_core::guest::Key`, host side: `ymer_core::keys`. The host matc
 ## Versioning
 
 Engine components in system lists and spawn commands are additive in the same way: a v1 module
-that does not name them loads and runs unchanged. Host imports are additive, the storage and network imports
+that does not name them loads and runs unchanged. Host imports are additive, the storage, network and mods imports
 included. `ymer_abi_version` is still `1`: a module built against v1 (only
 `log`) loads and runs unchanged, and a module that uses the v2 imports above also reports
 `1`. There is no feature export; the runtime always provides every import listed here.
