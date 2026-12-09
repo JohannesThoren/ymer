@@ -6,7 +6,7 @@
 //! rows-blob, modulen skriver tillbaka värden och kommandon, runtimen tillämpar dem.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,8 +20,8 @@ use ymer_mod::ModPack;
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
 use ymer_script::rows::{RowsBuilder, parse_rows};
 use ymer_script::{
-    Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, Limits, QueryDesc, StorageFault,
-    SystemDesc, UiInput, encode_ui_input,
+    Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, Limits, QueryDesc, ScenePath,
+    StorageFault, SystemDesc, UiInput, encode_ui_input,
 };
 use ymer_ui::Document;
 
@@ -328,6 +328,62 @@ struct FrameHost {
     keyboard_captured: bool,
     /// E-14: den aktiva kamerans vy, om det finns en kamera och en fönsterstorlek.
     view: Option<ScreenView>,
+    /// E-10: scenbyten, sparningar och instansieringar som väntar.
+    scenes: SharedScenes,
+    /// E-10: entitets-id-räknaren (`scene_spawn` reserverar sitt id i förväg).
+    next_id: Arc<AtomicU32>,
+}
+
+/// E-10: det modulen bett om med `scene_*`. Byte och sparning görs i slutet av bildrutan,
+/// instansieringar direkt efter systemet som bad om dem.
+#[derive(Default)]
+pub(crate) struct SceneRequests {
+    /// Den senaste `scene_load` (textform, scen).
+    load: Option<(String, Scene)>,
+    /// Lagringsnycklar (med modets prefix) att spara världen under.
+    saves: Vec<String>,
+    spawns: Vec<SceneSpawn>,
+    /// Den laddade scenens namn (`scene_current`).
+    current: String,
+}
+
+struct SceneSpawn {
+    /// Det reserverade id:t som scenens första rot får.
+    id: u32,
+    /// Förälderns id; 0 = ingen.
+    parent: u32,
+    path: String,
+    scene: Scene,
+}
+
+type SharedScenes = Arc<Mutex<SceneRequests>>;
+
+fn scenes_lock(s: &SharedScenes) -> std::sync::MutexGuard<'_, SceneRequests> {
+    s.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl FrameHost {
+    /// Läser och tolkar en scen; felet är importens kod (-1 saknas, -5 ingen scen, -6 lagringsfel).
+    fn read_scene(&self, path: &ScenePath) -> Result<Scene, i32> {
+        let bytes = match path {
+            ScenePath::Asset(p) => self.source.read(p).map_err(|_| -1)?,
+            ScenePath::Storage(k) => match storage_lock(&self.storage).read(&self.key(k)) {
+                Ok(Some(v)) => v,
+                Ok(None) => return Err(-1),
+                Err(err) => {
+                    log::warn!("{err}");
+                    return Err(-6);
+                }
+            },
+        };
+        let parsed = std::str::from_utf8(&bytes)
+            .map_err(anyhow::Error::from)
+            .and_then(Scene::from_ron);
+        parsed.map_err(|err| {
+            log::warn!("{}: not a scene: {err:#}", path.as_text());
+            -5
+        })
+    }
 }
 
 /// E-14: det `screen_to_world` behöver: inversen av kamerans vy-projektion och fönstrets
@@ -483,6 +539,46 @@ impl HostApi for FrameHost {
     fn ui_has_pointer(&self) -> bool {
         self.ui_pointer
     }
+    fn scene_load(&mut self, path: &ScenePath) -> i32 {
+        match self.read_scene(path) {
+            Ok(scene) => {
+                scenes_lock(&self.scenes).load = Some((path.as_text(), scene));
+                0
+            }
+            Err(code) => code,
+        }
+    }
+    fn scene_save(&mut self, path: &ScenePath) -> i32 {
+        let ScenePath::Storage(key) = path else {
+            return -3;
+        };
+        let key = self.key(key);
+        scenes_lock(&self.scenes).saves.push(key);
+        0
+    }
+    fn scene_spawn(&mut self, path: &ScenePath, parent: u32) -> u32 {
+        // Ett id som aldrig delats ut är fel redan nu; om föräldern finns avgörs när den skapas.
+        if parent != 0 && parent >= self.next_id.load(Ordering::Relaxed) {
+            return 0;
+        }
+        let Ok(scene) = self.read_scene(path) else {
+            return 0;
+        };
+        if !scene.entities.iter().any(|e| e.parent.is_none()) {
+            return 0;
+        }
+        let id = reserve_id(&self.next_id);
+        scenes_lock(&self.scenes).spawns.push(SceneSpawn {
+            id,
+            parent,
+            path: path.as_text(),
+            scene,
+        });
+        id
+    }
+    fn scene_current(&self) -> String {
+        scenes_lock(&self.scenes).current.clone()
+    }
     fn text_input(&self) -> String {
         if self.keyboard_captured {
             return String::new();
@@ -606,6 +702,8 @@ pub struct GameRuntime {
     ids: AbiIds,
     /// E-18: startargumenten (`launch_arg`).
     launch: Arc<LaunchArgs>,
+    /// E-10: modulens scenönskemål och den laddade scenens namn.
+    scenes: SharedScenes,
 }
 
 /// Läget för en modmodul.
@@ -684,6 +782,7 @@ impl GameRuntime {
             mod_reports: Vec::new(),
             ids: AbiIds::default(),
             launch: Arc::new(LaunchArgs::default()),
+            scenes: SharedScenes::default(),
         };
         runtime.load_mods(mods);
 
@@ -693,6 +792,7 @@ impl GameRuntime {
         scene
             .spawn_into(&mut runtime.world, &runtime.registry)
             .with_context(|| format!("kunde inte spawna startscenen {start:?}"))?;
+        scenes_lock(&runtime.scenes).current = start;
         Ok(runtime)
     }
 
@@ -866,20 +966,8 @@ impl GameRuntime {
     /// entities are removed. Entity handles change, which a module never sees.
     pub fn load_scene(&mut self, scene: Scene) -> Result<()> {
         let before: Vec<Entity> = self.world.iter_entities().map(|e| e.id()).collect();
-        let spawned = scene.spawn_into(&mut self.world, &self.registry);
-        if let Err(err) = spawned {
-            let old: std::collections::HashSet<Entity> = before.iter().copied().collect();
-            let stray: Vec<Entity> = self
-                .world
-                .iter_entities()
-                .map(|e| e.id())
-                .filter(|e| !old.contains(e))
-                .collect();
-            for entity in stray {
-                let _ = self.world.try_despawn(entity);
-            }
-            return Err(err.context("could not load the scene"));
-        }
+        spawn_scene_atomic(&mut self.world, &self.registry, &scene)
+            .context("could not load the scene")?;
         // Same rule as `clear_scene`: an entity is scene content if the registry knows a
         // component on it. Despawning a parent takes its children along, hence `try_despawn`.
         for entity in before {
@@ -903,6 +991,44 @@ impl GameRuntime {
     /// Startargumenten (se [`GameRuntime::set_launch_args`]).
     pub fn launch_args(&self) -> &LaunchArgs {
         &self.launch
+    }
+
+    /// E-10: namnet på den laddade scenen: startscenen, sedan sökvägen i den senaste
+    /// `scene_load` som lyckades (`storage:<nyckel>` för en sparad scen). [`GameRuntime::load_scene`]
+    /// ändrar det inte.
+    pub fn current_scene(&self) -> String {
+        scenes_lock(&self.scenes).current.clone()
+    }
+
+    /// E-10: sparningar och scenbyte som modulerna bett om, i slutet av bildrutan: först
+    /// sparningarna (världen som den är nu), sedan bytet. Fel stoppar inte spelet; de loggas
+    /// (och syns i konsolen) och världen lämnas som den var.
+    fn apply_scene_requests(&mut self) {
+        // Instansieringar som `ymer_ui` bad om (systemens är redan gjorda).
+        apply_scene_spawns(&mut self.world, &self.registry, &mut self.ids, &self.scenes);
+        let (saves, load) = {
+            let mut r = scenes_lock(&self.scenes);
+            (std::mem::take(&mut r.saves), r.load.take())
+        };
+        if !saves.is_empty() {
+            match self.save_scene().to_ron() {
+                Ok(text) => {
+                    for key in saves {
+                        let written = storage_lock(&self.storage).write(&key, text.as_bytes());
+                        if let Err(err) = written {
+                            runtime_error(&mut self.world, format!("scene_save {key:?}: {err}"));
+                        }
+                    }
+                }
+                Err(err) => runtime_error(&mut self.world, format!("scene_save: {err:#}")),
+            }
+        }
+        if let Some((path, scene)) = load {
+            match self.load_scene(scene) {
+                Ok(()) => scenes_lock(&self.scenes).current = path,
+                Err(err) => runtime_error(&mut self.world, format!("scene_load {path:?}: {err:#}")),
+            }
+        }
     }
 
     /// Sätter fröet för `random_u32`. Samma frö ger samma talföljd, så en körning kan spelas om.
@@ -968,6 +1094,15 @@ impl GameRuntime {
             .copied()
             .unwrap_or_default();
         let view = ScreenView::of(&mut self.world);
+        {
+            // Önskemål från en bildruta som avbröts av ett fel gäller inte längre.
+            let mut r = scenes_lock(&self.scenes);
+            r.load = None;
+            r.saves.clear();
+            r.spawns.clear();
+        }
+        let scenes = Arc::clone(&self.scenes);
+        let next_id = Arc::clone(&self.ids.next);
         let host = |key_prefix: Option<String>| FrameHost {
             time,
             delta: dt,
@@ -982,6 +1117,8 @@ impl GameRuntime {
             ui_pointer: focus.pointer_over,
             keyboard_captured: focus.keyboard_captured,
             view,
+            scenes: Arc::clone(&scenes),
+            next_id: Arc::clone(&next_id),
         };
         self.ids.prune(&self.world);
         self.module.set_host(Box::new(host(None)));
@@ -999,6 +1136,7 @@ impl GameRuntime {
             );
             drain_logs(&mut self.world, &mut self.module, "module");
             result.with_context(|| format!("systemet {:?} (id {})", sys.name, sys.id))?;
+            apply_scene_spawns(&mut self.world, &self.registry, &mut self.ids, &self.scenes);
         }
 
         // Modmoduler efter spelets, i mod-id-ordning. Ett fel stänger av just den modulen.
@@ -1022,6 +1160,7 @@ impl GameRuntime {
                     &mut instance.module,
                     &format!("mod:{}", instance.id),
                 );
+                apply_scene_spawns(&mut self.world, &self.registry, &mut self.ids, &self.scenes);
                 if let Err(err) = result {
                     failed.push((
                         index,
@@ -1037,6 +1176,7 @@ impl GameRuntime {
 
         let ui = self.run_ui(dt);
         drain_logs(&mut self.world, &mut self.module, "module");
+        self.apply_scene_requests();
         ui
     }
 
@@ -1132,7 +1272,8 @@ impl GameRuntime {
 pub(crate) struct AbiIds {
     to_id: HashMap<Entity, u32>,
     to_entity: HashMap<u32, Entity>,
-    next: u32,
+    /// Nästa id. Delas med värdimporterna: `scene_spawn` (E-10) reserverar id:n i förväg.
+    next: Arc<AtomicU32>,
     /// E-1: texturhandtagen, delade med värdimporten `texture_id`.
     textures: SharedTextures,
 }
@@ -1190,7 +1331,7 @@ impl Default for AbiIds {
         AbiIds {
             to_id: HashMap::new(),
             to_entity: HashMap::new(),
-            next: 1,
+            next: Arc::new(AtomicU32::new(1)),
             textures: SharedTextures::default(),
         }
     }
@@ -1201,8 +1342,7 @@ impl AbiIds {
         if let Some(&id) = self.to_id.get(&entity) {
             return id;
         }
-        let id = self.next;
-        self.next = self.next.checked_add(1).expect("entitets-id:n är slut");
+        let id = reserve_id(&self.next);
         self.to_id.insert(entity, id);
         self.to_entity.insert(id, entity);
         id
@@ -1211,9 +1351,15 @@ impl AbiIds {
     pub(crate) fn lookup(&self, world: &World, id: u32) -> IdLookup {
         match self.to_entity.get(&id) {
             Some(&e) if world.get_entity(e).is_ok() => IdLookup::Live(e),
-            _ if id != 0 && id < self.next => IdLookup::Gone,
+            _ if id != 0 && id < self.next.load(Ordering::Relaxed) => IdLookup::Gone,
             _ => IdLookup::Unknown,
         }
+    }
+
+    /// E-10: knyter ett reserverat id till entiteten (som inte har något id än).
+    fn bind(&mut self, id: u32, entity: Entity) {
+        self.to_id.insert(entity, id);
+        self.to_entity.insert(id, entity);
     }
 
     /// Glömmer entiteter som inte finns längre (deras id:n förblir förbrukade).
@@ -1222,6 +1368,96 @@ impl AbiIds {
         let to_id = &self.to_id;
         self.to_entity.retain(|_, e| to_id.contains_key(e));
     }
+}
+
+/// Spawnar `scene`; misslyckas det tas det som hann skapas bort igen, så att världen är som förut.
+fn spawn_scene_atomic(
+    world: &mut World,
+    registry: &TypeRegistry,
+    scene: &Scene,
+) -> Result<std::collections::BTreeMap<u32, Entity>> {
+    let before: std::collections::HashSet<Entity> = world.iter_entities().map(|e| e.id()).collect();
+    scene.spawn_into(world, registry).inspect_err(|_| {
+        let stray: Vec<Entity> = world
+            .iter_entities()
+            .map(|e| e.id())
+            .filter(|e| !before.contains(e))
+            .collect();
+        for entity in stray {
+            let _ = world.try_despawn(entity);
+        }
+    })
+}
+
+/// E-10: instansierar de scener som `scene_spawn` köat, i anropsordning. Scenens rötter hamnar
+/// under föräldern och den första roten får det reserverade id:t. En förälder som inte finns
+/// längre ger ingenting (som om instansen tagits bort med den).
+fn apply_scene_spawns(
+    world: &mut World,
+    registry: &TypeRegistry,
+    ids: &mut AbiIds,
+    scenes: &SharedScenes,
+) {
+    let spawns = std::mem::take(&mut scenes_lock(scenes).spawns);
+    for spawn in spawns {
+        let parent = match spawn.parent {
+            0 => None,
+            id => match ids.lookup(world, id) {
+                IdLookup::Live(e) => Some(e),
+                _ => {
+                    runtime_warn(
+                        world,
+                        format!(
+                            "scene_spawn {:?}: the parent {id} is gone, nothing was spawned",
+                            spawn.path
+                        ),
+                    );
+                    continue;
+                }
+            },
+        };
+        match spawn_scene_atomic(world, registry, &spawn.scene) {
+            Ok(mapping) => {
+                let roots: Vec<Entity> = spawn
+                    .scene
+                    .entities
+                    .iter()
+                    .filter(|e| e.parent.is_none())
+                    .map(|e| mapping[&e.id])
+                    .collect();
+                if let Some(parent) = parent {
+                    for &root in &roots {
+                        world.entity_mut(root).insert(ChildOf(parent));
+                    }
+                }
+                if let Some(&first) = roots.first() {
+                    ids.bind(spawn.id, first);
+                }
+            }
+            Err(err) => runtime_error(world, format!("scene_spawn {:?}: {err:#}", spawn.path)),
+        }
+    }
+}
+
+fn runtime_error(world: &mut World, message: String) {
+    log::error!("{message}");
+    if let Some(mut console) = world.get_resource_mut::<ConsoleLog>() {
+        console.push(LogLevel::Error, message, "runtime");
+    }
+}
+
+fn runtime_warn(world: &mut World, message: String) {
+    log::warn!("{message}");
+    if let Some(mut console) = world.get_resource_mut::<ConsoleLog>() {
+        console.push(LogLevel::Warn, message, "runtime");
+    }
+}
+
+/// Nästa entitets-id ur räknaren.
+fn reserve_id(next: &AtomicU32) -> u32 {
+    let id = next.fetch_add(1, Ordering::Relaxed);
+    assert!(id != u32::MAX, "entitets-id:n är slut");
+    id
 }
 
 /// ABI-id:t för en entitetsreferens: 0 för ingen eller en entitet som inte finns längre.

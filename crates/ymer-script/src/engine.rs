@@ -227,6 +227,7 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
         link_assets(linker)?;
         link_textures(linker)?;
         link_launch(linker)?;
+        link_scenes(linker)?;
         Ok(())
     })();
     r.map_err(|e| wt(e, "linker"))
@@ -487,6 +488,70 @@ fn link_textures(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
                 return Ok(0);
             };
             Ok(c.data_mut().api.texture_id(&name))
+        },
+    )?;
+    Ok(())
+}
+
+/// Scensökvägen från modulen, eller `None` om den bryter mot reglerna (-3, ingen trap).
+fn guest_scene_path(
+    c: &mut Caller<'_, Host>,
+    ptr: u32,
+    len: u32,
+    what: &str,
+) -> wasmtime::Result<Option<crate::host::ScenePath>> {
+    // Längden kontrolleras före kopieringen (`storage:` plus en nyckel ryms inom gränsen).
+    if len as usize > crate::host::MAX_ASSET_PATH_BYTES {
+        return Ok(None);
+    }
+    let Ok(path) = String::from_utf8(guest_bytes(c, ptr, len, what)?) else {
+        return Ok(None);
+    };
+    Ok(crate::host::ScenePath::parse(&path))
+}
+
+/// ABI-tillägg E-10: `scene_load`, `scene_save`, `scene_spawn`, `scene_current`.
+fn link_scenes(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    const INVALID: i32 = -3;
+    linker.func_wrap(
+        "ymer",
+        "scene_load",
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32| -> wasmtime::Result<i32> {
+            let Some(path) = guest_scene_path(&mut c, pp, pl, "scene_load")? else {
+                return Ok(INVALID);
+            };
+            Ok(c.data_mut().api.scene_load(&path))
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "scene_save",
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32| -> wasmtime::Result<i32> {
+            // Bara lagringen går att skriva till.
+            let Some(path @ crate::host::ScenePath::Storage(_)) =
+                guest_scene_path(&mut c, pp, pl, "scene_save")?
+            else {
+                return Ok(INVALID);
+            };
+            Ok(c.data_mut().api.scene_save(&path))
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "scene_spawn",
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32, parent: u32| -> wasmtime::Result<u32> {
+            let Some(path) = guest_scene_path(&mut c, pp, pl, "scene_spawn")? else {
+                return Ok(0);
+            };
+            Ok(c.data_mut().api.scene_spawn(&path, parent))
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "scene_current",
+        |mut c: Caller<'_, Host>, out: u32, cap: u32| -> wasmtime::Result<i32> {
+            let name = c.data().api.scene_current();
+            write_out(&mut c, name.as_bytes(), out, cap, "scene_current")
         },
     )?;
     Ok(())

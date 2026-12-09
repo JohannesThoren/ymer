@@ -397,3 +397,105 @@ fn text_input_copies_the_typed_text() {
     let mut m = GameModule::load(&probe(E13_IMPORTS, E13_BODY)).unwrap();
     assert_eq!(u32_at(&run(&mut m), 0), 0, "nothing typed without a host");
 }
+
+// ------------------------------------------------------------ E-10: scene control
+
+const E10_IMPORTS: &str = r#"
+  (import "ymer" "scene_load" (func $load (param i32 i32) (result i32)))
+  (import "ymer" "scene_save" (func $save (param i32 i32) (result i32)))
+  (import "ymer" "scene_spawn" (func $spawn (param i32 i32 i32) (result i32)))
+  (import "ymer" "scene_current" (func $current (param i32 i32) (result i32)))"#;
+
+#[derive(Default)]
+struct Scenes {
+    calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl HostApi for Scenes {
+    fn scene_load(&mut self, path: &ymer_script::ScenePath) -> i32 {
+        self.calls.lock().unwrap().push(format!("load {path:?}"));
+        0
+    }
+    fn scene_save(&mut self, path: &ymer_script::ScenePath) -> i32 {
+        self.calls.lock().unwrap().push(format!("save {path:?}"));
+        0
+    }
+    fn scene_spawn(&mut self, path: &ymer_script::ScenePath, parent: u32) -> u32 {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("spawn {path:?} {parent}"));
+        7
+    }
+    fn scene_current(&self) -> String {
+        "scenes/a.scene".into()
+    }
+}
+
+/// Strings: 3000 "a/b.scene" (9), 3020 "storage:s1" (10), 3040 "../x" (4), 3060 "storage:a b" (11).
+fn e10_body(calls: &[&str]) -> String {
+    let mut body = vec![
+        put_bytes(3000, b"a/b.scene"),
+        put_bytes(3020, b"storage:s1"),
+        put_bytes(3040, b"../x"),
+        put_bytes(3060, b"storage:a b"),
+    ];
+    for (i, call) in calls.iter().enumerate() {
+        body.push(format!(
+            "(i32.store (i32.add (local.get $a) (i32.const {})) {call})",
+            i * 4
+        ));
+    }
+    body.join("\n")
+}
+
+const E10_CALLS: &[&str] = &[
+    "(call $load (i32.const 3000) (i32.const 9))",
+    "(call $load (i32.const 3020) (i32.const 10))",
+    "(call $load (i32.const 3040) (i32.const 4))",
+    "(call $save (i32.const 3020) (i32.const 10))",
+    "(call $save (i32.const 3060) (i32.const 11))",
+    "(call $spawn (i32.const 3000) (i32.const 9) (i32.const 5))",
+    "(call $spawn (i32.const 3040) (i32.const 4) (i32.const 0))",
+    "(call $current (i32.const 3100) (i32.const 64))",
+];
+
+#[test]
+fn scene_imports_check_the_path_and_forward_to_the_host() {
+    let mut m = GameModule::load(&probe(E10_IMPORTS, &e10_body(E10_CALLS))).unwrap();
+    let host = Scenes::default();
+    let calls = std::sync::Arc::clone(&host.calls);
+    m.set_host(Box::new(host));
+    let p = run(&mut m);
+    let i = |slot| u32_at(&p, slot) as i32;
+    assert_eq!([i(0), i(1), i(2)], [0, 0, -3]);
+    assert_eq!(
+        [i(3), i(4)],
+        [0, -3],
+        "a storage key with a space is invalid"
+    );
+    assert_eq!([i(5), i(6)], [7, 0]);
+    assert_eq!(i(7), 14);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            r#"load Asset("a/b.scene")"#,
+            r#"load Storage("s1")"#,
+            r#"save Storage("s1")"#,
+            r#"spawn Asset("a/b.scene") 5"#,
+        ]
+    );
+}
+
+#[test]
+fn scene_imports_without_a_host_refuse() {
+    let mut m = GameModule::load(&probe(E10_IMPORTS, &e10_body(E10_CALLS))).unwrap();
+    let p = run(&mut m);
+    let i = |slot| u32_at(&p, slot) as i32;
+    assert_eq!([i(0), i(1), i(3), i(5), i(7)], [-6, -6, -6, 0, 0]);
+    assert_eq!(ymer_script::ScenePath::parse("storage:"), None);
+    assert_eq!(
+        ymer_script::ScenePath::parse("levels/1.scene"),
+        Some(ymer_script::ScenePath::Asset("levels/1.scene".into()))
+    );
+}

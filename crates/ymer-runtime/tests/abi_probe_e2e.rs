@@ -132,3 +132,69 @@ fn queries_filters_spawn_handles_and_references_work_in_real_wasm() {
     rt.step(0.1).unwrap();
     assert_eq!(hps(&mut rt), vec![20.0]);
 }
+
+fn abi_slots(rt: &mut GameRuntime) -> Vec<i32> {
+    let mut q = rt.world_mut().query::<&DynamicComponent>();
+    let dc = q
+        .iter(rt.world())
+        .find(|dc| dc.get("Abi").is_some())
+        .expect("the Abi entity");
+    match dc.get("Abi").unwrap().get("v") {
+        Some(DynamicValue::I32s(v)) => v.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn new_host_imports_work_in_real_wasm() {
+    use ymer_core::{Camera, GlobalTransform, Input, Screen, Transform, Vec2};
+    let mut files = HashMap::new();
+    files.insert(
+        "game.ron".to_string(),
+        br#"GameManifest(format: 1, name: "probe", module: "game.wasm", start_scene: "main.scene")"#.to_vec(),
+    );
+    files.insert("main.scene".to_string(), b"(entities: [])".to_vec());
+    files.insert(
+        "prefab.scene".to_string(),
+        br#"(entities: [(id: 0, components: {}, dynamic: {"Hp": {"v": 7.0}})])"#.to_vec(),
+    );
+    files.insert("game.wasm".to_string(), probe_wasm());
+    let mut rt = GameRuntime::load(Arc::new(MemSource(files))).unwrap();
+    let mut args = ymer_runtime::launch::LaunchArgs::default();
+    args.set("level", "forest-2").unwrap();
+    rt.set_launch_args(args);
+    rt.world_mut().insert_resource(Screen {
+        size: Vec2::new(200.0, 100.0),
+    });
+    rt.world_mut().spawn((
+        Transform::from_xyz(0.0, 0.0, 10.0),
+        GlobalTransform::default(),
+        Camera::orthographic_2d(10.0),
+    ));
+
+    rt.step(0.1).unwrap(); // the Abi entity is spawned
+    {
+        let mut input = rt.world_mut().resource_mut::<Input>();
+        input.push_text("åb");
+        input.press("F5");
+        input.add_wheel(Vec2::new(0.0, -2.0));
+    }
+    rt.step(0.1).unwrap();
+    let logs: Vec<String> = rt
+        .world()
+        .resource::<ymer_core::ConsoleLog>()
+        .entries()
+        .map(|e| e.message.clone())
+        .collect();
+    assert!(logs.is_empty(), "{logs:?}");
+    let v = abi_slots(&mut rt);
+    assert_eq!(v[0], 8, "launch_arg");
+    assert_eq!(v[1], 1, "platform");
+    assert_eq!(v[2], 3, "text_input");
+    assert_eq!(v[3], 500, "screen_to_world x = 5");
+    assert!(v[4] > 0 && v[4] != -1, "scene_spawn id {}", v[4]);
+    assert_eq!(v[5], "main.scene".len() as i32, "scene_current");
+    assert_eq!(v[6], 1, "key_pressed(F5)");
+    assert_eq!(v[7], -20, "mouse_wheel");
+    assert!(hps(&mut rt).contains(&7.0), "the prefab was spawned");
+}

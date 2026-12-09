@@ -17,6 +17,7 @@ pub use description::{
 pub use engine_components::{ENGINE_COMPONENT_FLAG, engine_component_index, engine_components};
 pub use host::{
     HostApi, MAX_ASSET_PATH_BYTES, MAX_LAUNCH_KEY_BYTES, PLATFORM_NATIVE, PLATFORM_UNKNOWN,
-    PLATFORM_WEB, StorageFault, valid_asset_path, valid_launch_key,
+    PLATFORM_WEB, SCENE_STORAGE_PREFIX, ScenePath, StorageFault, valid_asset_path,
+    valid_launch_key, valid_storage_key,
 };
 pub use module::{Command, GameModule, Limits, LogMessage, SystemOutput, UiInput, encode_ui_input};

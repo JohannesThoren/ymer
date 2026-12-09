@@ -81,6 +81,24 @@ pub trait HostApi: Send {
     fn text_input(&self) -> String {
         String::new()
     }
+    /// E-10: byt till scenen `path` i slutet av bildrutan. 0 köad, -1 saknas, -5 ingen scen,
+    /// -6 värden kan inte byta scen (standard). Sökvägen är redan kontrollerad.
+    fn scene_load(&mut self, _path: &ScenePath) -> i32 {
+        -6
+    }
+    /// E-10: spara världen som scen till `path` i slutet av bildrutan. 0 köad, -6 kan inte.
+    fn scene_save(&mut self, _path: &ScenePath) -> i32 {
+        -6
+    }
+    /// E-10: instansiera scenen `path` under entiteten `parent` (0 = ingen); id:t som scenens
+    /// första rot får, eller 0 vid fel (standard).
+    fn scene_spawn(&mut self, _path: &ScenePath, _parent: u32) -> u32 {
+        0
+    }
+    /// E-10: namnet (sökvägen) på den laddade scenen; tomt om värden inte vet.
+    fn scene_current(&self) -> String {
+        String::new()
+    }
     /// Läser värdet under `key`; `Ok(None)` om det saknas. Standard: ingen lagring finns.
     fn storage_read(&self, _key: &str) -> Result<Option<Vec<u8>>, StorageFault> {
         Err(StorageFault::Io)
@@ -147,6 +165,46 @@ pub fn valid_launch_key(key: &str) -> bool {
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// E-10: var en scen ligger: en fil i spelet (mods ovanpå) eller en nyckel i spelets lagring
+/// (`storage:<nyckel>`; `:` får aldrig finnas i en filsökväg, så formen är entydig).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScenePath {
+    Asset(String),
+    Storage(String),
+}
+
+/// Prefixet för en scen i lagringen.
+pub const SCENE_STORAGE_PREFIX: &str = "storage:";
+
+impl ScenePath {
+    /// Tolkar en scensökväg: `storage:` följt av en lagringsnyckel (1 till 128 bytes av
+    /// `A-Z a-z 0-9 . _ -`, inte först `.`) eller en filsökväg enligt [`valid_asset_path`].
+    pub fn parse(path: &str) -> Option<ScenePath> {
+        match path.strip_prefix(SCENE_STORAGE_PREFIX) {
+            Some(key) => valid_storage_key(key).then(|| ScenePath::Storage(key.to_string())),
+            None => valid_asset_path(path, false).then(|| ScenePath::Asset(path.to_string())),
+        }
+    }
+
+    /// Tillbaka till textformen (`storage:<nyckel>` eller filsökvägen).
+    pub fn as_text(&self) -> String {
+        match self {
+            ScenePath::Asset(p) => p.clone(),
+            ScenePath::Storage(k) => format!("{SCENE_STORAGE_PREFIX}{k}"),
+        }
+    }
+}
+
+/// Lagringsnycklarnas regel (se `docs/abi.md`, "Storage"); lagringen själv kontrollerar igen.
+pub fn valid_storage_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && !key.starts_with('.')
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// Längsta sökväg som `asset_*`-importerna tar emot, i bytes.

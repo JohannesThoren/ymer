@@ -22,6 +22,7 @@ use std::cell::RefCell;
 pub mod ui;
 pub use ui::{Anchor, Ui, UiCtx, UiNode};
 pub mod assets;
+pub mod scene;
 pub mod storage;
 
 // ------------------------------------------------------------------ typer
@@ -1140,6 +1141,14 @@ mod host {
         pub fn ymer_unix_seconds() -> u64;
         #[link_name = "platform"]
         pub fn ymer_platform() -> u32;
+        #[link_name = "scene_load"]
+        pub fn ymer_scene_load(path_ptr: u32, path_len: u32) -> i32;
+        #[link_name = "scene_save"]
+        pub fn ymer_scene_save(path_ptr: u32, path_len: u32) -> i32;
+        #[link_name = "scene_spawn"]
+        pub fn ymer_scene_spawn(path_ptr: u32, path_len: u32, parent: u32) -> u32;
+        #[link_name = "scene_current"]
+        pub fn ymer_scene_current(out_ptr: u32, out_cap: u32) -> i32;
         #[link_name = "text_input"]
         pub fn ymer_text_input(out_ptr: u32, out_cap: u32) -> i32;
         #[link_name = "mouse_pressed"]
@@ -1401,6 +1410,11 @@ pub mod test_host {
         pub assets: std::collections::BTreeMap<String, Vec<u8>>,
         /// Texturnamn i den ordning `texture_id` gav ut dem (handtag = position + 1).
         pub textures: Vec<String>,
+        /// E-10: `scene::load`/`save`/`spawn` i anropsordning, som `"load levels/2.scene"`
+        /// (`spawn` med föräldern sist).
+        pub scene_calls: Vec<String>,
+        /// E-10: `scene::current`.
+        pub scene_current: String,
         /// E-13: `text_input`.
         pub typed: String,
         /// E-14: musknappar som trycktes ned den här bildrutan.
@@ -1492,6 +1506,42 @@ pub mod test_host {
             }
             h.textures.push(name.to_string());
             h.textures.len() as u32
+        })
+    }
+
+    /// E-10: som värden: -3 för en ogiltig sökväg (`save` tar bara `storage:`), -1 om filen
+    /// (`assets`) eller nyckeln (`storage`) saknas, annars loggas anropet och 0 (`spawn`: ett id
+    /// från 1 000 000 och uppåt) returneras.
+    pub(super) fn scene_call(what: &str, path: &str, parent: u32) -> u32 {
+        let fail = |code: i32| if what == "spawn" { 0 } else { code as u32 };
+        let storage = path.strip_prefix("storage:");
+        let valid = match storage {
+            Some(key) => valid_key(key),
+            None => what != "save" && valid_path(path, false),
+        };
+        if !valid {
+            return fail(-3);
+        }
+        let exists = with(|h| match storage {
+            Some(key) => h.storage.contains_key(key),
+            None => h.assets.contains_key(path),
+        });
+        if what != "save" && !exists {
+            return fail(-1);
+        }
+        HOST.with(|h| {
+            let mut h = h.borrow_mut();
+            let call = if what == "spawn" {
+                format!("spawn {path} {parent}")
+            } else {
+                format!("{what} {path}")
+            };
+            h.scene_calls.push(call);
+            if what == "spawn" {
+                1_000_000 + h.scene_calls.len() as u32
+            } else {
+                0
+            }
         })
     }
 

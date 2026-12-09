@@ -101,3 +101,36 @@ fn text_field_node_and_changes_in_the_ui_context() {
         "a cut change is an error"
     );
 }
+
+#[test]
+fn scene_helpers() {
+    use ymer_core::guest::scene::{self, SceneError};
+    test_host::reset();
+    test_host::set(|h| {
+        h.assets
+            .insert("levels/2.scene".into(), b"(entities: [])".to_vec());
+        h.storage.insert("slot1".into(), b"(entities: [])".to_vec());
+        h.scene_current = "scenes/main.scene".into();
+    });
+    assert_eq!(scene::current(), "scenes/main.scene");
+    assert_eq!(scene::load("levels/2.scene"), Ok(()));
+    assert_eq!(scene::load("storage:slot1"), Ok(()));
+    assert_eq!(scene::load("levels/9.scene"), Err(SceneError::NotFound));
+    assert_eq!(scene::load("../x"), Err(SceneError::InvalidPath));
+    assert_eq!(scene::save("storage:slot2"), Ok(()));
+    assert_eq!(scene::save("levels/2.scene"), Err(SceneError::InvalidPath));
+    let id = scene::spawn("levels/2.scene", 5).expect("an id");
+    assert!(id > 0);
+    assert_eq!(scene::spawn("nope.scene", 0), None);
+    test_host::set(|h| {
+        assert_eq!(
+            h.scene_calls,
+            [
+                "load levels/2.scene",
+                "load storage:slot1",
+                "save storage:slot2",
+                "spawn levels/2.scene 5",
+            ]
+        );
+    });
+}

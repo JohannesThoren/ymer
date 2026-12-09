@@ -1,15 +1,18 @@
 //! Test module for E-6 to E-9 (several queries, filters and markers, spawn handles,
-//! `Parent` and `entity` fields), compiled to real wasm32 by `tests/abi_probe_e2e.rs`.
+//! `Parent` and `entity` fields) and the host imports of E-10, E-13, E-14 and E-18, compiled to
+//! real wasm32 by `tests/abi_probe_e2e.rs`.
 
 use std::cell::Cell;
 
-use ymer_core::guest::{self, FieldType, ModuleBuilder, Query, Value};
+use ymer_core::guest::{self, FieldType, Key, ModuleBuilder, Platform, Query, Value};
 
 ymer_core::declare_module!(init);
 
 thread_local! {
     static SPAWNED: Cell<bool> = const { Cell::new(false) };
     static LINKED: Cell<bool> = const { Cell::new(false) };
+    static ABI_SPAWNED: Cell<bool> = const { Cell::new(false) };
+    static PREFAB: Cell<u32> = const { Cell::new(0) };
 }
 
 fn init(m: &mut ModuleBuilder) {
@@ -73,4 +76,41 @@ fn init(m: &mut ModuleBuilder) {
             }
         },
     );
+
+    // E-10, E-13, E-14, E-18: one `Abi` entity whose slots hold what the host answered.
+    m.component("Abi", &[("v", FieldType::I32s(8))], "{}");
+    m.system(3, "abi", &["Abi"], &["Abi"], |_, rows| {
+        if rows.is_empty() {
+            if !ABI_SPAWNED.with(|s| s.replace(true)) {
+                rows.spawn(&[("Abi", &[])]).unwrap();
+            }
+            return;
+        }
+        if PREFAB.with(|p| p.get()) == 0 {
+            let id = guest::scene::spawn("prefab.scene", 0).unwrap_or(u32::MAX);
+            PREFAB.with(|p| p.set(id));
+        }
+        let level = guest::launch_arg("level").map_or(-1, |v| v.len() as i32);
+        let platform = match guest::platform() {
+            Platform::Native => 1,
+            Platform::Web => 2,
+            Platform::Unknown => 0,
+        };
+        let world =
+            guest::screen_to_world(150.0, 25.0).map_or(-999, |(x, _, _)| (x * 100.0) as i32);
+        let slots = [
+            level,
+            platform,
+            guest::text_input().len() as i32,
+            world,
+            PREFAB.with(|p| p.get()) as i32,
+            guest::scene::current().len() as i32,
+            i32::from(guest::key_pressed(Key::F5)),
+            (guest::mouse_wheel().1 * 10.0) as i32,
+        ];
+        let f = rows.field("Abi", "v");
+        for (i, v) in slots.into_iter().enumerate() {
+            rows.set_i32_at(0, f, i, v);
+        }
+    });
 }

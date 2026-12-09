@@ -1,4 +1,4 @@
-# Module ABI v1 (host imports v2, storage, game files, launch arguments)
+# Module ABI v1 (host imports v2, storage, game files, scenes, launch arguments)
 
 How the runtime (`GameRuntime`) talks to a game module: Rust compiled to
 `wasm32-unknown-unknown`. The runtime owns the world; the module owns the rules.
@@ -355,6 +355,10 @@ Guest side: `UiNode::text_field(id, value).placeholder(..).password(true)`. Head
 | `asset_read` | `(path_ptr: u32, path_len: u32, out_ptr: u32, out_cap: u32) -> i32` | Reads a file of the game (mods on top). See "Game files". |
 | `asset_exists` | `(path_ptr: u32, path_len: u32) -> i32` | 1 if the file exists, 0 if not. See "Game files". |
 | `asset_list` | `(prefix_ptr: u32, prefix_len: u32, out_ptr: u32, out_cap: u32) -> i32` | The files whose path starts with a prefix. See "Game files". |
+| `scene_load` | `(path_ptr: u32, path_len: u32) -> i32` | Replace the scene at the end of the frame. See "Scenes". |
+| `scene_save` | `(path_ptr: u32, path_len: u32) -> i32` | Save the world as a scene to `storage:<key>` at the end of the frame. See "Scenes". |
+| `scene_spawn` | `(path_ptr: u32, path_len: u32, parent: u32) -> u32` | Instantiate a scene (prefab) under `parent`; the id its first root gets, 0 on error. See "Scenes". |
+| `scene_current` | `(out_ptr: u32, out_cap: u32) -> i32` | The loaded scene's path. See "Scenes". |
 | `launch_arg` | `(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32` | A launch argument's value. See "Launch arguments, wall clock and platform". |
 | `unix_seconds` | `() -> u64` | Wall clock: whole seconds since 1970-01-01 UTC, unlike `time_seconds` (game time). |
 | `platform` | `() -> u32` | 0 unknown, 1 native (window or headless), 2 web. |
@@ -423,6 +427,30 @@ lists `levels/lava.json` too).
 `out_cap = 0` is a size query, as for `storage_read`. Bytes copied in either direction cost fuel
 (1 per byte); a pointer range outside the module's memory traps. A host without files (a
 `GameModule` with no host set) answers `-1`, `0` and an empty list.
+
+### Scenes
+
+E-10, additive: every level, menu and run can be a scene that the module switches to. A scene path
+is either a scene file of the game (the path rules of "Game files"; mods on top) or
+`storage:<key>` for a scene that `scene_save` wrote to the game's storage (the key rules of
+"Storage"; a mod module's keys are under its own prefix, as for `storage_*`). `:` never occurs in
+a file path, so the two forms cannot be confused. The file is read and parsed when the import is
+called, so a missing or broken file is reported to the module at once.
+
+| Import | When it takes effect | Returns |
+|---|---|---|
+| `scene_load` | At the end of the frame, after every system (game and mods) and `ymer_ui`: the world's scene content is replaced as by `GameRuntime::load_scene` (resources stay). The last `scene_load` of a frame wins. | `0` queued, `-1` no such file or key, `-3` invalid path, `-5` not a scene, `-6` storage failure. |
+| `scene_save` | At the end of the frame, before a `scene_load` of the same frame: the world as `GameRuntime::save_scene` gives it, as RON, written to the key. Only `storage:<key>` is accepted. | `0` queued, `-3` invalid path (also a file path). |
+| `scene_spawn` | Right after the calling system's commands (and `ymer_spawned` calls), before the next system (called from `ymer_ui`: at the end of the frame, before saves): the scene's entities are spawned with their scene ids remapped (`Scene::spawn_into`), and every root (entity without `parent`) is put under `parent`. | The entity id the scene's first root gets, reserved at once; it reads as gone until the next system. `0` if the path is invalid or missing, the file is not a scene, the scene has no entities, or `parent` was never handed out. |
+| `scene_current` | Now. | The path of the loaded scene (the start scene, then the path of the last `scene_load` that worked, `storage:<key>` included) with the `storage_read` size convention (`out_cap = 0` asks for the size, `-2` too small). `GameRuntime::load_scene` from Rust does not change it. |
+
+A request that fails when it is applied does not stop the game: a scene with a component no module
+has registered is refused and the world stays as it was (no half-spawned entities), a save larger
+than a storage value (1 MiB) or over the quota is not written, and a `scene_spawn` whose parent is
+gone by then spawns nothing (as if it had been despawned with the parent). Each such failure is an
+error in the log and in the console (source `runtime`); the module can check `scene_current`. A
+frame that fails (`GameRuntime::step` returns an error) drops its requests. Host side:
+`GameRuntime::current_scene`. Guest side: `guest::scene::{load, save, spawn, current}`.
 
 ### Pointer in the world
 
