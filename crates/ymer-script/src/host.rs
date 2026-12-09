@@ -186,6 +186,27 @@ pub trait HostApi: Send {
     }
     /// E-12: glöm förfrågan; svaret kastas när det kommer. Ett okänt id gör ingenting.
     fn http_cancel(&mut self, _id: u32) {}
+    /// E-15: antalet kolliderare som en kollisionsfråga går igenom (bränsle per fråga).
+    fn collider_count(&self) -> usize {
+        0
+    }
+    /// E-15: entitets-id:n (stigande) för kolliderare vars låda i x/y överlappar lådan med
+    /// mitten `center` och halva storleken `half` (redan ändliga, `half` >= 0). Att bara
+    /// nudda räknas inte. Standard: inga kolliderare.
+    fn overlap_aabb(&self, _center: [f32; 2], _half: [f32; 2]) -> Vec<u32> {
+        Vec::new()
+    }
+    /// E-15: närmaste kolliderare som strålen från `origin` i riktningen `dir` (enhetsvektor)
+    /// träffar inom `max` (>= 0). Lådor som innehåller `origin` hoppas över.
+    fn raycast(&self, _origin: [f32; 2], _dir: [f32; 2], _max: f32) -> Option<RayHit> {
+        None
+    }
+    /// E-15: flytta lådan (`center`, `half`) med `delta` mot statisk geometri, x först och
+    /// sedan y, som motorns fysik; nya mitten och kontaktbitarna ([`CONTACT_LEFT`] ...).
+    /// Standard: inget i vägen.
+    fn move_aabb(&self, center: [f32; 2], _half: [f32; 2], delta: [f32; 2]) -> ([f32; 2], u32) {
+        ([center[0] + delta[0], center[1] + delta[1]], 0)
+    }
     /// E-17: alla mods som runnern hittade, som JSON-lista sorterad efter id (se
     /// `docs/abi.md`, "Mods"). Standard: inga mods (`[]`).
     fn mods_list(&self) -> String {
@@ -202,6 +223,25 @@ pub trait HostApi: Send {
         -6
     }
 }
+
+/// E-15: en träff från `raycast`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayHit {
+    pub entity: u32,
+    pub distance: f32,
+    pub point: [f32; 2],
+    /// Normalen på lådans sida som träffades (en axel, längd 1).
+    pub normal: [f32; 2],
+}
+
+/// `move_aabb`: stoppad åt -x.
+pub const CONTACT_LEFT: u32 = 1;
+/// `move_aabb`: stoppad åt +x.
+pub const CONTACT_RIGHT: u32 = 2;
+/// `move_aabb`: stoppad åt -y (står på något).
+pub const CONTACT_DOWN: u32 = 4;
+/// `move_aabb`: stoppad åt +y.
+pub const CONTACT_UP: u32 = 8;
 
 /// E-17: `mods_digest` när inga mods är aktiva: SHA-256 av ingenting.
 pub const EMPTY_MODS_DIGEST: [u8; 32] = [

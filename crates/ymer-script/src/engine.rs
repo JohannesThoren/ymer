@@ -231,6 +231,7 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
         link_net(linker)?;
         link_http(linker)?;
         link_mods(linker)?;
+        link_collision(linker)?;
         Ok(())
     })();
     r.map_err(|e| wt(e, "linker"))
@@ -792,6 +793,98 @@ fn link_http(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap("ymer", "http_cancel", |mut c: Caller<'_, Host>, id: u32| {
         c.data_mut().api.http_cancel(id)
     })?;
+    Ok(())
+}
+
+/// ABI-tillägg E-15: `overlap_aabb`, `raycast`, `move_aabb` (se `docs/abi.md`, "Collision").
+/// Ogiltiga argument (inte ändliga, negativ halv storlek, nollriktning) når aldrig värden.
+fn link_collision(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    const INVALID: i32 = -3;
+    fn finite(v: &[f32]) -> bool {
+        v.iter().all(|x| x.is_finite())
+    }
+    /// Varje fråga kostar bränsle per kolliderare den går igenom.
+    fn charge_query(c: &mut Caller<'_, Host>) -> wasmtime::Result<()> {
+        let n = c.data().api.collider_count();
+        charge_copy(c, n)
+    }
+    linker.func_wrap(
+        "ymer",
+        "overlap_aabb",
+        |mut c: Caller<'_, Host>,
+         x: f32,
+         y: f32,
+         hx: f32,
+         hy: f32,
+         out: u32,
+         cap: u32|
+         -> wasmtime::Result<i32> {
+            if !finite(&[x, y, hx, hy]) || hx < 0.0 || hy < 0.0 {
+                return Ok(INVALID);
+            }
+            charge_query(&mut c)?;
+            let ids = c.data().api.overlap_aabb([x, y], [hx, hy]);
+            let fit = ids.len().min(cap as usize / 4);
+            if fit > 0 {
+                let bytes: Vec<u8> = ids[..fit].iter().flat_map(|id| id.to_le_bytes()).collect();
+                charge_copy(&mut c, bytes.len())?;
+                put_guest(&mut c, out, &bytes, "overlap_aabb")?;
+            }
+            Ok(i32::try_from(ids.len()).unwrap_or(i32::MAX))
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "raycast",
+        |mut c: Caller<'_, Host>,
+         ox: f32,
+         oy: f32,
+         dx: f32,
+         dy: f32,
+         max: f32,
+         out: u32|
+         -> wasmtime::Result<u32> {
+            let len = (dx * dx + dy * dy).sqrt();
+            if !finite(&[ox, oy, dx, dy, max]) || max < 0.0 || len <= 0.0 || !len.is_finite() {
+                return Ok(0);
+            }
+            charge_query(&mut c)?;
+            let Some(hit) = c.data().api.raycast([ox, oy], [dx / len, dy / len], max) else {
+                return Ok(0);
+            };
+            let mut bytes = hit.entity.to_le_bytes().to_vec();
+            bytes.extend(f32s_le(&[
+                hit.distance,
+                hit.point[0],
+                hit.point[1],
+                hit.normal[0],
+                hit.normal[1],
+            ]));
+            put_guest(&mut c, out, &bytes, "raycast")?;
+            Ok(hit.entity)
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "move_aabb",
+        |mut c: Caller<'_, Host>,
+         x: f32,
+         y: f32,
+         hx: f32,
+         hy: f32,
+         dx: f32,
+         dy: f32,
+         out: u32|
+         -> wasmtime::Result<i32> {
+            if !finite(&[x, y, hx, hy, dx, dy]) || hx < 0.0 || hy < 0.0 {
+                return Ok(INVALID);
+            }
+            charge_query(&mut c)?;
+            let (pos, contacts) = c.data().api.move_aabb([x, y], [hx, hy], [dx, dy]);
+            put_guest(&mut c, out, &f32s_le(&pos), "move_aabb")?;
+            Ok(contacts as i32)
+        },
+    )?;
     Ok(())
 }
 

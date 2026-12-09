@@ -80,6 +80,25 @@ fn build() -> Vec<ComponentDesc> {
             default: serde_json::Value::Null,
             public: false,
         },
+        // E-15: axelinriktad låda kring entitetens origo (`ymer_core::Collider`).
+        ComponentDesc {
+            name: "Collider".into(),
+            fields: vec![field("half_extents", f32s(3)), field("offset", f32s(3))],
+            default: serde_json::Value::Null,
+            public: false,
+        },
+        // E-15: en kropp som motorns fysik flyttar (`ymer_core::RigidBody`); `grounded` sätts
+        // av fysiken.
+        ComponentDesc {
+            name: "RigidBody".into(),
+            fields: vec![
+                field("velocity", f32s(3)),
+                field("gravity_scale", FieldType::Scalar(Scalar::F32)),
+                field("grounded", boolean),
+            ],
+            default: serde_json::Value::Null,
+            public: false,
+        },
     ]
 }
 

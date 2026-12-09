@@ -256,3 +256,34 @@ fn sprite_texture_is_engine_component_4() {
     assert_eq!(t[4].fields[0].name, "texture_id");
     assert_eq!(t[4].fields[0].ty, FieldType::Scalar(Scalar::U32));
 }
+
+#[test]
+fn collider_and_rigid_body_are_engine_components_5_and_6() {
+    let t = engine_components();
+    let layout = |i: usize| -> Vec<(&str, FieldType)> {
+        t[i].fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.ty))
+            .collect()
+    };
+    assert_eq!(ymer_script::engine_component_index("Collider"), Some(5));
+    assert_eq!(t[5].size_bytes(), 24);
+    assert_eq!(
+        layout(5),
+        [
+            ("half_extents", FieldType::Array(Scalar::F32, 3)),
+            ("offset", FieldType::Array(Scalar::F32, 3)),
+        ]
+    );
+    assert_eq!(ymer_script::engine_component_index("RigidBody"), Some(6));
+    assert_eq!(t[6].size_bytes(), 20);
+    assert_eq!(
+        layout(6),
+        [
+            ("velocity", FieldType::Array(Scalar::F32, 3)),
+            ("gravity_scale", FieldType::Scalar(Scalar::F32)),
+            ("grounded", FieldType::Scalar(Scalar::Bool)),
+        ]
+    );
+    assert_eq!(t.len(), 7, "new engine components are added last");
+}
