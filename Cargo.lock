@@ -5072,6 +5072,7 @@ dependencies = [
  "winit",
  "ymer-core",
  "ymer-mod",
+ "ymer-net",
  "ymer-pak",
  "ymer-render",
  "ymer-render-soft",

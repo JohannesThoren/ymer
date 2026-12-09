@@ -33,6 +33,8 @@ pub mod game_ui;
 pub mod launch;
 pub mod manifest;
 pub mod mods;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod net;
 pub mod presentation;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runner;

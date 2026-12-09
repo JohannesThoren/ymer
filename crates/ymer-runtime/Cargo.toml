@@ -54,6 +54,8 @@ required-features = ["demo"]
 # Spelmoduler körs med wasmtime, som inte finns i webbläsaren.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ymer-script = { workspace = true }
+# E-11, E-12: modulens nät (WebSocket och HTTP) på native.
+ymer-net = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }

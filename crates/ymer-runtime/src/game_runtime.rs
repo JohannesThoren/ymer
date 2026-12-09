@@ -28,6 +28,7 @@ use ymer_ui::Document;
 use crate::game_ui::{GameUiView, SharedUi, UiShared, lock, parse_ui_tree};
 use crate::launch::LaunchArgs;
 use crate::manifest::{GameManifest, MANIFEST_FILE};
+use crate::net::{NativeNet, NetBackend, NetHub};
 use crate::storage::{MemoryStorage, Storage};
 
 pub mod codec {
@@ -332,6 +333,15 @@ struct FrameHost {
     scenes: SharedScenes,
     /// E-10: entitets-id-räknaren (`scene_spawn` reserverar sitt id i förväg).
     next_id: Arc<AtomicU32>,
+    /// E-11, E-12: spelmodulens nät; `None` för modmoduler (de har inget nät).
+    net: Option<SharedNet>,
+}
+
+/// E-11, E-12: spelmodulens nät, delat med värdens ögonblicksbild.
+type SharedNet = Arc<Mutex<NetHub>>;
+
+fn net_lock(net: &SharedNet) -> std::sync::MutexGuard<'_, NetHub> {
+    net.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// E-10: det modulen bett om med `scene_*`. Byte och sparning görs i slutet av bildrutan,
@@ -456,6 +466,48 @@ fn storage_lock(storage: &SharedStorage) -> std::sync::MutexGuard<'_, Box<dyn St
 }
 
 impl HostApi for FrameHost {
+    fn net_connect(&mut self, url: &str) -> u32 {
+        self.net.as_ref().map_or(0, |n| net_lock(n).connect(url))
+    }
+    fn net_state(&mut self, handle: u32) -> u32 {
+        self.net
+            .as_ref()
+            .map_or(ymer_script::NET_CLOSED, |n| net_lock(n).state(handle))
+    }
+    fn net_send(&mut self, handle: u32, frame: &[u8]) -> i32 {
+        self.net
+            .as_ref()
+            .map_or(ymer_script::NET_UNKNOWN, |n| net_lock(n).send(handle, frame))
+    }
+    fn net_peek(&mut self, handle: u32) -> Result<Option<usize>, i32> {
+        self.net
+            .as_ref()
+            .map_or(Err(ymer_script::NET_UNKNOWN), |n| net_lock(n).peek(handle))
+    }
+    fn net_pop(&mut self, handle: u32) -> Option<Vec<u8>> {
+        net_lock(self.net.as_ref()?).pop(handle)
+    }
+    fn net_close(&mut self, handle: u32) {
+        if let Some(n) = &self.net {
+            net_lock(n).close(handle);
+        }
+    }
+    fn http_start(&mut self, call: ymer_script::HttpCall) -> u32 {
+        self.net.as_ref().map_or(0, |n| net_lock(n).http_start(call))
+    }
+    fn http_peek(&mut self, id: u32) -> Result<Option<usize>, i32> {
+        self.net
+            .as_ref()
+            .map_or(Err(ymer_script::NET_UNKNOWN), |n| net_lock(n).http_peek(id))
+    }
+    fn http_take(&mut self, id: u32) -> Option<Vec<u8>> {
+        net_lock(self.net.as_ref()?).http_take(id)
+    }
+    fn http_cancel(&mut self, id: u32) {
+        if let Some(n) = &self.net {
+            net_lock(n).http_cancel(id);
+        }
+    }
     fn texture_id(&mut self, name: &str) -> u32 {
         if !self.source.exists(name) {
             return 0;
@@ -704,6 +756,8 @@ pub struct GameRuntime {
     launch: Arc<LaunchArgs>,
     /// E-10: modulens scenönskemål och den laddade scenens namn.
     scenes: SharedScenes,
+    /// E-11, E-12: spelmodulens nät (handtag, köer, gränser, tillåtna scheman).
+    net: SharedNet,
 }
 
 /// Läget för en modmodul.
@@ -769,6 +823,10 @@ impl GameRuntime {
         world.insert_resource(Input::default());
         world.insert_resource(ConsoleLog::default());
 
+        let net = Arc::new(Mutex::new(NetHub::new(
+            Box::new(NativeNet),
+            manifest.net.clone(),
+        )));
         let mut runtime = GameRuntime {
             manifest,
             rng: Arc::new(AtomicU64::new(DEFAULT_SEED)),
@@ -783,6 +841,7 @@ impl GameRuntime {
             ids: AbiIds::default(),
             launch: Arc::new(LaunchArgs::default()),
             scenes: SharedScenes::default(),
+            net,
         };
         runtime.load_mods(mods);
 
@@ -982,6 +1041,13 @@ impl GameRuntime {
         Ok(())
     }
 
+    /// E-11, E-12: var spelmodulens nät går. Standard är [`NativeNet`] (det riktiga nätet över
+    /// `ymer-net`); tester sätter en [`crate::net::LoopbackNet`]. Gäller nya anslutningar och
+    /// förfrågningar. Vilka scheman som får användas står i `game.ron` (`net`).
+    pub fn set_net_backend(&mut self, backend: Box<dyn NetBackend>) {
+        net_lock(&self.net).set_backend(backend);
+    }
+
     /// E-18: startargumenten som modulen läser med `launch_arg` (runnern ger kommandoradens
     /// `--nyckel värde`). Gäller från nästa `step`. Standard: inga.
     pub fn set_launch_args(&mut self, args: LaunchArgs) {
@@ -1103,13 +1169,15 @@ impl GameRuntime {
         }
         let scenes = Arc::clone(&self.scenes);
         let next_id = Arc::clone(&self.ids.next);
+        // Det som kommit sedan förra bildrutan når modulen nu.
+        net_lock(&self.net).pump();
+        let net = Arc::clone(&self.net);
         let host = |key_prefix: Option<String>| FrameHost {
             time,
             delta: dt,
             input: input.clone(),
             rng: Arc::clone(&self.rng),
             storage: Arc::clone(&self.storage),
-            key_prefix,
             source: Arc::clone(&self.source),
             textures: Arc::clone(&textures),
             launch: Arc::clone(&self.launch),
@@ -1119,6 +1187,8 @@ impl GameRuntime {
             view,
             scenes: Arc::clone(&scenes),
             next_id: Arc::clone(&next_id),
+            net: key_prefix.is_none().then(|| Arc::clone(&net)),
+            key_prefix,
         };
         self.ids.prune(&self.world);
         self.module.set_host(Box::new(host(None)));
@@ -1177,6 +1247,8 @@ impl GameRuntime {
         let ui = self.run_ui(dt);
         drain_logs(&mut self.world, &mut self.module, "module");
         self.apply_scene_requests();
+        // Det modulen köade den här bildrutan skickas nu.
+        net_lock(&self.net).pump();
         ui
     }
 

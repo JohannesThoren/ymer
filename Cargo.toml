@@ -22,6 +22,7 @@ ymer-script = { path = "crates/ymer-script" }
 ymer-pak = { path = "crates/ymer-pak" }
 ymer-mod = { path = "crates/ymer-mod" }
 ymer-editor = { path = "crates/ymer-editor" }
+ymer-net = { path = "crates/ymer-net" }
 
 wgpu = "30.0"
 winit = "0.30.13"
