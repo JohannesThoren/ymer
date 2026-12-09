@@ -193,6 +193,97 @@ impl Canvas {
     }
 }
 
+/// Software rendering with the fonts loaded once, so a window can redraw
+/// without rebuilding the glyph atlases every frame.
+pub struct SoftRenderer {
+    atlas: FontAtlas,
+    mono: Option<FontAtlas>,
+}
+
+impl SoftRenderer {
+    pub fn new() -> Result<Self> {
+        let atlas = FontAtlas::from_font_bytes(DEFAULT_FONT.to_vec(), 1024, 1024)
+            .map_err(|e| anyhow!("could not load the font: {e}"))?;
+        let mono = FontAtlas::from_font_bytes(MONO_FONT.to_vec(), 512, 512).ok();
+        Ok(Self { atlas, mono })
+    }
+
+    /// Measures text with the same font the pixels are drawn with; layout and
+    /// hit testing must use this.
+    pub fn measure(&self) -> &FontAtlas {
+        &self.atlas
+    }
+
+    /// Draws a plain UI draw list (the welcome screen, dialogs) on the editor background.
+    pub fn render_list(&mut self, list: &DrawList, width: u32, height: u32) -> Result<RgbaImage> {
+        let mut canvas = Canvas::new(width, height, Color::rgb(0.1, 0.1, 0.12));
+        canvas.run(list, &mut self.atlas, &mut self.mono);
+        canvas.into_image()
+    }
+
+    /// Renders `gui` at `width` x `height`; `pointer` (window coordinates, or
+    /// off-screen) decides what is hovered.
+    pub fn render_gui(
+        &mut self,
+        gui: &mut EditorGui,
+        width: u32,
+        height: u32,
+        pointer: Vec2,
+    ) -> Result<RgbaImage> {
+        let atlas = &mut self.atlas;
+        let size = Vec2::new(width as f32, height as f32);
+        // The caller may have changed the state through `state_mut`.
+        gui.rebuild();
+
+        // The scene is rendered first so a failure can reach the status bar.
+        let view = gui.rect_of("viewport_view", size, atlas);
+        let mut scene = None;
+        if let Some(view) = view {
+            match gui
+                .state_mut()
+                .render_viewport(view.width.round() as u32, view.height.round() as u32)
+            {
+                Ok(image) => scene = Some(image),
+                Err(err) => {
+                    gui.state_mut().set_status(format!("Viewport: {err:#}"));
+                    gui.rebuild();
+                }
+            }
+        }
+
+        let list = gui.draw(size, atlas, pointer);
+        let mut canvas = Canvas::new(width, height, Color::rgb(0.1, 0.1, 0.12));
+        canvas.run(&list, atlas, &mut self.mono);
+
+        // The scene goes into the viewport node, with a small tag on top of it.
+        if let (Some(view), Some(scene)) = (view, scene) {
+            canvas.blit(&scene, view.x.round() as i64, view.y.round() as i64);
+            canvas.clip = Rect::EVERYTHING;
+            let playing = gui.state().play_state() == PlayState::Playing;
+            let (tag, color) = if playing {
+                ("Playing", Color::rgb(0.45, 0.80, 0.60))
+            } else {
+                ("Scene", Color::rgb(0.62, 0.66, 0.74))
+            };
+            let rect = Rect::new(view.x + 12.0, view.y + 8.0, 200.0, 18.0);
+            canvas.text(rect, tag, 13.0, color, TextAlign::Start, atlas);
+
+            // A thin frame around the selected sprite.
+            let (w, h) = (view.width.round() as u32, view.height.round() as u32);
+            if let Some(corners) = gui.state_mut().selection_outline(w, h) {
+                canvas.clip = view;
+                let (ox, oy) = (view.x.round(), view.y.round());
+                for i in 0..4 {
+                    let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                    canvas.line((a.0 + ox, a.1 + oy), (b.0 + ox, b.1 + oy), SELECTION, 1.5);
+                }
+                canvas.clip = Rect::EVERYTHING;
+            }
+        }
+        canvas.into_image()
+    }
+}
+
 /// Renders the editor for `state` at `width` x `height`, with the bundled font.
 pub fn render_image(state: EditorState, width: u32, height: u32) -> Result<(EditorGui, RgbaImage)> {
     render_gui(EditorGui::new(state), width, height)
@@ -200,59 +291,8 @@ pub fn render_image(state: EditorState, width: u32, height: u32) -> Result<(Edit
 
 /// Renders an existing GUI (keeping its state, e.g. a running game).
 pub fn render_gui(mut gui: EditorGui, width: u32, height: u32) -> Result<(EditorGui, RgbaImage)> {
-    let mut atlas = FontAtlas::from_font_bytes(DEFAULT_FONT.to_vec(), 1024, 1024)
-        .map_err(|e| anyhow!("could not load the font: {e}"))?;
-    let mut mono = FontAtlas::from_font_bytes(MONO_FONT.to_vec(), 512, 512).ok();
-    let size = Vec2::new(width as f32, height as f32);
-    // The caller may have changed the state through `state_mut`.
-    gui.rebuild();
-
-    // The scene is rendered first so a failure can reach the status bar.
-    let view = gui.rect_of("viewport_view", size, &atlas);
-    let mut scene = None;
-    if let Some(view) = view {
-        match gui
-            .state_mut()
-            .render_viewport(view.width.round() as u32, view.height.round() as u32)
-        {
-            Ok(image) => scene = Some(image),
-            Err(err) => {
-                gui.state_mut().set_status(format!("Viewport: {err:#}"));
-                gui.rebuild();
-            }
-        }
-    }
-
-    let list = gui.draw(size, &atlas, Vec2::new(-1.0, -1.0));
-    let mut canvas = Canvas::new(width, height, Color::rgb(0.1, 0.1, 0.12));
-    canvas.run(&list, &mut atlas, &mut mono);
-
-    // The scene goes into the viewport node, with a small tag on top of it.
-    if let (Some(view), Some(scene)) = (view, scene) {
-        canvas.blit(&scene, view.x.round() as i64, view.y.round() as i64);
-        canvas.clip = Rect::EVERYTHING;
-        let playing = gui.state().play_state() == PlayState::Playing;
-        let (tag, color) = if playing {
-            ("Playing", Color::rgb(0.45, 0.80, 0.60))
-        } else {
-            ("Scene", Color::rgb(0.62, 0.66, 0.74))
-        };
-        let rect = Rect::new(view.x + 12.0, view.y + 8.0, 200.0, 18.0);
-        canvas.text(rect, tag, 13.0, color, TextAlign::Start, &mut atlas);
-
-        // A thin frame around the selected sprite.
-        let (w, h) = (view.width.round() as u32, view.height.round() as u32);
-        if let Some(corners) = gui.state_mut().selection_outline(w, h) {
-            canvas.clip = view;
-            let (ox, oy) = (view.x.round(), view.y.round());
-            for i in 0..4 {
-                let (a, b) = (corners[i], corners[(i + 1) % 4]);
-                canvas.line((a.0 + ox, a.1 + oy), (b.0 + ox, b.1 + oy), SELECTION, 1.5);
-            }
-            canvas.clip = Rect::EVERYTHING;
-        }
-    }
-    Ok((gui, canvas.into_image()?))
+    let image = SoftRenderer::new()?.render_gui(&mut gui, width, height, Vec2::new(-1.0, -1.0))?;
+    Ok((gui, image))
 }
 
 /// Renders the editor and writes it as a PNG.

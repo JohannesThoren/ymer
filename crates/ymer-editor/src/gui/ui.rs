@@ -2,7 +2,7 @@
 //!
 //! Node ids used for interaction: `entity:<index>` (hierarchy rows),
 //! `entity_add`, `entity_duplicate`, `entity_delete`, `save`, `play`, `export`,
-//! `reload_code`, `edit:<Component>.<field>[.<element>]` (inspector input
+//! `reload_code`, `open_project`, `close_project`, `edit:<Component>.<field>[.<element>]` (inspector input
 //! widgets), `component_remove:<Component>` (header button), `add_component`
 //! (dropdown), and in the Code section `code:<system>`, `code_near:<system>`,
 //! `modcode:<mod-id>:<system>`, `modcode_near:<mod-id>:<system>`, `mod_error:<mod-id>`,
@@ -30,11 +30,21 @@ pub enum Mode {
     Code,
 }
 
+/// Something the editor window has to do that a project cannot do itself:
+/// leave the project for the welcome screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuiRequest {
+    /// The top bar's "Open..." button.
+    Open,
+    /// The top bar's "Close" button.
+    Close,
+}
+
 /// Text typed into an inspector text field and not yet committed (by Enter or
 /// by leaving the field), keyed by widget id.
 type Drafts = HashMap<String, String>;
 
-pub(super) mod theme {
+pub(crate) mod theme {
     use ymer_ui::Color;
 
     pub const BORDER: Color = Color::rgb(0.215, 0.230, 0.270);
@@ -539,6 +549,8 @@ fn top_bar(state: &EditorState, mode: Mode) -> Node {
         )
         .with_child(mode_button("mode_scene", "Scene", mode == Mode::Scene))
         .with_child(mode_button("mode_code", "Code", mode == Mode::Code))
+        .with_child(button("open_project", "Open...", theme::BUTTON))
+        .with_child(button("close_project", "Close", theme::BUTTON))
         .with_child(
             Node::spacer().with_style(Style::default().with_size(Size::Fill, Size::Fixed(1.0))),
         )
@@ -646,6 +658,7 @@ pub struct EditorGui {
     mode: Mode,
     code: CodeEditor,
     runner: Box<dyn BuildRunner>,
+    request: Option<GuiRequest>,
 }
 
 impl EditorGui {
@@ -660,7 +673,19 @@ impl EditorGui {
             mode: Mode::Scene,
             code,
             runner: Box::new(CargoRunner::default()),
+            request: None,
         }
+    }
+
+    /// The request a click on "Open..." or "Close" left, once. The window
+    /// (see `EditorApp`) answers it; a bare `EditorGui` ignores it.
+    pub fn take_request(&mut self) -> Option<GuiRequest> {
+        self.request.take()
+    }
+
+    /// True when the scene or any source file has unsaved changes.
+    pub fn is_dirty(&self) -> bool {
+        self.state.is_dirty() || !self.code.dirty_files().is_empty()
     }
 
     /// Builds with `runner` instead of cargo (tests, examples).
@@ -912,6 +937,27 @@ impl EditorGui {
             position: self.ui.pointer_position(),
             ..Default::default()
         })
+    }
+
+    /// Turns the mouse wheel by `dy` pixels (positive scrolls the content down)
+    /// with the pointer at `position`. Scrolls the panel or the text view under it.
+    pub fn wheel(&mut self, position: Vec2, dy: f32, size: Vec2, text: &dyn TextMeasure) {
+        let pointer = Pointer {
+            position,
+            scroll: Vec2::new(0.0, dy),
+            ..Default::default()
+        };
+        self.feed(Input::from_pointer(pointer), size, text);
+    }
+
+    /// An editing key with modifiers. In the source editor `shift` extends the
+    /// selection and `ctrl` moves by word; elsewhere it is [`press_key`](Self::press_key).
+    pub fn key(&mut self, key: Key, shift: bool, ctrl: bool, size: Vec2, text: &dyn TextMeasure) {
+        if self.code_active() {
+            self.press_code_key(key, shift, ctrl);
+        } else {
+            self.press_key(key, size, text);
+        }
     }
 
     /// Types characters into the focused field.
@@ -1301,7 +1347,11 @@ impl EditorGui {
     }
 
     fn apply_click(&mut self, id: &str) {
-        if let Some(index) = id.strip_prefix("entity:").and_then(|n| n.parse().ok()) {
+        if id == "open_project" {
+            self.request = Some(GuiRequest::Open);
+        } else if id == "close_project" {
+            self.request = Some(GuiRequest::Close);
+        } else if let Some(index) = id.strip_prefix("entity:").and_then(|n| n.parse().ok()) {
             self.state.select(index);
         } else if id == "mode_scene" {
             self.set_mode(Mode::Scene);

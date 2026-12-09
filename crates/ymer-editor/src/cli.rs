@@ -15,8 +15,26 @@ Usage:
   ymer export [--out <dir>] [--runner <path>] [--module <wasm>]
                     Build the game and write the release layout
                     (default out: ./export; --module skips the cargo build)
+  ymer edit [path]  Open the editor (path: a project directory or its project.ymer;
+                    without one the editor asks which project to open)
+  ymer              With no arguments: the same as `ymer edit`
   ymer --help       Show this help
 ";
+
+/// What `args` ask the editor window to do: `Some` for `ymer` with no arguments
+/// and for `ymer edit [path]` (the path is relative to `cwd`), `None` for every
+/// other command, which [`run`] handles.
+pub fn edit_target(args: &[String], cwd: &Path) -> Option<Result<Option<PathBuf>>> {
+    match args.first().map(String::as_str) {
+        None => Some(Ok(None)),
+        Some("edit") => Some(match &args[1..] {
+            [] => Ok(None),
+            [path] => Ok(Some(cwd.join(path))),
+            [_, extra, ..] => Err(anyhow::anyhow!("unexpected argument '{extra}'")),
+        }),
+        Some(_) => None,
+    }
+}
 
 /// Runs one command. `args` excludes the program name. Returns the text to
 /// print on success.
@@ -32,9 +50,7 @@ pub fn run(args: &[String], cwd: &Path) -> Result<String> {
                 bail!("missing project name\n\nUsage: ymer new <name>");
             };
             no_more(&rest[1..])?;
-            if name.trim().is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
-                bail!("invalid project name {name:?}: use a plain directory name");
-            }
+            validate_project_name(name)?;
             let root = cwd.join(name);
             Project::create(&root, name)?;
             Ok(format!("Created project '{name}' in {}\n", root.display()))
@@ -49,8 +65,18 @@ pub fn run(args: &[String], cwd: &Path) -> Result<String> {
             ))
         }
         "export" => export(rest, cwd),
+        "edit" => bail!("`ymer edit` opens a window and is started by the ymer binary"),
         other => bail!("unknown command '{other}'\n\n{HELP}"),
     }
+}
+
+/// A project name is also the directory `ymer new` and the editor's New project
+/// form create, so it must be a plain directory name.
+pub fn validate_project_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+        bail!("invalid project name {name:?}: use a plain directory name");
+    }
+    Ok(())
 }
 
 fn no_more(rest: &[String]) -> Result<()> {

@@ -9,6 +9,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // `ymer` and `ymer edit [path]` open the editor window.
+    if let Some(target) = ymer_editor::cli::edit_target(&args, &cwd) {
+        return match target.and_then(ymer_editor::window::run) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match ymer_editor::cli::run(&args, &cwd) {
         Ok(out) => {
             print!("{out}");

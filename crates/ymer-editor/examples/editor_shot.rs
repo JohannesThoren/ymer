@@ -46,6 +46,7 @@ fn main() -> Result<()> {
 
     edit_shot(&root, &out)?;
     source_shot(&root, &out)?;
+    welcome_shots(&root, &out)?;
 
     let wasm = args.next().map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from("/tmp/sandbox-target-editor/wasm32-unknown-unknown/release/sandbox.wasm")
@@ -84,6 +85,59 @@ fn main() -> Result<()> {
             wasm.display()
         );
     }
+    Ok(())
+}
+
+/// `editor_welcome.png` (the start page with two recent projects and the error
+/// from trying to open a folder that is not a project), `editor_new_project.png`
+/// (the New project form with a validation message) and `editor_confirm.png`
+/// (the "Discard changes?" question). Nothing is written outside a temp dir.
+fn welcome_shots(root: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    use ymer_editor::app::EditorApp;
+    use ymer_editor::gui::SoftRenderer;
+    use ymer_editor::recents::Recents;
+    use ymer_ui::Vec2;
+
+    let tmp = tempfile::tempdir()?;
+    let second = tmp.path().join("platformer");
+    Project::create(&second, "platformer")?;
+    let not_a_project = tmp.path().join("holiday-photos");
+    std::fs::create_dir_all(&not_a_project)?;
+
+    let mut recents = Recents::in_memory();
+    recents.add(&second);
+    recents.add(&std::fs::canonicalize(root)?);
+    let mut app = EditorApp::new(recents);
+    let mut renderer = SoftRenderer::new()?;
+    let off = Vec2::new(-1.0, -1.0);
+
+    app.set_path_text(&not_a_project.display().to_string());
+    app.submit_path();
+    let path = out.join("editor_welcome.png");
+    app.render(&mut renderer, 1280, 720, off)?.save(&path)?;
+    println!("wrote {}", path.display());
+
+    app.show_new_project();
+    app.set_new_name("my-game");
+    app.set_new_folder("/home/johannes/games");
+    app.set_new_name("my/game");
+    app.submit_new_project();
+    let path = out.join("editor_new_project.png");
+    app.render(&mut renderer, 1280, 720, off)?.save(&path)?;
+    println!("wrote {}", path.display());
+
+    // The question: a project with an unsaved change is being closed.
+    let mut app = EditorApp::new(Recents::in_memory());
+    app.open(root)?;
+    app.gui_mut()
+        .expect("the project is open")
+        .state_mut()
+        .add_entity()
+        .map_err(anyhow::Error::msg)?;
+    app.request_close();
+    let path = out.join("editor_confirm.png");
+    app.render(&mut renderer, 1280, 720, off)?.save(&path)?;
+    println!("wrote {}", path.display());
     Ok(())
 }
 
