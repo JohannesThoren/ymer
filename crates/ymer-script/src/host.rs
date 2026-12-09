@@ -144,6 +144,107 @@ pub trait HostApi: Send {
     fn platform(&self) -> u32 {
         PLATFORM_UNKNOWN
     }
+    /// E-11: öppna en WebSocket mot `url` (redan kontrollerad med [`url_scheme`]); handtaget,
+    /// eller 0 om schemat inte är tillåtet eller alla handtag används. Standard: inget nät.
+    fn net_connect(&mut self, _url: &str) -> u32 {
+        0
+    }
+    /// E-11: [`NET_CONNECTING`], [`NET_OPEN`], [`NET_CLOSED`] eller [`NET_ERROR`]. Ett okänt
+    /// handtag är stängt.
+    fn net_state(&mut self, _handle: u32) -> u32 {
+        NET_CLOSED
+    }
+    /// E-11: köa en binär ram (redan högst [`MAX_NET_FRAME_BYTES`]). 0 köad, annars en
+    /// negativ kod ur `docs/abi.md` (-3 okänt handtag, -5 kön full, -6 inte öppen).
+    fn net_send(&mut self, _handle: u32, _frame: &[u8]) -> i32 {
+        NET_UNKNOWN
+    }
+    /// E-11: längden på nästa mottagna ram utan att ta den; `Ok(None)` om ingen väntar,
+    /// `Err(-3)` för ett okänt handtag.
+    fn net_peek(&mut self, _handle: u32) -> Result<Option<usize>, i32> {
+        Err(NET_UNKNOWN)
+    }
+    /// E-11: ta nästa mottagna ram (efter [`HostApi::net_peek`]).
+    fn net_pop(&mut self, _handle: u32) -> Option<Vec<u8>> {
+        None
+    }
+    /// E-11: stäng och släpp handtaget. Ett okänt handtag gör ingenting.
+    fn net_close(&mut self, _handle: u32) {}
+    /// E-12: starta en HTTP-förfrågan (redan kontrollerad); id:t, eller 0 om schemat inte är
+    /// tillåtet eller för många förfrågningar pågår. Standard: inget nät.
+    fn http_start(&mut self, _call: HttpCall) -> u32 {
+        0
+    }
+    /// E-12: storleken på svarsbloben (`u32` status och kroppen) utan att ta den; `Ok(None)`
+    /// medan förfrågan pågår, `Err(-3)` okänt id, `Err(-7)` förfrågan misslyckades (id:t släpps).
+    fn http_peek(&mut self, _id: u32) -> Result<Option<usize>, i32> {
+        Err(NET_UNKNOWN)
+    }
+    /// E-12: ta svarsbloben och släpp id:t (efter [`HostApi::http_peek`]).
+    fn http_take(&mut self, _id: u32) -> Option<Vec<u8>> {
+        None
+    }
+    /// E-12: glöm förfrågan; svaret kastas när det kommer. Ett okänt id gör ingenting.
+    fn http_cancel(&mut self, _id: u32) {}
+}
+
+/// E-12: en HTTP-förfrågan från modulen, kontrollerad av importen (metod, adress, huvuden
+/// sorterade efter namn, kropp).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpCall {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// `net_state`: anslutningen öppnas.
+pub const NET_CONNECTING: u32 = 0;
+/// `net_state`: öppen.
+pub const NET_OPEN: u32 = 1;
+/// `net_state`: stängd (även ett okänt handtag).
+pub const NET_CLOSED: u32 = 2;
+/// `net_state`: fel (anslutningen misslyckades, bröts eller överskred en gräns).
+pub const NET_ERROR: u32 = 3;
+/// Största ram som `net_send` tar och `net_recv` lämnar ut, i bytes.
+pub const MAX_NET_FRAME_BYTES: usize = 64 * 1024;
+/// Längsta kö av ramar per handtag och riktning.
+pub const MAX_NET_QUEUE_FRAMES: usize = 256;
+/// Högsta antal öppna handtag per modul.
+pub const MAX_NET_HANDLES: usize = 4;
+/// Längsta adress, i bytes.
+pub const MAX_URL_BYTES: usize = 2048;
+/// Högsta antal HTTP-förfrågningar som pågår samtidigt per modul.
+pub const MAX_HTTP_REQUESTS: usize = 4;
+/// Största HTTP-kropp som modulen skickar (samma som en ram).
+pub const MAX_HTTP_BODY_BYTES: usize = MAX_NET_FRAME_BYTES;
+/// Största JSON med huvuden.
+pub const MAX_HTTP_HEADERS_BYTES: usize = 16 * 1024;
+/// Längsta metod (`GET`, `POST`, ...).
+pub const MAX_HTTP_METHOD_BYTES: usize = 16;
+/// Största svarskropp; ett större svar är ett misslyckande (-7).
+pub const MAX_HTTP_RESPONSE_BYTES: usize = 1024 * 1024;
+/// Koden för ett okänt handtag eller id.
+pub const NET_UNKNOWN: i32 = -3;
+
+/// Schemat (gemener) i en adress som `scheme://resten`, eller `None` om adressen inte går att
+/// använda: längre än [`MAX_URL_BYTES`], utan `://`, utan något efter, med blanksteg eller
+/// styrtecken, eller med ett schema som inte är `[a-z][a-z0-9+.-]*`.
+pub fn url_scheme(url: &str) -> Option<String> {
+    if url.len() > MAX_URL_BYTES || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (scheme, rest) = url.split_once("://")?;
+    let mut chars = scheme.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_alphabetic()
+        || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+        || rest.is_empty()
+        || rest.starts_with('/')
+    {
+        return None;
+    }
+    Some(scheme.to_ascii_lowercase())
 }
 
 /// `platform()`: värden har inte sagt vilken plattform den är.

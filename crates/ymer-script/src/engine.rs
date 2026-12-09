@@ -228,6 +228,8 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
         link_textures(linker)?;
         link_launch(linker)?;
         link_scenes(linker)?;
+        link_net(linker)?;
+        link_http(linker)?;
         Ok(())
     })();
     r.map_err(|e| wt(e, "linker"))
@@ -587,6 +589,193 @@ fn link_launch(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     })?;
     linker.func_wrap("ymer", "platform", |c: Caller<'_, Host>| -> u32 {
         c.data().api.platform()
+    })?;
+    Ok(())
+}
+
+/// Text från modulen som är högst `max` bytes, eller `None` om den är längre (kontrolleras
+/// före kopieringen) eller inte UTF-8.
+fn guest_text(
+    c: &mut Caller<'_, Host>,
+    ptr: u32,
+    len: u32,
+    max: usize,
+    what: &str,
+) -> wasmtime::Result<Option<String>> {
+    if len as usize > max {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(guest_bytes(c, ptr, len, what)?).ok())
+}
+
+/// En adress från modulen som går att använda (se [`crate::host::url_scheme`]).
+fn guest_url(
+    c: &mut Caller<'_, Host>,
+    ptr: u32,
+    len: u32,
+    what: &str,
+) -> wasmtime::Result<Option<String>> {
+    let url = guest_text(c, ptr, len, crate::host::MAX_URL_BYTES, what)?;
+    Ok(url.filter(|u| crate::host::url_scheme(u).is_some()))
+}
+
+/// Svaret på `net_recv`/`http_poll`: `peek` ger storleken, `take` innehållet. Samma konvention
+/// som `storage_read` (`cap == 0` är en storleksfråga, -2 för litet och inget tas).
+fn deliver(
+    c: &mut Caller<'_, Host>,
+    peeked: Result<Option<usize>, i32>,
+    take: impl FnOnce(&mut Host) -> Option<Vec<u8>>,
+    out: u32,
+    cap: u32,
+    what: &str,
+) -> wasmtime::Result<i32> {
+    const NOTHING: i32 = -1;
+    const TOO_SMALL: i32 = -2;
+    let len = match peeked {
+        Err(code) => return Ok(code),
+        Ok(None) => return Ok(NOTHING),
+        Ok(Some(len)) => len,
+    };
+    if cap == 0 {
+        return Ok(i32::try_from(len).unwrap_or(i32::MAX));
+    }
+    if len > cap as usize {
+        return Ok(TOO_SMALL);
+    }
+    // Kontrollera att utrymmet finns innan något tas ur kön.
+    let in_memory = match c.get_export("memory") {
+        Some(Extern::Memory(m)) => (out as usize)
+            .checked_add(len)
+            .is_some_and(|end| end <= m.data_size(&*c)),
+        _ => false,
+    };
+    if !in_memory {
+        return Err(wasmtime::Error::msg(format!(
+            "{what}: pekaren {out} (längd {len}) ligger utanför modulens minne"
+        )));
+    }
+    let bytes = take(c.data_mut()).unwrap_or_default();
+    write_out(c, &bytes, out, cap, what)
+}
+
+/// ABI-tillägg E-11: `net_connect`, `net_state`, `net_send`, `net_recv`, `net_close`.
+fn link_net(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    const TOO_LARGE: i32 = -4;
+    linker.func_wrap(
+        "ymer",
+        "net_connect",
+        |mut c: Caller<'_, Host>, up: u32, ul: u32| -> wasmtime::Result<u32> {
+            let Some(url) = guest_url(&mut c, up, ul, "net_connect")? else {
+                return Ok(0);
+            };
+            Ok(c.data_mut().api.net_connect(&url))
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "net_state",
+        |mut c: Caller<'_, Host>, h: u32| -> u32 { c.data_mut().api.net_state(h) },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "net_send",
+        |mut c: Caller<'_, Host>, h: u32, p: u32, l: u32| -> wasmtime::Result<i32> {
+            if l as usize > crate::host::MAX_NET_FRAME_BYTES {
+                return Ok(TOO_LARGE);
+            }
+            let frame = guest_bytes(&mut c, p, l, "net_send")?;
+            Ok(c.data_mut().api.net_send(h, &frame))
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "net_recv",
+        |mut c: Caller<'_, Host>, h: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+            let peeked = c.data_mut().api.net_peek(h);
+            deliver(&mut c, peeked, |host| host.api.net_pop(h), out, cap, "net_recv")
+        },
+    )?;
+    linker.func_wrap("ymer", "net_close", |mut c: Caller<'_, Host>, h: u32| {
+        c.data_mut().api.net_close(h)
+    })?;
+    Ok(())
+}
+
+/// Huvudena som JSON-objekt med strängvärden (tomt = inga), sorterade efter namn; `None` om
+/// JSON:en är fel, ett namn inte är en token eller ett värde har styrtecken (utom tab).
+fn parse_headers(json: &str) -> Option<Vec<(String, String)>> {
+    if json.is_empty() {
+        return Some(Vec::new());
+    }
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(json).ok()?;
+    let mut headers = Vec::new();
+    for (name, value) in map {
+        let value = value.as_str()?.to_string();
+        let token = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+        if !token || value.chars().any(|c| c.is_control() && c != '\t') {
+            return None;
+        }
+        headers.push((name, value));
+    }
+    headers.sort();
+    Some(headers)
+}
+
+/// ABI-tillägg E-12: `http_start`, `http_poll`, `http_cancel`.
+fn link_http(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    use crate::host::{MAX_HTTP_BODY_BYTES, MAX_HTTP_HEADERS_BYTES, MAX_HTTP_METHOD_BYTES};
+    linker.func_wrap(
+        "ymer",
+        "http_start",
+        |mut c: Caller<'_, Host>,
+         mp: u32,
+         ml: u32,
+         up: u32,
+         ul: u32,
+         hp: u32,
+         hl: u32,
+         bp: u32,
+         bl: u32|
+         -> wasmtime::Result<u32> {
+            // Alla längder kontrolleras före någon kopiering.
+            if ml as usize > MAX_HTTP_METHOD_BYTES
+                || ul as usize > crate::host::MAX_URL_BYTES
+                || hl as usize > MAX_HTTP_HEADERS_BYTES
+                || bl as usize > MAX_HTTP_BODY_BYTES
+            {
+                return Ok(0);
+            }
+            let method = guest_text(&mut c, mp, ml, MAX_HTTP_METHOD_BYTES, "http_start")?
+                .filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_uppercase()));
+            let url = guest_url(&mut c, up, ul, "http_start")?;
+            let headers = guest_text(&mut c, hp, hl, MAX_HTTP_HEADERS_BYTES, "http_start")?;
+            let body = guest_bytes(&mut c, bp, bl, "http_start")?;
+            let (Some(method), Some(url), Some(headers)) =
+                (method, url, headers.as_deref().and_then(parse_headers))
+            else {
+                return Ok(0);
+            };
+            Ok(c.data_mut().api.http_start(crate::host::HttpCall {
+                method,
+                url,
+                headers,
+                body,
+            }))
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "http_poll",
+        |mut c: Caller<'_, Host>, id: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+            let peeked = c.data_mut().api.http_peek(id);
+            deliver(&mut c, peeked, |host| host.api.http_take(id), out, cap, "http_poll")
+        },
+    )?;
+    linker.func_wrap("ymer", "http_cancel", |mut c: Caller<'_, Host>, id: u32| {
+        c.data_mut().api.http_cancel(id)
     })?;
     Ok(())
 }

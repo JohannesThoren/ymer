@@ -16,8 +16,11 @@ pub use description::{
 };
 pub use engine_components::{ENGINE_COMPONENT_FLAG, engine_component_index, engine_components};
 pub use host::{
-    HostApi, MAX_ASSET_PATH_BYTES, MAX_LAUNCH_KEY_BYTES, PLATFORM_NATIVE, PLATFORM_UNKNOWN,
-    PLATFORM_WEB, SCENE_STORAGE_PREFIX, ScenePath, StorageFault, valid_asset_path,
+    HostApi, HttpCall, MAX_ASSET_PATH_BYTES, MAX_HTTP_BODY_BYTES, MAX_HTTP_HEADERS_BYTES,
+    MAX_HTTP_METHOD_BYTES, MAX_HTTP_REQUESTS, MAX_HTTP_RESPONSE_BYTES, MAX_LAUNCH_KEY_BYTES,
+    MAX_NET_FRAME_BYTES, MAX_NET_HANDLES, MAX_NET_QUEUE_FRAMES, MAX_URL_BYTES, NET_CLOSED,
+    NET_CONNECTING, NET_ERROR, NET_OPEN, NET_UNKNOWN, PLATFORM_NATIVE, PLATFORM_UNKNOWN,
+    PLATFORM_WEB, SCENE_STORAGE_PREFIX, ScenePath, StorageFault, url_scheme, valid_asset_path,
     valid_launch_key, valid_storage_key,
 };
 pub use module::{Command, GameModule, Limits, LogMessage, SystemOutput, UiInput, encode_ui_input};
