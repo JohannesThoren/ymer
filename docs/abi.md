@@ -565,6 +565,11 @@ response, not a failure.
 `http_cancel` forgets the request at once; its response is dropped when it arrives. Unknown ids
 are ignored.
 
+Guest side: `guest::net::{connect, state, send, recv, close}` (`NetState`, `SendError`,
+`MAX_FRAME_BYTES`) and `guest::http::{start, poll, cancel}` (`Response`, `Poll`; headers are
+given as name/value pairs and sent as the JSON object). On native, `guest::test_host` answers
+(`net_schemes`, `net_sockets`, `http_requests`, `http_results`).
+
 ### Key codes
 
 Stable: a code is never reused or changed; new keys get new codes. 0 is never a key.
