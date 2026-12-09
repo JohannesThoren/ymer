@@ -42,8 +42,9 @@
    component in the module's description;
 4. loads `start_scene` and spawns it into a new world.
 
-The runner, headless tests and (in the future) the editor's Play use this same
-path.
+The runner, headless tests and the editor's Play use this same path (Play also
+layers the project's `mods/` over the game like the runner does; see
+[editor.md](editor.md#play-runs-the-game-like-the-runner)).
 
 ### Presentation in `game.ron`
 

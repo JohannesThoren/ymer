@@ -97,6 +97,10 @@ Notable tests:
 - `ymer-scene/tests/dynamic.rs`: module component types, the `dynamic:` key.
 - `ymer-editor/tests/project.rs` and `export.rs`: `project.ymer`, the CLI, a
   deterministic `game.pak`.
+- `ymer-editor/tests/askr_project.rs`: a project laid out like Askr (module crate in
+  `module/`, `game.ron` template, marker components, entity fields). Its `#[ignore]`d
+  test opens the Askr checkout (`YMER_ASKR_DIR`, default `../askr`), builds it,
+  plays it and walks right; `YMER_EDITOR_SHOTS=<dir>` writes screenshots.
 - `ymer-runtime/tests/game_runtime.rs`: loading a game and stepping module systems.
 - `ymer-runtime/tests/game_storage.rs`: storage imports end to end (WAT module), key
   sanitising, limits and persistence across two runtimes.

@@ -35,11 +35,38 @@ Project(
   that use `/` and stay inside the project (no `..`, no `:`, no leading `/`).
 - `game.module` is the path of the game module, relative to the project root. At
   export, only its file name is used: the module is stored in the archive under
-  that name, and `game.ron` points to it.
+  that name, and `game.ron` points to it. Build (in the editor) and export copy
+  the `.wasm` cargo produced to this path, so the file the project names always
+  holds the last successful build.
+- **The module's crate** (`Project::module_crate_dir`): when `game.module` lies
+  directly in a directory named `build`, the cargo package is that directory's
+  parent; otherwise it is the project root. `build/game.wasm` (what `ymer new`
+  writes) is built from the root; `module/build/askr_module.wasm` is built from
+  `module/`, so a game whose root `Cargo.toml` belongs to something else keeps
+  its module in its own directory (with its own `[workspace]`). Build, Play,
+  Reload code and export run cargo there, and the Code section lists that
+  crate's `src/`. "Create game module" writes the scaffold into the same
+  directory.
+- **`game.ron` template:** a `game.ron` in the project root (optional) is the
+  template for the manifest export and Play write (`Project::export_manifest`):
+  its presentation fields (`window`, `texture_filter`, `clear_color`,
+  `ui_font`, `net`) are kept, while `name`, `module` and `start_scene` always
+  come from `project.ymer`. Without one the manifest is `game_manifest()`
+  (defaults). A broken template is an error that names the file.
 - `Project` API: `create(root, name)` (the directory must not exist or be empty),
   `init(root)` (adds only `project.ymer` to an existing directory, never
-  overwrites), `open(root)`, `save()`, and `game_manifest()` (the `GameManifest`
-  that export writes as `game.ron`).
+  overwrites), `open(root)`, `save()`, `module_file()`, `module_crate_dir()`,
+  `game_manifest()` (from `project.ymer` alone) and `export_manifest()` (what
+  export and Play write as `game.ron`).
+
+#### Format versions
+
+`format` changes only when an older editor would read a newer file wrongly
+(a field removed, renamed or given another meaning). Rules derived from the
+existing fields, such as the module crate above, and optional files beside
+`project.ymer`, such as the `game.ron` template, do not change it. A new optional
+field would have to be added with a default and left out when unset, so files
+without it stay format 1. The current format is `1`.
 
 `ymer new` also creates the three directories and an empty `scenes/main.scene`.
 It does not create a `Cargo.toml` or any module code; see
@@ -173,14 +200,17 @@ Run the commands from the project directory (`new` from its parent).
 `ymer export` (`ymer_editor::export`):
 
 1. builds the module with `cargo build --release --target wasm32-unknown-unknown
-   --message-format=json` in the project root (the root must contain a
-   `Cargo.toml`), unless `--module` points at an already built `.wasm`. The
+   --message-format=json` in the module's crate directory (the project root, or
+   the parent of `game.module`'s `build/`; it must contain a `Cargo.toml`) and
+   copies the `.wasm` to `game.module`, unless `--module` points at an already
+   built `.wasm`. The
    module is the `.wasm` that cargo reports in its `compiler-artifact` message
    for the project's package, so `CARGO_TARGET_DIR`, `build.target-dir` and
    workspaces work. `export::find_module` (the only `.wasm` in
    `<root>/target/wasm32-unknown-unknown/release`) is just a fallback for an
    already built module when cargo cannot be started;
-2. writes `<out>/game.pak`: `game.ron` (generated from `project.ymer`), the
+2. writes `<out>/game.pak`: `game.ron` (from `project.ymer`, with the root
+   `game.ron` as template when there is one), the
    module, and everything under the scenes, textures and prefabs directories.
    The output is deterministic: the same inputs give the same bytes;
 3. copies the runner to `<out>/<name>` (`<name>.exe` on Windows). The name is the
@@ -291,14 +321,42 @@ builds it.
   nothing. Undo, redo and save work as for any module component.
 - The inspector tags a mod component `mod <mod-id>`; the game's use `module`,
   engine components `engine`.
-- Not done: Play in the editor does not load the project's mods, and a mod's
-  `game:` references are not checked against the game's schema.
+- Play loads the project's `mods/` the way `ymer-runner` loads `mods/` next to
+  itself (see [Play](#play-runs-the-game-like-the-runner)).
+- Not done: a mod's `game:` references are not checked against the game's schema.
+
+### Play runs the game like the runner
+
+Play exports the game (with the edited scene, saved or not) into a temporary
+`game.pak` and loads it the way `ymer-runner` does:
+
+- `game.ron` is `Project::export_manifest()`, so the root `game.ron` template's
+  presentation fields apply (texture filter, clear colour, UI font, net).
+- The project's `mods/` (folders with `mod.json` and `.pak` files) are layered
+  over the game's files with `runner::apply_mods_packs` (protected paths as in
+  the runner) and their modules load with `GameRuntime::load_with_mods`, so
+  `asset_read`, `asset_list` and `texture_id` see the same files as in the
+  exported game. Saves and mod choices stay in memory: Play never writes into
+  the project.
+- Keys reach the game: the window sends every physical key down and up as
+  `InputEvent::GameKey` with the web `KeyboardEvent.code` name (`KeyD`,
+  `ArrowLeft`; `window::game_key_code`), the same names the runner uses, and
+  `EditorState::game_key` puts it in the game's `Input`. After each step the
+  editor ends the input frame (`Input::end_frame`), so a press is reported for
+  one frame, as in the runner. The editor's own key handling still runs (a
+  shortcut such as Ctrl+S still saves).
+- While playing, the viewport looks through the game's active camera when the
+  world has one (`ViewMode::GameCamera`), so a camera that follows the player
+  looks as in the game; without a camera it keeps the editor's fitted view.
+- Not done: the game's UI (`ymer_ui`) and its clear colour are not drawn in the
+  viewport, and a key held when the window loses focus stays down until it is
+  pressed and released again.
 
 ### Code mode: editing the module's Rust source
 
 The top bar has a **Scene | Code** switch. Code mode replaces the hierarchy and
 the viewport with the module crate's source: a file list (`src/**/*.rs` of the
-project directory) on the left, tabs and a text editor with line numbers in the
+module's crate directory, see `Project::module_crate_dir`) on the left, tabs and a text editor with line numbers in the
 middle, and a **Problems** panel at the bottom. The inspector stays, so its Code
 section still works.
 
@@ -329,7 +387,8 @@ section still works.
 - Build: the **Build** button / Ctrl+B saves the dirty files, then calls the
   `BuildRunner` (`EditorGui::with_runner`; the default `CargoRunner` runs `cargo
   build --release --target wasm32-unknown-unknown --message-format=json` in the
-  project directory, blocking). `parse_cargo_json` turns the compiler messages
+  module's crate directory, blocking, and copies the `.wasm` to `game.module`;
+  `CargoRunner::with_command` replaces cargo in tests). `parse_cargo_json` turns the compiler messages
   into `Diagnostic { level, message, file, line, column }` (one-based; `file`
   relative to the crate; the summary lines "aborting due to..." are dropped).
   They fill the Problems panel and mark lines in the gutter; clicking a problem

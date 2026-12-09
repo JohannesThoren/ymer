@@ -200,8 +200,8 @@ cargo run -p ymer-runtime --bin ymer-runner -- ~/games/my-game/export/game.pak
 
 `ymer-runner [PATH]`: `PATH` is a `.pak` or a directory containing `game.ron`;
 without it, `game.pak` next to the executable is used. A project directory is not
-a game directory: it has `project.ymer`, not `game.ron`. Running a project
-directly (the editor's Play) is planned.
+a game directory: it has `project.ymer`, not `game.ron`. To run a project
+directly, open it in the editor and press Play.
 
 If the module misbehaves (a trap, running out of fuel, bad output), the runner logs
 the error once and stops stepping the module; the window stays open.
@@ -212,7 +212,9 @@ the error once and stops stepping the module; the window stays open.
 (`cargo build -p ymer-runtime`) or pass `--runner`.
 
 **`building the game module failed`**: check that the wasm target is installed
-and that the project root has a `Cargo.toml` with `crate-type = ["cdylib"]`.
+and that the module's crate has a `Cargo.toml` with `crate-type = ["cdylib"]`.
+The crate is the project root, or, when `game.module` is `<dir>/build/<name>.wasm`,
+`<dir>` (see [editor.md](editor.md#projectymer)).
 
 **`found more than one .wasm module`**: remove stale `.wasm` files from
 `target/wasm32-unknown-unknown/release/` (not `deps/`).
