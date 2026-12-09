@@ -186,6 +186,40 @@ pub trait HostApi: Send {
     }
     /// E-12: glöm förfrågan; svaret kastas när det kommer. Ett okänt id gör ingenting.
     fn http_cancel(&mut self, _id: u32) {}
+    /// E-17: alla mods som runnern hittade, som JSON-lista sorterad efter id (se
+    /// `docs/abi.md`, "Mods"). Standard: inga mods (`[]`).
+    fn mods_list(&self) -> String {
+        "[]".to_string()
+    }
+    /// E-17: antalet aktiva mods och SHA-256 över dem i id-ordning. Standard: inga mods och
+    /// [`EMPTY_MODS_DIGEST`].
+    fn mods_digest(&self) -> (u32, [u8; 32]) {
+        (0, EMPTY_MODS_DIGEST)
+    }
+    /// E-17: slå på eller av modet `id` från nästa laddning (id:t är redan kontrollerat med
+    /// [`valid_mod_id`]). 0 sparat, -1 okänt id, -6 valet kan inte sparas (standard).
+    fn mods_set_enabled(&mut self, _id: &str, _on: bool) -> i32 {
+        -6
+    }
+}
+
+/// E-17: `mods_digest` när inga mods är aktiva: SHA-256 av ingenting.
+pub const EMPTY_MODS_DIGEST: [u8; 32] = [
+    0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f, 0xb9, 0x24,
+    0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b, 0x78, 0x52, 0xb8, 0x55,
+];
+
+/// Längsta mod-id som `mods_set_enabled` tar emot, i bytes.
+pub const MAX_MOD_ID_BYTES: usize = 64;
+
+/// E-17: id-regeln för `mods_set_enabled`: 1 till 64 bytes av `a-z 0-9 _ -` (samma tecken som
+/// `mod.json` tillåter).
+pub fn valid_mod_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_MOD_ID_BYTES
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
 
 /// E-12: en HTTP-förfrågan från modulen, kontrollerad av importen (metod, adress, huvuden

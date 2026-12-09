@@ -230,6 +230,7 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
         link_scenes(linker)?;
         link_net(linker)?;
         link_http(linker)?;
+        link_mods(linker)?;
         Ok(())
     })();
     r.map_err(|e| wt(e, "linker"))
@@ -692,7 +693,14 @@ fn link_net(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
         "net_recv",
         |mut c: Caller<'_, Host>, h: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
             let peeked = c.data_mut().api.net_peek(h);
-            deliver(&mut c, peeked, |host| host.api.net_pop(h), out, cap, "net_recv")
+            deliver(
+                &mut c,
+                peeked,
+                |host| host.api.net_pop(h),
+                out,
+                cap,
+                "net_recv",
+            )
         },
     )?;
     linker.func_wrap("ymer", "net_close", |mut c: Caller<'_, Host>, h: u32| {
@@ -771,12 +779,59 @@ fn link_http(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
         "http_poll",
         |mut c: Caller<'_, Host>, id: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
             let peeked = c.data_mut().api.http_peek(id);
-            deliver(&mut c, peeked, |host| host.api.http_take(id), out, cap, "http_poll")
+            deliver(
+                &mut c,
+                peeked,
+                |host| host.api.http_take(id),
+                out,
+                cap,
+                "http_poll",
+            )
         },
     )?;
     linker.func_wrap("ymer", "http_cancel", |mut c: Caller<'_, Host>, id: u32| {
         c.data_mut().api.http_cancel(id)
     })?;
+    Ok(())
+}
+
+/// ABI-tillägg E-17: `mods_list`, `mods_digest`, `mods_set_enabled` (se `docs/abi.md`, "Mods").
+fn link_mods(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    const INVALID: i32 = -3;
+    linker.func_wrap(
+        "ymer",
+        "mods_list",
+        |mut c: Caller<'_, Host>, out: u32, cap: u32| -> wasmtime::Result<i32> {
+            let json = c.data().api.mods_list();
+            write_out(&mut c, json.as_bytes(), out, cap, "mods_list")
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "mods_digest",
+        |mut c: Caller<'_, Host>, out: u32| -> wasmtime::Result<u32> {
+            let (count, digest) = c.data().api.mods_digest();
+            put_guest(&mut c, out, &digest, "mods_digest")?;
+            Ok(count)
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "mods_set_enabled",
+        |mut c: Caller<'_, Host>, ip: u32, il: u32, on: u32| -> wasmtime::Result<i32> {
+            let Some(id) = guest_text(
+                &mut c,
+                ip,
+                il,
+                crate::host::MAX_MOD_ID_BYTES,
+                "mods_set_enabled",
+            )?
+            .filter(|id| crate::host::valid_mod_id(id)) else {
+                return Ok(INVALID);
+            };
+            Ok(c.data_mut().api.mods_set_enabled(&id, on != 0))
+        },
+    )?;
     Ok(())
 }
 
