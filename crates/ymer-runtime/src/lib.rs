@@ -30,6 +30,7 @@ pub mod game_runtime;
 pub mod game_ui;
 pub mod manifest;
 pub mod mods;
+pub mod presentation;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runner;
 pub mod screenshot;
@@ -57,6 +58,12 @@ pub struct AppConfig {
     pub title: String,
     pub width: u32,
     pub height: u32,
+    /// Om fönstret får ändra storlek.
+    pub resizable: bool,
+    /// Hur renderaren samplar texturer.
+    pub texture_filter: ymer_render::TextureFilter,
+    /// Bakgrundsfärgen; `None` behåller renderlistans egen.
+    pub clear_color: Option<ymer_core::Color>,
 }
 
 impl Default for AppConfig {
@@ -65,12 +72,15 @@ impl Default for AppConfig {
             title: "engine".into(),
             width: 1280,
             height: 720,
+            resizable: true,
+            texture_filter: ymer_render::TextureFilter::default(),
+            clear_color: None,
         }
     }
 }
 
-/// Typsnittet för gränssnitt som motorn själv ritar (debugkonsolen) när spelet inte gav något.
-const DEFAULT_FONT: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
+// Typsnittet för gränssnitt som motorn själv ritar (debugkonsolen) när spelet inte gav något.
+use presentation::DEFAULT_FONT;
 
 type SetupFn = Box<dyn FnOnce(&mut World, &mut Renderer, &mut Assets)>;
 
@@ -181,11 +191,10 @@ impl App {
             world.insert_resource(ymer_core::Gravity::default());
         }
         // En modul med `ymer_ui` ritas av fönstrets dokumentvärd; ett eget `with_document` vinner.
+        // Typsnittet är spelets `ui_font` om manifestet anger ett (E-4).
         if game.module().has_ui() && self.doc_host.is_none() {
-            self.doc_host = Some(doc_host::DocHost::new(
-                DEFAULT_FONT.to_vec(),
-                Box::new(game.ui_view()),
-            ));
+            let font = presentation::ui_font_bytes(game.manifest(), game.source().as_ref());
+            self.doc_host = Some(doc_host::DocHost::new(font, Box::new(game.ui_view())));
         }
         self.game = Some(game);
         self
@@ -273,6 +282,7 @@ impl App {
 
     /// Det som sker när renderaren finns: assets, setup och (native) UI.
     fn finish_init(&mut self, window: Arc<Window>, mut renderer: Renderer) {
+        renderer.set_texture_filter(self.config.texture_filter);
         self.assets = Assets::new(&mut renderer);
         // Ett spel läser sina texturer och modeller ur paketet, före allt annat.
         #[cfg(not(target_arch = "wasm32"))]
@@ -336,7 +346,8 @@ impl ApplicationHandler<AppEvent> for App {
 
         let attributes = Window::default_attributes()
             .with_title(self.config.title.clone())
-            .with_inner_size(LogicalSize::new(self.config.width, self.config.height));
+            .with_inner_size(LogicalSize::new(self.config.width, self.config.height))
+            .with_resizable(self.config.resizable);
         #[cfg(target_arch = "wasm32")]
         let attributes = {
             use winit::platform::web::WindowAttributesExtWebSys;
@@ -491,6 +502,9 @@ impl ApplicationHandler<AppEvent> for App {
 
                     let mut list =
                         build_render_list(world!(self), renderer.aspect_ratio(), &self.assets);
+                    if let Some(clear) = self.config.clear_color {
+                        list.clear_color = clear;
+                    }
                     if let Some(host) = &mut self.doc_host {
                         let scale = self
                             .window

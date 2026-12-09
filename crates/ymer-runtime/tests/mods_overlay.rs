@@ -129,12 +129,7 @@ fn protected_files_cannot_be_shadowed() {
 
 #[test]
 fn protected_paths_are_the_manifest_and_the_module() {
-    let m = ymer_runtime::manifest::GameManifest {
-        format: 1,
-        name: "G".into(),
-        module: "bin/g.wasm".into(),
-        start_scene: "s".into(),
-    };
+    let m = ymer_runtime::manifest::GameManifest::new("G", "bin/g.wasm", "s");
     let p = protected_paths(&m);
     assert!(p.contains(&"game.ron".to_string()));
     assert!(p.contains(&"bin/g.wasm".to_string()));

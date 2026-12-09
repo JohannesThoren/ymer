@@ -73,16 +73,16 @@ OPTIONS:
             &exe,
             &game.manifest().name,
         ));
-        let title = game.manifest().name.clone();
-        log::info!("game: {title}, start scene {}", game.manifest().start_scene);
+        log::info!(
+            "game: {}, start scene {}",
+            game.manifest().name,
+            game.manifest().start_scene
+        );
 
-        App::new(AppConfig {
-            title,
-            width: 1280,
-            height: 720,
-        })
-        .with_game(game)
-        .run()
+        // Fönster, texturfilter, bakgrund och UI-typsnitt kommer ur game.ron (E-4).
+        App::new(AppConfig::for_game(game.manifest()))
+            .with_game(game)
+            .run()
     }
 }
 

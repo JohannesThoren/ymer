@@ -34,7 +34,8 @@
 
 `GameRuntime::load(source)` takes an `AssetSource` (loose files or a `.pak`) and:
 
-1. reads and validates `game.ron` (`format`, `name`, `module`, `start_scene`);
+1. reads and validates `game.ron` (`format`, `name`, `module`, `start_scene`,
+   and the optional presentation fields below);
 2. reads the module named by `module` and loads it with wasmtime, checking
    `ymer_abi_version` and calling `ymer_describe`;
 3. builds a `TypeRegistry` with the built-in types plus one dynamic type per
@@ -43,6 +44,40 @@
 
 The runner, headless tests and (in the future) the editor's Play use this same
 path.
+
+### Presentation in `game.ron`
+
+Optional fields, each with a default, so an older `game.ron` reads as before and
+`format` stays 1. Defaults are not written back by `to_ron`. Unknown fields are
+errors (also inside `window`).
+
+```ron
+GameManifest(
+    format: 1,
+    name: "Askr",
+    module: "game.wasm",
+    start_scene: "scenes/main.scene",
+    // all optional:
+    window: (title: "Askr", width: 1280, height: 720, resizable: true),
+    texture_filter: Nearest,              // Linear (default) or Nearest (pixel art)
+    clear_color: (r: 0.02, g: 0.02, b: 0.03, a: 1.0), // linear RGBA
+    ui_font: Some("fonts/ui.ttf"),        // TTF/OTF in the game package
+)
+```
+
+| Field | Default | Used by |
+|---|---|---|
+| `window.title` | `""`: the game's `name` | runner window (`AppConfig::for_game`) |
+| `window.width`, `window.height` | 1280, 720 (logical points, must be > 0) | runner window |
+| `window.resizable` | `true` | runner window |
+| `texture_filter` | `Linear` | wgpu sampler (`Renderer::set_texture_filter`) |
+| `clear_color` | the renderer's default, `(0.02, 0.02, 0.03, 1.0)` | every frame's `RenderList` |
+| `ui_font` | `None`: the engine font (DejaVu Sans) | the module's UI in the window |
+
+Every window field can be left out on its own (`window: (height: 600)`).
+`ui_font` is read through the game's `AssetSource` (mods layered on top can
+replace it); a file that is missing or not a font is logged as an error and the
+engine font is used, so the game still starts.
 
 ## Frame
 

@@ -209,12 +209,7 @@ impl Project {
             .filter(|name| !name.is_empty())
             .unwrap_or("game.wasm")
             .to_string();
-        GameManifest {
-            format: ymer_runtime::manifest::SUPPORTED_FORMAT,
-            name: self.name.clone(),
-            module,
-            start_scene: self.start_scene.clone(),
-        }
+        GameManifest::new(self.name.clone(), module, self.start_scene.clone())
     }
 }
 
