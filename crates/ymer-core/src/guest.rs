@@ -1134,6 +1134,12 @@ mod host {
         #[link_name = "asset_list"]
         pub fn ymer_asset_list(prefix_ptr: u32, prefix_len: u32, out_ptr: u32, out_cap: u32)
         -> i32;
+        #[link_name = "launch_arg"]
+        pub fn ymer_launch_arg(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32;
+        #[link_name = "unix_seconds"]
+        pub fn ymer_unix_seconds() -> u64;
+        #[link_name = "platform"]
+        pub fn ymer_platform() -> u32;
     }
 }
 
@@ -1236,6 +1242,58 @@ pub fn mouse_down(button: MouseButton) -> bool {
     return test_host::with(|h| h.mouse_buttons.contains(&button));
 }
 
+/// E-18: startargumentet `key` (runnerns `--key värde`, webbens `?key=värde`); `Some("")` för
+/// en flagga utan värde, `None` om det saknas eller nyckeln är ogiltig.
+pub fn launch_arg(key: &str) -> Option<String> {
+    let bytes = assets::fetch(|out| {
+        #[cfg(target_arch = "wasm32")]
+        return unsafe {
+            host::ymer_launch_arg(
+                key.as_ptr() as usize as u32,
+                key.len() as u32,
+                out.as_mut_ptr() as usize as u32,
+                out.len() as u32,
+            )
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        test_host::launch_arg(key, out)
+    })?;
+    String::from_utf8(bytes).ok()
+}
+
+/// E-18: väggklockan i hela sekunder sedan 1970-01-01 UTC (till skillnad från
+/// [`time_seconds`], som är speltid). 0 om värden inte vet.
+pub fn unix_seconds() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { host::ymer_unix_seconds() };
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::with(|h| h.unix_seconds);
+}
+
+/// E-18: var spelet körs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    /// Värden sa inget (kod 0, eller en okänd kod).
+    Unknown,
+    /// Fönster på Windows, macOS eller Linux, eller headless (kod 1).
+    Native,
+    /// Webbläsaren (kod 2).
+    Web,
+}
+
+/// E-18: plattformen spelet körs på.
+pub fn platform() -> Platform {
+    #[cfg(target_arch = "wasm32")]
+    let code = unsafe { host::ymer_platform() };
+    #[cfg(not(target_arch = "wasm32"))]
+    let code = test_host::with(|h| h.platform);
+    match code {
+        1 => Platform::Native,
+        2 => Platform::Web,
+        _ => Platform::Unknown,
+    }
+}
+
 /// Värdens svar på native, per tråd, så att modulers enhetstester kan köras utan wasm.
 /// `reset()` först i varje test; testtrådar delar inte tillstånd men återanvänds ibland.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1259,6 +1317,12 @@ pub mod test_host {
         pub assets: std::collections::BTreeMap<String, Vec<u8>>,
         /// Texturnamn i den ordning `texture_id` gav ut dem (handtag = position + 1).
         pub textures: Vec<String>,
+        /// E-18: startargumenten (`launch_arg`).
+        pub launch_args: std::collections::BTreeMap<String, String>,
+        /// E-18: `unix_seconds`.
+        pub unix_seconds: u64,
+        /// E-18: plattformskoden (`platform`): 0 okänd, 1 native, 2 webb.
+        pub platform: u32,
         next_random: usize,
     }
 
@@ -1334,6 +1398,23 @@ pub mod test_host {
             }
             h.textures.push(name.to_string());
             h.textures.len() as u32
+        })
+    }
+
+    /// Som värdens `launch_arg`: längd, -1 saknas, -2 för litet, -3 ogiltig nyckel.
+    pub(super) fn launch_arg(key: &str, out: &mut [u8]) -> i32 {
+        let valid = !key.is_empty()
+            && key.len() <= 64
+            && !key.starts_with(['-', '.'])
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+        if !valid {
+            return -3;
+        }
+        with(|h| match h.launch_args.get(key) {
+            None => -1,
+            Some(v) => copy_out(v.as_bytes(), out),
         })
     }
 

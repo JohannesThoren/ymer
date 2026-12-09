@@ -6,10 +6,9 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use std::path::PathBuf;
-
     use anyhow::Context;
     use ymer_runtime::game_runtime::{GameRuntime, ModState};
+    use ymer_runtime::launch::{RunnerArgs, parse_runner_args};
     use ymer_runtime::runner::{DEFAULT_ARCHIVE, apply_mods_packs, exe_dir, resolve_source};
     use ymer_runtime::{App, AppConfig};
 
@@ -17,7 +16,7 @@ mod native {
 ymer-runner: run a Ymer game
 
 USAGE:
-    ymer-runner [--no-mods] [PATH]
+    ymer-runner [--no-mods] [PATH] [--KEY VALUE | --KEY=VALUE | --KEY]...
 
 ARGS:
     PATH    a .pak archive, or a directory containing game.ron (loose files).
@@ -29,36 +28,37 @@ ARGS:
 OPTIONS:
     --no-mods     do not load mods
     -h, --help    print this help
+
+GAME ARGUMENTS:
+    Every other --KEY is passed to the game (its module reads them with
+    launch_arg). --KEY takes the next argument as its value unless that one
+    starts with --; write --KEY= for an empty value before PATH.
 ";
 
     pub fn main() {
-        let mut args: Vec<_> = std::env::args_os().skip(1).collect();
-        let no_mods = args.iter().any(|a| a == "--no-mods");
-        args.retain(|a| a != "--no-mods");
-        let mut args = args.into_iter();
-        let first = args.next();
-        if let Some(a) = &first
-            && (a == "-h" || a == "--help")
-        {
+        let args = match parse_runner_args(std::env::args_os().skip(1)) {
+            Ok(args) => args,
+            Err(err) => {
+                eprintln!("error: {err:#}\n\n{HELP}");
+                std::process::exit(2);
+            }
+        };
+        if args.help {
             print!("{HELP}");
             return;
         }
-        if args.next().is_some() {
-            eprintln!("error: too many arguments\n\n{HELP}");
-            std::process::exit(2);
-        }
-        if let Err(err) = run(first.map(PathBuf::from), no_mods) {
+        if let Err(err) = run(args) {
             eprintln!("error: {err:#}");
             std::process::exit(1);
         }
     }
 
-    fn run(arg: Option<PathBuf>, no_mods: bool) -> anyhow::Result<()> {
+    fn run(args: RunnerArgs) -> anyhow::Result<()> {
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
         let exe = exe_dir();
-        let (source, label) = resolve_source(arg.as_deref(), &exe)?;
-        let (source, mods) = apply_mods_packs(source, &exe, no_mods)?;
+        let (source, label) = resolve_source(args.path.as_deref(), &exe)?;
+        let (source, mods) = apply_mods_packs(source, &exe, args.no_mods)?;
         log::info!("loading from {label} (default archive name: {DEFAULT_ARCHIVE})");
 
         let mut game =
@@ -69,6 +69,7 @@ OPTIONS:
                 ModState::Disabled(why) => log::error!("{why}"),
             }
         }
+        game.set_launch_args(args.launch);
         game.set_storage(ymer_runtime::runner::open_storage(
             &exe,
             &game.manifest().name,

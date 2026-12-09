@@ -225,6 +225,7 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
         link_storage(linker)?;
         link_assets(linker)?;
         link_textures(linker)?;
+        link_launch(linker)?;
         Ok(())
     })();
     r.map_err(|e| wt(e, "linker"))
@@ -420,6 +421,40 @@ fn link_textures(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             Ok(c.data_mut().api.texture_id(&name))
         },
     )?;
+    Ok(())
+}
+
+/// ABI-tillägg E-18: `launch_arg`, `unix_seconds`, `platform` (se `docs/abi.md`).
+fn link_launch(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    const MISSING: i32 = -1;
+    const INVALID: i32 = -3;
+    linker.func_wrap(
+        "ymer",
+        "launch_arg",
+        |mut c: Caller<'_, Host>, kp: u32, kl: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+            // Längden kontrolleras före kopieringen.
+            if kl as usize > crate::host::MAX_LAUNCH_KEY_BYTES {
+                return Ok(INVALID);
+            }
+            let bytes = guest_bytes(&mut c, kp, kl, "launch_arg")?;
+            let Some(key) = String::from_utf8(bytes)
+                .ok()
+                .filter(|k| crate::host::valid_launch_key(k))
+            else {
+                return Ok(INVALID);
+            };
+            let Some(value) = c.data().api.launch_arg(&key) else {
+                return Ok(MISSING);
+            };
+            write_out(&mut c, value.as_bytes(), out, cap, "launch_arg")
+        },
+    )?;
+    linker.func_wrap("ymer", "unix_seconds", |c: Caller<'_, Host>| -> u64 {
+        c.data().api.unix_seconds()
+    })?;
+    linker.func_wrap("ymer", "platform", |c: Caller<'_, Host>| -> u32 {
+        c.data().api.platform()
+    })?;
     Ok(())
 }
 

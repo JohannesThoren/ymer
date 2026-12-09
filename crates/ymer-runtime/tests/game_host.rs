@@ -62,6 +62,9 @@ fn module(body: &str) -> Vec<u8> {
   (import "ymer" "key_pressed" (func $key_pressed (param i32) (result i32)))
   (import "ymer" "mouse_position" (func $mouse_pos (param i32)))
   (import "ymer" "mouse_down" (func $mouse_down (param i32) (result i32)))
+  (import "ymer" "launch_arg" (func $arg (param i32 i32 i32 i32) (result i32)))
+  (import "ymer" "unix_seconds" (func $unix (result i64)))
+  (import "ymer" "platform" (func $platform (result i32)))
   (memory (export "memory") 2)
   (global $heap (mut i32) (i32.const 4096))
   (data (i32.const 1024) "{json_esc}")
@@ -223,4 +226,63 @@ fn unknown_key_code_is_never_down() {
     let mut rt = runtime(module(&body));
     rt.step(0.016).unwrap();
     assert_eq!(probe(&mut rt)[0], 0);
+}
+
+/// Writes `bytes` at `addr` with one `i32.store8` per byte.
+fn put_bytes(addr: u32, bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            format!(
+                "(i32.store8 (i32.const {}) (i32.const {b}))",
+                addr + i as u32
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn launch_args_unix_seconds_and_platform_reach_the_module() {
+    use ymer_runtime::launch::LaunchArgs;
+    // a = launch_arg("level") length, b = its first byte, c = unix_seconds (low 32 bits),
+    // d = platform.
+    let body = [
+        put_bytes(3000, b"level"),
+        store(
+            0,
+            "(call $arg (i32.const 3000) (i32.const 5) (i32.const 3100) (i32.const 64))",
+        ),
+        store(1, "(i32.load8_u (i32.const 3100))"),
+        store(2, "(i32.wrap_i64 (call $unix))"),
+        store(3, "(call $platform)"),
+    ]
+    .join("\n");
+    let mut rt = runtime(module(&body));
+    rt.step(0.016).unwrap();
+    assert_eq!(probe(&mut rt)[0] as i32, -1, "no launch args by default");
+
+    let mut args = LaunchArgs::default();
+    args.set("level", "forest-2").unwrap();
+    rt.set_launch_args(args);
+    assert_eq!(rt.launch_args().get("level"), Some("forest-2"));
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    rt.step(0.016).unwrap();
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let p = probe(&mut rt);
+    assert_eq!(p[0], 8);
+    assert_eq!(p[1], u32::from(b'f'));
+    assert!(
+        (before as u32..=after as u32).contains(&p[2]),
+        "unix_seconds {} not in {before}..={after}",
+        p[2]
+    );
+    assert_eq!(p[3], ymer_script::PLATFORM_NATIVE);
 }

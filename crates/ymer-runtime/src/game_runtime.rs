@@ -26,6 +26,7 @@ use ymer_script::{
 use ymer_ui::Document;
 
 use crate::game_ui::{GameUiView, SharedUi, UiShared, lock, parse_ui_tree};
+use crate::launch::LaunchArgs;
 use crate::manifest::{GameManifest, MANIFEST_FILE};
 use crate::storage::{MemoryStorage, Storage};
 
@@ -317,6 +318,10 @@ struct FrameHost {
     source: Arc<dyn AssetSource>,
     /// E-1: texturhandtagen (samma tabell som kolumnen `SpriteTexture` använder).
     textures: SharedTextures,
+    /// E-18: startargumenten.
+    launch: Arc<LaunchArgs>,
+    /// E-18: väggklockan vid bildrutans början.
+    unix_seconds: u64,
 }
 
 impl FrameHost {
@@ -372,6 +377,15 @@ impl HostApi for FrameHost {
         storage_lock(&self.storage)
             .remove(&key)
             .map_err(|e| fault(&e))
+    }
+    fn launch_arg(&self, key: &str) -> Option<String> {
+        self.launch.get(key).map(str::to_string)
+    }
+    fn unix_seconds(&self) -> u64 {
+        self.unix_seconds
+    }
+    fn platform(&self) -> u32 {
+        ymer_script::PLATFORM_NATIVE
     }
     fn time_seconds(&self) -> f64 {
         self.time
@@ -512,6 +526,8 @@ pub struct GameRuntime {
     mod_reports: Vec<ModLoadReport>,
     /// Stabila entitets-id:n som modulerna ser (delas av spelets och modernas moduler).
     ids: AbiIds,
+    /// E-18: startargumenten (`launch_arg`).
+    launch: Arc<LaunchArgs>,
 }
 
 /// Läget för en modmodul.
@@ -589,6 +605,7 @@ impl GameRuntime {
             mods: Vec::new(),
             mod_reports: Vec::new(),
             ids: AbiIds::default(),
+            launch: Arc::new(LaunchArgs::default()),
         };
         runtime.load_mods(mods);
 
@@ -799,6 +816,17 @@ impl GameRuntime {
         Ok(())
     }
 
+    /// E-18: startargumenten som modulen läser med `launch_arg` (runnern ger kommandoradens
+    /// `--nyckel värde`). Gäller från nästa `step`. Standard: inga.
+    pub fn set_launch_args(&mut self, args: LaunchArgs) {
+        self.launch = Arc::new(args);
+    }
+
+    /// Startargumenten (se [`GameRuntime::set_launch_args`]).
+    pub fn launch_args(&self) -> &LaunchArgs {
+        &self.launch
+    }
+
     /// Sätter fröet för `random_u32`. Samma frö ger samma talföljd, så en körning kan spelas om.
     pub fn set_seed(&mut self, seed: u64) {
         self.rng.store(seed, Ordering::Relaxed);
@@ -853,6 +881,9 @@ impl GameRuntime {
         let time = f64::from(self.world.resource::<Time>().elapsed_seconds());
         let input = self.world.resource::<Input>().clone();
         let textures = Arc::clone(&self.ids.textures);
+        let unix_seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
         let host = |key_prefix: Option<String>| FrameHost {
             time,
             delta: dt,
@@ -862,6 +893,8 @@ impl GameRuntime {
             key_prefix,
             source: Arc::clone(&self.source),
             textures: Arc::clone(&textures),
+            launch: Arc::clone(&self.launch),
+            unix_seconds,
         };
         self.ids.prune(&self.world);
         self.module.set_host(Box::new(host(None)));

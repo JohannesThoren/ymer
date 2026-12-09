@@ -91,6 +91,40 @@ pub trait HostApi: Send {
     fn asset_list(&self, _prefix: &str) -> Vec<String> {
         Vec::new()
     }
+    /// E-18: startargumentet `key` (kommandoradens `--key värde`); `Some("")` för en flagga
+    /// utan värde. Nyckeln är redan kontrollerad med [`valid_launch_key`]. Standard: inga.
+    fn launch_arg(&self, _key: &str) -> Option<String> {
+        None
+    }
+    /// E-18: väggklockan i hela sekunder sedan 1970-01-01 UTC. Standard: 0.
+    fn unix_seconds(&self) -> u64 {
+        0
+    }
+    /// E-18: [`PLATFORM_NATIVE`], [`PLATFORM_WEB`] eller [`PLATFORM_UNKNOWN`] (standard).
+    fn platform(&self) -> u32 {
+        PLATFORM_UNKNOWN
+    }
+}
+
+/// `platform()`: värden har inte sagt vilken plattform den är.
+pub const PLATFORM_UNKNOWN: u32 = 0;
+/// `platform()`: native (fönster på Windows, macOS eller Linux, eller headless).
+pub const PLATFORM_NATIVE: u32 = 1;
+/// `platform()`: webbläsaren.
+pub const PLATFORM_WEB: u32 = 2;
+
+/// Längsta nyckel som `launch_arg` tar emot, i bytes.
+pub const MAX_LAUNCH_KEY_BYTES: usize = 64;
+
+/// Nyckelregeln för `launch_arg` (se `docs/abi.md`): 1 till 64 bytes av `A-Z a-z 0-9 _ - .`,
+/// inte först `-` eller `.`. Runnerns `--nyckel` följer samma regel.
+pub fn valid_launch_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_LAUNCH_KEY_BYTES
+        && !key.starts_with(['-', '.'])
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
 /// Längsta sökväg som `asset_*`-importerna tar emot, i bytes.

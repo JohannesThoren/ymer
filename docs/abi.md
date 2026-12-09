@@ -1,4 +1,4 @@
-# Module ABI v1 (host imports v2, storage, game files)
+# Module ABI v1 (host imports v2, storage, game files, launch arguments)
 
 How the runtime (`GameRuntime`) talks to a game module: Rust compiled to
 `wasm32-unknown-unknown`. The runtime owns the world; the module owns the rules.
@@ -335,6 +335,9 @@ size `[120, 10]`, background `#00000080`, radius 2.
 | `asset_read` | `(path_ptr: u32, path_len: u32, out_ptr: u32, out_cap: u32) -> i32` | Reads a file of the game (mods on top). See "Game files". |
 | `asset_exists` | `(path_ptr: u32, path_len: u32) -> i32` | 1 if the file exists, 0 if not. See "Game files". |
 | `asset_list` | `(prefix_ptr: u32, prefix_len: u32, out_ptr: u32, out_cap: u32) -> i32` | The files whose path starts with a prefix. See "Game files". |
+| `launch_arg` | `(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32` | A launch argument's value. See "Launch arguments, wall clock and platform". |
+| `unix_seconds` | `() -> u64` | Wall clock: whole seconds since 1970-01-01 UTC, unlike `time_seconds` (game time). |
+| `platform` | `() -> u32` | 0 unknown, 1 native (window or headless), 2 web. |
 
 `GameRuntime::step(dt)` advances the `Time` resource by `dt` itself, then takes the snapshot, so
 `time_seconds` includes the current frame's `dt`. A host that ticks `Time` from the wall clock
@@ -400,6 +403,28 @@ lists `levels/lava.json` too).
 `out_cap = 0` is a size query, as for `storage_read`. Bytes copied in either direction cost fuel
 (1 per byte); a pointer range outside the module's memory traps. A host without files (a
 `GameModule` with no host set) answers `-1`, `0` and an empty list.
+
+### Launch arguments, wall clock and platform
+
+E-18, additive. `launch_arg` returns the value of a launch argument: on the command line
+`ymer-runner [PATH] --level forest-2 --name=Åsa --debug`, on the web the page's
+`?level=forest-2&debug` (`LaunchArgs::from_query`). A `--key` takes the next argument as its
+value unless that one starts with `--` or there is none: then the value is empty (a flag). The
+last value of a repeated key wins; the runner's own `--no-mods` and `--help` are never game
+arguments. Host side: `GameRuntime::set_launch_args` (tests set them this way),
+`ymer_runtime::launch::{LaunchArgs, parse_runner_args}`. Guest side: `guest::launch_arg(key)`,
+`guest::unix_seconds()`, `guest::platform()`.
+
+Keys are 1 to 64 bytes of `A-Z a-z 0-9 _ - .`, not starting with `-` or `.` (the runner refuses
+other keys at start). Return codes: the value's length in bytes (written to `out_ptr`; `0` for a
+flag), `-1` no such argument, `-2` larger than `out_cap` (nothing written; `out_cap = 0` is a
+size query as for `storage_read`), `-3` invalid key (checked before any copy). Bytes copied cost
+fuel; a pointer range outside the module's memory traps.
+
+`unix_seconds` and `platform` are part of the frame snapshot: every system in a frame sees the
+same `unix_seconds`. Use it for timestamps on saves, never for game logic that must replay
+(`time_seconds` and `random_u32` are reproducible, the wall clock is not). A host that does not
+know answers `0` to both.
 
 A module may declare one linear memory, at most 4 tables of at most 100000 elements in total
 each, and is instantiated once; more is refused at load.

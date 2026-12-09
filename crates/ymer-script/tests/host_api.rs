@@ -176,3 +176,109 @@ fn host_can_be_replaced_between_calls() {
     m.set_host(Box::new(Mock { next: 10 }));
     assert_eq!(u32_at(&run(&mut m), 3), 11000);
 }
+
+// ------------------------------------------------------------ E-18: launch_arg, unix_seconds, platform
+
+const E18_IMPORTS: &str = r#"
+  (import "ymer" "launch_arg" (func $arg (param i32 i32 i32 i32) (result i32)))
+  (import "ymer" "unix_seconds" (func $unix (result i64)))
+  (import "ymer" "platform" (func $platform (result i32)))"#;
+
+/// Writes `bytes` at `addr` with one `i32.store8` per byte (the probe has no data segments).
+fn put_bytes(addr: u32, bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            format!(
+                "(i32.store8 (i32.const {}) (i32.const {b}))",
+                addr + i as u32
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct Launch;
+
+impl HostApi for Launch {
+    fn launch_arg(&self, key: &str) -> Option<String> {
+        match key {
+            "level" => Some("forest-2".into()),
+            "flag" => Some(String::new()),
+            _ => None,
+        }
+    }
+    fn unix_seconds(&self) -> u64 {
+        1_765_000_000
+    }
+    fn platform(&self) -> u32 {
+        ymer_script::PLATFORM_NATIVE
+    }
+}
+
+/// Keys: 3000 "level" (5), 3010 "flag" (4), 3020 "nope" (4), 3030 "a b" (3, invalid),
+/// 3040 "-x" (2, invalid). Values are read into 3100.
+fn e18_body() -> String {
+    [
+        put_bytes(3000, b"level"),
+        put_bytes(3010, b"flag"),
+        put_bytes(3020, b"nope"),
+        put_bytes(3030, b"a b"),
+        put_bytes(3040, b"-x"),
+        // slot 0: read "level" into 3100 (cap 64); slot 1: first byte; slot 2: size query;
+        // slot 3: cap 3 (too small); slot 4: "flag" (empty value); slot 5: missing; slot 6:
+        // invalid key; slot 7: key starting with '-'; slots 8-9: unix_seconds; slot 10: platform.
+        "(i32.store (local.get $a) (call $arg (i32.const 3000) (i32.const 5) (i32.const 3100) (i32.const 64)))".into(),
+        "(i32.store (i32.add (local.get $a) (i32.const 4)) (i32.load8_u (i32.const 3100)))".into(),
+        "(i32.store (i32.add (local.get $a) (i32.const 8)) (call $arg (i32.const 3000) (i32.const 5) (i32.const 0) (i32.const 0)))".into(),
+        "(i32.store (i32.add (local.get $a) (i32.const 12)) (call $arg (i32.const 3000) (i32.const 5) (i32.const 3200) (i32.const 3)))".into(),
+        "(i32.store (i32.add (local.get $a) (i32.const 16)) (call $arg (i32.const 3010) (i32.const 4) (i32.const 3200) (i32.const 8)))".into(),
+        "(i32.store (i32.add (local.get $a) (i32.const 20)) (call $arg (i32.const 3020) (i32.const 4) (i32.const 3200) (i32.const 8)))".into(),
+        "(i32.store (i32.add (local.get $a) (i32.const 24)) (call $arg (i32.const 3030) (i32.const 3) (i32.const 3200) (i32.const 8)))".into(),
+        "(i32.store (i32.add (local.get $a) (i32.const 28)) (call $arg (i32.const 3040) (i32.const 2) (i32.const 3200) (i32.const 8)))".into(),
+        "(i64.store (i32.add (local.get $a) (i32.const 32)) (call $unix))".into(),
+        "(i32.store (i32.add (local.get $a) (i32.const 40)) (call $platform))".into(),
+    ]
+    .join("\n")
+}
+
+#[test]
+fn launch_arg_unix_seconds_and_platform_forward_to_the_host() {
+    let mut m = GameModule::load(&probe(E18_IMPORTS, &e18_body())).unwrap();
+    m.set_host(Box::new(Launch));
+    let p = run(&mut m);
+    let i = |slot| u32_at(&p, slot) as i32;
+    assert_eq!(i(0), 8, "len of forest-2");
+    assert_eq!(i(1), i32::from(b'f'));
+    assert_eq!(i(2), 8, "size query");
+    assert_eq!(i(3), -2, "cap too small");
+    assert_eq!(i(4), 0, "a flag without a value is an empty value");
+    assert_eq!(i(5), -1, "missing key");
+    assert_eq!(i(6), -3, "invalid key");
+    assert_eq!(i(7), -3, "a key may not start with '-'");
+    let unix = u64::from_le_bytes(p[32..40].try_into().unwrap());
+    assert_eq!(unix, 1_765_000_000);
+    assert_eq!(u32_at(&p, 10), ymer_script::PLATFORM_NATIVE);
+}
+
+#[test]
+fn e18_imports_without_a_host_are_neutral() {
+    let mut m = GameModule::load(&probe(E18_IMPORTS, &e18_body())).unwrap();
+    let p = run(&mut m);
+    assert_eq!(u32_at(&p, 0) as i32, -1, "no launch args");
+    assert_eq!(u64::from_le_bytes(p[32..40].try_into().unwrap()), 0);
+    assert_eq!(u32_at(&p, 10), ymer_script::PLATFORM_UNKNOWN);
+}
+
+#[test]
+fn launch_arg_key_outside_memory_traps() {
+    let body =
+        "(drop (call $arg (i32.const 0xFFFFFFF0) (i32.const 8) (i32.const 0) (i32.const 0)))";
+    let mut m = GameModule::load(&probe(E18_IMPORTS, body)).unwrap();
+    m.set_host(Box::new(Launch));
+    let mut b = RowsBuilder::new();
+    b.push(0, &[0u8; 48]).unwrap();
+    let err = m.run_system(0, 0.0, &b.finish()).unwrap_err();
+    assert!(format!("{err:#}").contains("launch_arg"), "{err:#}");
+}

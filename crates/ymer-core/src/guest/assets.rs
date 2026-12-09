@@ -45,7 +45,7 @@ fn raw_list(prefix: &str, out: &mut [u8]) -> i32 {
 }
 
 /// Calls `raw` with a growing buffer until the answer fits (`-2` then a size query).
-fn fetch(raw: impl Fn(&mut [u8]) -> i32) -> Option<Vec<u8>> {
+pub(crate) fn fetch(raw: impl Fn(&mut [u8]) -> i32) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; 1024];
     let mut n = raw(&mut buf);
     if n == -2 {

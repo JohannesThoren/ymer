@@ -30,6 +30,7 @@ mod game_render;
 pub mod game_runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod game_ui;
+pub mod launch;
 pub mod manifest;
 pub mod mods;
 pub mod presentation;

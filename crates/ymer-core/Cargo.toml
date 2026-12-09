@@ -30,3 +30,7 @@ required-features = ["guest"]
 [[test]]
 name = "guest_entity"
 required-features = ["guest"]
+
+[[test]]
+name = "guest_host"
+required-features = ["guest"]

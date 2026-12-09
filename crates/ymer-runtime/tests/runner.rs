@@ -73,3 +73,74 @@ fn missing_path_and_corrupt_pak_are_errors() {
     );
     assert!(err.contains("bad.pak"), "{err}");
 }
+
+// ------------------------------------------------------------ E-18: launch arguments
+
+use std::ffi::OsString;
+use ymer_runtime::launch::{LaunchArgs, RunnerArgs, parse_runner_args};
+
+fn parse(args: &[&str]) -> anyhow::Result<RunnerArgs> {
+    parse_runner_args(args.iter().map(OsString::from))
+}
+
+#[test]
+fn runner_args_split_path_runner_flags_and_game_args() {
+    let a = parse(&[
+        "--level",
+        "forest-2",
+        "game/",
+        "--fullscreen",
+        "--name=Åsa",
+        "--no-mods",
+    ])
+    .unwrap();
+    assert_eq!(a.path.as_deref(), Some(Path::new("game/")));
+    assert!(a.no_mods);
+    assert!(!a.help);
+    assert_eq!(a.launch.get("level"), Some("forest-2"));
+    assert_eq!(
+        a.launch.get("fullscreen"),
+        Some(""),
+        "a flag before another --key"
+    );
+    assert_eq!(a.launch.get("name"), Some("Åsa"));
+    assert_eq!(
+        a.launch.get("no-mods"),
+        None,
+        "the runner's own flag is not a game arg"
+    );
+    assert_eq!(a.launch.get("missing"), None);
+}
+
+#[test]
+fn runner_args_last_value_wins_and_a_trailing_flag_is_empty() {
+    let a = parse(&["--seed", "1", "--seed=2", "--debug"]).unwrap();
+    assert_eq!(a.path, None);
+    assert_eq!(a.launch.get("seed"), Some("2"));
+    assert_eq!(a.launch.get("debug"), Some(""));
+}
+
+#[test]
+fn runner_args_errors() {
+    let err = parse(&["a", "b"]).unwrap_err().to_string();
+    assert!(err.contains("too many"), "{err}");
+    let err = parse(&["--bad key", "x"]).unwrap_err().to_string();
+    assert!(err.contains("bad key"), "{err}");
+    let err = parse(&["-x"]).unwrap_err().to_string();
+    assert!(err.contains("-x"), "{err}");
+    assert!(parse(&["--help"]).unwrap().help);
+    assert!(parse(&["-h"]).unwrap().help);
+}
+
+#[test]
+fn launch_args_from_a_query_string() {
+    let a = LaunchArgs::from_query("?level=forest%2D2&name=%C3%85sa+B&flag&bad%20key=1");
+    assert_eq!(a.get("level"), Some("forest-2"));
+    assert_eq!(a.get("name"), Some("Åsa B"));
+    assert_eq!(a.get("flag"), Some(""));
+    assert_eq!(a.get("bad key"), None, "invalid keys are dropped");
+    let mut b = LaunchArgs::default();
+    b.set("x", "1").unwrap();
+    assert!(b.set("-x", "1").is_err());
+    assert_eq!(b.get("x"), Some("1"));
+}
