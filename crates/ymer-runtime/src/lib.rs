@@ -25,6 +25,8 @@ pub mod console;
 pub mod demo;
 pub mod doc_host;
 #[cfg(not(target_arch = "wasm32"))]
+mod game_render;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod game_runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod game_ui;

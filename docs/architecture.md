@@ -70,14 +70,27 @@ GameManifest(
 | `window.title` | `""`: the game's `name` | runner window (`AppConfig::for_game`) |
 | `window.width`, `window.height` | 1280, 720 (logical points, must be > 0) | runner window |
 | `window.resizable` | `true` | runner window |
-| `texture_filter` | `Linear` | wgpu sampler (`Renderer::set_texture_filter`) |
-| `clear_color` | the renderer's default, `(0.02, 0.02, 0.03, 1.0)` | every frame's `RenderList` |
-| `ui_font` | `None`: the engine font (DejaVu Sans) | the module's UI in the window |
+| `texture_filter` | `Linear` | wgpu sampler (`Renderer::set_texture_filter`), `render_image` |
+| `clear_color` | the renderer's default, `(0.02, 0.02, 0.03, 1.0)` | every frame's `RenderList`, `render_image` |
+| `ui_font` | `None`: the engine font (DejaVu Sans) | the module's UI in the window and in `render_image` |
 
 Every window field can be left out on its own (`window: (height: 600)`).
 `ui_font` is read through the game's `AssetSource` (mods layered on top can
 replace it); a file that is missing or not a font is logged as an error and the
 engine font is used, so the game still starts.
+
+### A frame as an image, headless
+
+`GameRuntime::render_image(width, height) -> image::RgbaImage` draws the current
+frame without a window or GPU: `build_render_list` (first camera, sprites,
+meshes) rendered by `ymer-render-soft`, then the module's UI tree laid out at
+`width` x `height` (UI scale 1) with `ymer-ui` and turned into screen items by the
+same `UiBackend` the window uses. It honours `clear_color`, `texture_filter` and
+`ui_font`. It runs no systems and creates no UI events; it only recomputes
+`GlobalTransform` from `Transform`, as the window does before each frame.
+PNG textures are read from the game's source on every call; `.glb` models are not
+drawn (the importer needs wgpu), so a `MeshInstance` falls back to the cube.
+Save the image with `image::RgbaImage::save` or `screenshot::encode_png`.
 
 ## Frame
 
@@ -148,7 +161,10 @@ components on entities, so `World::clear_entities()` would delete `Time` and
 
 `ymer-render` never sees a `World`. It is fed a `RenderList` (view-projection,
 light direction, a list of draw items). The boundary is `Backend` in `ymer-gfx`,
-with two implementations: wgpu and a CPU rasteriser (`ymer-render-soft`).
+with two implementations: wgpu and a CPU rasteriser (`ymer-render-soft`). Both
+offer the same two texture filters (`Linear`, `Nearest`); the CPU one filters in
+linear light with repeat at the edges, like the GPU sampler, and defaults to
+`Nearest`.
 
 ### The wasm boundary
 

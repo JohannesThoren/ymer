@@ -18,7 +18,8 @@
 //! rullad lista får sin UV trimmad och ser rätt ut.
 
 use ymer_core::{Mat4, MeshId, TextureId, Vec3};
-use ymer_render::{Assets, DrawItem, Renderer};
+use ymer_render::ymer_gfx::Backend;
+use ymer_render::{Assets, DrawItem};
 use ymer_ui::{Command, DrawList, FontAtlas};
 
 /// En rektangel från logiska punkter till målets pixlar.
@@ -65,7 +66,9 @@ pub struct UiBackend {
 }
 
 impl UiBackend {
-    pub fn new(atlas: FontAtlas, renderer: &mut Renderer, assets: &Assets) -> Self {
+    /// `renderer` är vilken backend som helst: wgpu i fönstret, mjukvarurenderaren i
+    /// `GameRuntime::render_image`.
+    pub fn new(atlas: FontAtlas, renderer: &mut impl Backend, assets: &Assets) -> Self {
         let mut atlas = atlas;
         let white = atlas.white_pixel();
         let size = atlas.size();
@@ -104,7 +107,7 @@ impl UiBackend {
     ///
     /// Atlasens mått ändras aldrig, så UV:erna i en redan byggd lista
     /// håller även om nya glyfer tillkommit.
-    pub fn upload(&mut self, renderer: &mut Renderer) {
+    pub fn upload(&mut self, renderer: &mut impl Backend) {
         let dirty = self.atlas.take_dirty();
         let (width, height) = self.atlas.size();
         self.size = (width, height);

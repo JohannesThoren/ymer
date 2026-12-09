@@ -5074,6 +5074,7 @@ dependencies = [
  "ymer-mod",
  "ymer-pak",
  "ymer-render",
+ "ymer-render-soft",
  "ymer-scene",
  "ymer-script",
  "ymer-ui",

@@ -13,6 +13,7 @@ demo = []
 [dependencies]
 ymer-core = { workspace = true }
 ymer-render = { workspace = true }
+ymer-render-soft = { workspace = true }
 ymer-scene = { workspace = true }
 ymer-ui = { workspace = true }
 ymer-mod = { workspace = true }

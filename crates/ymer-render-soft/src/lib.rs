@@ -33,17 +33,52 @@ struct Texture {
     pixels: Vec<u8>,
 }
 
+/// Hur texturer samplas. Samma två lägen som wgpu-backendens `TextureFilter`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextureFilter {
+    /// Närmaste granne. Standard här, eftersom det är vad 3DS-formen gör billigast.
+    #[default]
+    Nearest,
+    /// Bilinjär interpolation mellan de fyra närmaste texlarna, i linjär färgrymd och med
+    /// upprepning i kanterna, som GPU:ns sampler med ett sRGB-format.
+    Linear,
+}
+
 impl Texture {
-    /// Närmaste granne. Ingen filtrering – 3DS:en har den, men det här är
-    /// inte platsen att låtsas om den.
-    fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+    fn sample(&self, u: f32, v: f32, filter: TextureFilter) -> [f32; 4] {
         if self.width == 0 || self.height == 0 {
             return [1.0, 1.0, 1.0, 1.0];
         }
-        let x = (u.rem_euclid(1.0) * self.width as f32) as u32;
-        let y = (v.rem_euclid(1.0) * self.height as f32) as u32;
-        let x = x.min(self.width - 1);
-        let y = y.min(self.height - 1);
+        match filter {
+            TextureFilter::Nearest => {
+                let x = (u.rem_euclid(1.0) * self.width as f32) as u32;
+                let y = (v.rem_euclid(1.0) * self.height as f32) as u32;
+                self.texel(x.min(self.width - 1), y.min(self.height - 1))
+            }
+            TextureFilter::Linear => {
+                // Texelcentra ligger på halva steg.
+                let fx = u.rem_euclid(1.0) * self.width as f32 - 0.5;
+                let fy = v.rem_euclid(1.0) * self.height as f32 - 0.5;
+                let (x0, y0) = (fx.floor(), fy.floor());
+                let (tx, ty) = (fx - x0, fy - y0);
+                let wrap = |c: f32, n: u32| (c as i64).rem_euclid(n as i64) as u32;
+                let (xa, xb) = (wrap(x0, self.width), wrap(x0 + 1.0, self.width));
+                let (ya, yb) = (wrap(y0, self.height), wrap(y0 + 1.0, self.height));
+                let (a, b) = (self.texel(xa, ya), self.texel(xb, ya));
+                let (c, d) = (self.texel(xa, yb), self.texel(xb, yb));
+                let mut out = [0.0; 4];
+                for i in 0..4 {
+                    let top = a[i] + (b[i] - a[i]) * tx;
+                    let bottom = c[i] + (d[i] - c[i]) * tx;
+                    out[i] = top + (bottom - top) * ty;
+                }
+                out
+            }
+        }
+    }
+
+    /// En texel i linjär färg.
+    fn texel(&self, x: u32, y: u32) -> [f32; 4] {
         let index = ((y * self.width + x) * 4) as usize;
         let texel = &self.pixels[index..index + 4];
         [
@@ -82,6 +117,7 @@ pub struct SoftRenderer {
     depth: Vec<f32>,
     meshes: Vec<Mesh>,
     textures: Vec<Texture>,
+    filter: TextureFilter,
 }
 
 impl SoftRenderer {
@@ -97,6 +133,7 @@ impl SoftRenderer {
             depth: vec![f32::INFINITY; (width * height) as usize],
             meshes: Vec::new(),
             textures: Vec::new(),
+            filter: TextureFilter::default(),
         };
         renderer.add_texture(&[255, 255, 255, 255], 1, 1, "vit");
         renderer
@@ -110,6 +147,15 @@ impl SoftRenderer {
     /// 3DS:ens undre skärm.
     pub fn bottom_screen() -> Self {
         Self::new(320, 240)
+    }
+
+    /// Väljer hur alla texturer samplas, även de som redan finns.
+    pub fn set_texture_filter(&mut self, filter: TextureFilter) {
+        self.filter = filter;
+    }
+
+    pub fn texture_filter(&self) -> TextureFilter {
+        self.filter
     }
 
     /// Bilden som RGBA8, redo att skrivas till fil eller till en skärm.
@@ -295,7 +341,7 @@ impl SoftRenderer {
                 }
 
                 let texel = match texture {
-                    Some(texture) => texture.sample(fragment.uv.x, fragment.uv.y),
+                    Some(texture) => texture.sample(fragment.uv.x, fragment.uv.y, self.filter),
                     None => [1.0; 4],
                 };
                 let mut rgba = [
