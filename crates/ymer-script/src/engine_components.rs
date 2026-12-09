@@ -72,6 +72,14 @@ fn build() -> Vec<ComponentDesc> {
             default: serde_json::Value::Null,
             public: false,
         },
+        // E-1: spritens bild som handtag från `texture_id` (0 = vit ruta). Finns på varje
+        // entitet med `Sprite`; scener lagrar fortfarande namnet.
+        ComponentDesc {
+            name: "SpriteTexture".into(),
+            fields: vec![field("texture_id", u32_)],
+            default: serde_json::Value::Null,
+            public: false,
+        },
     ]
 }
 

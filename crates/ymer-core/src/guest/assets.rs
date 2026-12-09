@@ -126,6 +126,17 @@ mod tests {
     }
 
     #[test]
+    fn texture_id_is_stable_and_0_for_missing_files() {
+        files();
+        let a = crate::guest::texture_id("readme.txt");
+        let b = crate::guest::texture_id("levels/1.json");
+        assert!(a != 0 && b != 0 && a != b);
+        assert_eq!(crate::guest::texture_id("readme.txt"), a);
+        assert_eq!(crate::guest::texture_id("nope.png"), 0);
+        assert_eq!(crate::guest::texture_id("../readme.txt"), 0);
+    }
+
+    #[test]
     fn invalid_paths_give_nothing() {
         files();
         assert_eq!(read("../readme.txt"), None);

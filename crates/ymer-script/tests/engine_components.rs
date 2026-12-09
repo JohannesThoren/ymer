@@ -244,3 +244,15 @@ fn camera_is_engine_component_3_with_a_fixed_layout() {
         ]
     );
 }
+
+#[test]
+fn sprite_texture_is_engine_component_4() {
+    let t = engine_components();
+    assert_eq!(
+        ymer_script::engine_component_index("SpriteTexture"),
+        Some(4)
+    );
+    assert_eq!(t[4].size_bytes(), 4);
+    assert_eq!(t[4].fields[0].name, "texture_id");
+    assert_eq!(t[4].fields[0].ty, FieldType::Scalar(Scalar::U32));
+}

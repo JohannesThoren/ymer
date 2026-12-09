@@ -224,6 +224,7 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
         )?;
         link_storage(linker)?;
         link_assets(linker)?;
+        link_textures(linker)?;
         Ok(())
     })();
     r.map_err(|e| wt(e, "linker"))
@@ -405,6 +406,21 @@ fn write_out(
             "{what}: pekaren {out} ligger utanför modulens minne"
         ))),
     }
+}
+
+/// ABI-tillägg E-1: `texture_id` (se `docs/abi.md`). Ett ogiltigt namn ger 0, ingen trap.
+fn link_textures(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    linker.func_wrap(
+        "ymer",
+        "texture_id",
+        |mut c: Caller<'_, Host>, np: u32, nl: u32| -> wasmtime::Result<u32> {
+            let Some(name) = guest_asset_path(&mut c, np, nl, false, "texture_id")? else {
+                return Ok(0);
+            };
+            Ok(c.data_mut().api.texture_id(&name))
+        },
+    )?;
+    Ok(())
 }
 
 /// ABI-tillägg E-2: `asset_read`, `asset_exists`, `asset_list` (se `docs/abi.md`).

@@ -71,6 +71,12 @@ pub trait HostApi: Send {
     fn storage_remove(&mut self, _key: &str) -> Result<bool, StorageFault> {
         Err(StorageFault::Io)
     }
+    /// E-1: ett stabilt handtag för texturen `name` (en fil i spelet, mods ovanpå); 0 är den
+    /// vita rutan och svaret när filen saknas. Namnet är redan kontrollerat med
+    /// [`valid_asset_path`]. Standard: alltid 0.
+    fn texture_id(&mut self, _name: &str) -> u32 {
+        0
+    }
     /// E-2: filen `path` ur spelets filer (mods ovanpå); `None` om den saknas. Sökvägen är
     /// redan kontrollerad med [`valid_asset_path`]. Standard: inga filer.
     fn asset_read(&self, _path: &str) -> Option<Vec<u8>> {

@@ -124,9 +124,10 @@ the position below and never changes; new engine components are added last.
 | 1 | `Sprite` | 0: `size` `f32x2`, 8: `color` `f32x4` (r, g, b, a, linear), 24: `columns` `u32`, 28: `rows` `u32`, 32: `index` `u32`, 36: `flip_x` `bool`, 40: `flip_y` `bool` | 44 |
 | 2 | `Parent` | 0: `entity` `entity` (the parent's id) | 4 |
 | 3 | `Camera` | 0: `orthographic` `bool`, 4: `ortho_height` `f32`, 8: `fov_y_radians` `f32`, 12: `z_near` `f32`, 16: `z_far` `f32`, 20: `priority` `i32` | 24 |
+| 4 | `SpriteTexture` | 0: `texture_id` `u32` (handle from `texture_id`, 0 = white) | 4 |
 
-`Sprite.texture` is a string and is not part of the ABI: it is left unchanged on write-back,
-and empty for a sprite created by a spawn command. The sprite has no layer field.
+`Sprite.texture` is a string and is not part of the `Sprite` layout: a `Sprite` write leaves it
+unchanged, and a spawn without `SpriteTexture` leaves it empty. Use `SpriteTexture` (below). The sprite has no layer field.
 
 Rules the runtime applies:
 
@@ -158,6 +159,25 @@ the column only while it has a parent, so `with: ["Parent"]` selects children an
   system despawns goes with it.
 - Despawning an entity despawns its children, recursively. Their ids are gone too: a later
   despawn of them does nothing.
+
+### Sprite images (`SpriteTexture`, `texture_id`)
+
+`Sprite.texture` is a name and stays out of the `Sprite` layout; a module chooses a sprite's
+image through handles instead. The import `texture_id(name_ptr, name_len) -> u32` returns a
+stable handle for a file in the game (the same name always gives the same handle, from 1, for
+the whole run, shared by the game's and the mods' modules). `0` is the white texture: it is the
+answer for an empty name, a name that breaks the path rules of "Game files" (no trap) and a
+file that does not exist (mods on top are included). The image is loaded by the renderer by
+name, so a handle is only a short name for it.
+
+`SpriteTexture` is a virtual column over `Sprite.texture`: every entity with a `Sprite` has it.
+Reading gives the handle of the sprite's current texture (`0` when it has none; a name from a
+scene that the module never asked for gets a handle on first read). Writing sets the sprite's
+texture to the handle's name (`0` clears it); a handle that was never handed out fails the
+system. A write to `SpriteTexture` wins over the unchanged texture of a `Sprite` write in the
+same system. A spawn command may carry `SpriteTexture` (index `0x8000_0004`) only together
+with `Sprite`; alone it fails the system. Scenes and `save_scene` still store the name.
+Guest side: `ymer_core::guest::texture_id(name)`.
 
 ### Camera (`Camera`)
 
@@ -311,6 +331,7 @@ size `[120, 10]`, background `#00000080`, radius 2.
 | `storage_read` | `(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32` | Reads the value stored under a key. See "Storage". |
 | `storage_write` | `(key_ptr: u32, key_len: u32, val_ptr: u32, val_len: u32) -> i32` | Stores a value under a key, replacing any earlier one. See "Storage". |
 | `storage_remove` | `(key_ptr: u32, key_len: u32) -> i32` | Removes a key. See "Storage". |
+| `texture_id` | `(name_ptr: u32, name_len: u32) -> u32` | Stable handle for a texture file in the game, 0 = white. See "Sprite images". |
 | `asset_read` | `(path_ptr: u32, path_len: u32, out_ptr: u32, out_cap: u32) -> i32` | Reads a file of the game (mods on top). See "Game files". |
 | `asset_exists` | `(path_ptr: u32, path_len: u32) -> i32` | 1 if the file exists, 0 if not. See "Game files". |
 | `asset_list` | `(prefix_ptr: u32, prefix_len: u32, out_ptr: u32, out_cap: u32) -> i32` | The files whose path starts with a prefix. See "Game files". |

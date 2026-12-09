@@ -147,6 +147,8 @@ pub const ENGINE_COMPONENTS: &[(&str, &[(&str, FieldType)])] = &[
             ("priority", FieldType::I32),
         ],
     ),
+    // E-1: spritens bild (handtag från `texture_id`, 0 = vit ruta).
+    ("SpriteTexture", &[("texture_id", FieldType::U32)]),
 ];
 
 /// Komponent-id med den här biten satt är ett index i [`ENGINE_COMPONENTS`].
@@ -1123,6 +1125,8 @@ mod host {
         pub fn ymer_storage_write(key_ptr: u32, key_len: u32, val_ptr: u32, val_len: u32) -> i32;
         #[link_name = "storage_remove"]
         pub fn ymer_storage_remove(key_ptr: u32, key_len: u32) -> i32;
+        #[link_name = "texture_id"]
+        pub fn ymer_texture_id(name_ptr: u32, name_len: u32) -> u32;
         #[link_name = "asset_read"]
         pub fn ymer_asset_read(path_ptr: u32, path_len: u32, out_ptr: u32, out_cap: u32) -> i32;
         #[link_name = "asset_exists"]
@@ -1160,6 +1164,16 @@ pub enum MouseButton {
     Middle = 2,
     Back = 3,
     Forward = 4,
+}
+
+/// E-1: handtaget för texturen `name` (en fil i spelet, till exempel `"textures/hero.png"`),
+/// att skriva i motorkomponenten `SpriteTexture`. Samma namn ger alltid samma handtag; 0 är den
+/// vita rutan och svaret när filen saknas eller namnet är ogiltigt.
+pub fn texture_id(name: &str) -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { host::ymer_texture_id(name.as_ptr() as usize as u32, name.len() as u32) };
+    #[cfg(not(target_arch = "wasm32"))]
+    test_host::texture_id(name)
 }
 
 /// Sekunder sedan spelet startade.
@@ -1243,6 +1257,8 @@ pub mod test_host {
         pub storage: std::collections::BTreeMap<String, Vec<u8>>,
         /// Spelets filer (`guest::assets`), sökväg till innehåll.
         pub assets: std::collections::BTreeMap<String, Vec<u8>>,
+        /// Texturnamn i den ordning `texture_id` gav ut dem (handtag = position + 1).
+        pub textures: Vec<String>,
         next_random: usize,
     }
 
@@ -1300,6 +1316,25 @@ pub mod test_host {
             return -3;
         }
         HOST.with(|h| i32::from(h.borrow_mut().storage.remove(key).is_some()))
+    }
+
+    /// Som värdens `texture_id`: 0 för ett ogiltigt namn eller en fil som inte finns i
+    /// `assets`, annars ett stabilt handtag från 1.
+    pub(super) fn texture_id(name: &str) -> u32 {
+        if !valid_path(name, false) {
+            return 0;
+        }
+        HOST.with(|h| {
+            let mut h = h.borrow_mut();
+            if !h.assets.contains_key(name) {
+                return 0;
+            }
+            if let Some(i) = h.textures.iter().position(|t| t == name) {
+                return i as u32 + 1;
+            }
+            h.textures.push(name.to_string());
+            h.textures.len() as u32
+        })
     }
 
     /// Som värdens `asset_read`: längd, -1 saknas, -2 för litet, -3 ogiltig sökväg.
@@ -1677,7 +1712,8 @@ mod tests {
                 ("Transform", 40),
                 ("Sprite", 44),
                 ("Parent", 4),
-                ("Camera", 24)
+                ("Camera", 24),
+                ("SpriteTexture", 4)
             ]
         );
     }

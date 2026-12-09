@@ -315,6 +315,8 @@ struct FrameHost {
     key_prefix: Option<String>,
     /// E-2: spelets filer (mods ovanpå), skrivskyddat.
     source: Arc<dyn AssetSource>,
+    /// E-1: texturhandtagen (samma tabell som kolumnen `SpriteTexture` använder).
+    textures: SharedTextures,
 }
 
 impl FrameHost {
@@ -336,6 +338,12 @@ fn storage_lock(storage: &SharedStorage) -> std::sync::MutexGuard<'_, Box<dyn St
 }
 
 impl HostApi for FrameHost {
+    fn texture_id(&mut self, name: &str) -> u32 {
+        if !self.source.exists(name) {
+            return 0;
+        }
+        textures_lock(&self.textures).id_for(name)
+    }
     fn asset_read(&self, path: &str) -> Option<Vec<u8>> {
         self.source.read(path).ok()
     }
@@ -413,6 +421,8 @@ enum Column {
     Parent,
     /// E-3: `ymer_core::Camera`.
     Camera,
+    /// E-1: `Sprite.texture` som handtag.
+    SpriteTexture,
 }
 
 /// Namnen i världen för en moduls komponenter, efter modulens komponentindex. Spelmodulens
@@ -454,6 +464,7 @@ impl Column {
             "Sprite" => Ok(Column::Sprite),
             "Parent" => Ok(Column::Parent),
             "Camera" => Ok(Column::Camera),
+            "SpriteTexture" => Ok(Column::SpriteTexture),
             other => bail!("runtimen saknar kodning för motorkomponenten {other:?}"),
         }
     }
@@ -466,6 +477,8 @@ enum RowUpdate {
     /// Ny förälder; `None` tar bort den.
     Parent(Option<Entity>),
     Camera(Camera),
+    /// E-1: nytt texturnamn för spriten.
+    SpriteTexture(String),
 }
 
 /// Komponenterna i ett spawn-kommando, sorterade efter ägare.
@@ -479,6 +492,8 @@ struct Spawn {
     sprite: Option<Sprite>,
     parent: Option<Entity>,
     camera: Option<Camera>,
+    /// E-1: texturnamnet ur `SpriteTexture`, läggs på spawnens `Sprite`.
+    texture: Option<String>,
 }
 
 pub struct GameRuntime {
@@ -837,6 +852,7 @@ impl GameRuntime {
         // En ögonblicksbild per bildruta: alla system ser samma tid och samma indata.
         let time = f64::from(self.world.resource::<Time>().elapsed_seconds());
         let input = self.world.resource::<Input>().clone();
+        let textures = Arc::clone(&self.ids.textures);
         let host = |key_prefix: Option<String>| FrameHost {
             time,
             delta: dt,
@@ -845,6 +861,7 @@ impl GameRuntime {
             storage: Arc::clone(&self.storage),
             key_prefix,
             source: Arc::clone(&self.source),
+            textures: Arc::clone(&textures),
         };
         self.ids.prune(&self.world);
         self.module.set_host(Box::new(host(None)));
@@ -980,6 +997,47 @@ pub(crate) struct AbiIds {
     to_id: HashMap<Entity, u32>,
     to_entity: HashMap<u32, Entity>,
     next: u32,
+    /// E-1: texturhandtagen, delade med värdimporten `texture_id`.
+    textures: SharedTextures,
+}
+
+/// E-1: texturnamn och deras handtag i ABI:t. Handtag `n` är `names[n - 1]`; 0 är den vita
+/// rutan (tomt namn). Ett namn får sitt handtag första gången det behövs och behåller det.
+#[derive(Default)]
+pub(crate) struct TextureIds {
+    names: Vec<String>,
+    by_name: HashMap<String, u32>,
+}
+
+type SharedTextures = Arc<Mutex<TextureIds>>;
+
+impl TextureIds {
+    fn id_for(&mut self, name: &str) -> u32 {
+        if name.is_empty() {
+            return 0;
+        }
+        if let Some(&id) = self.by_name.get(name) {
+            return id;
+        }
+        self.names.push(name.to_string());
+        let id = self.names.len() as u32;
+        self.by_name.insert(name.to_string(), id);
+        id
+    }
+
+    /// Namnet för ett handtag från modulen; ett handtag som aldrig delats ut är ett fel.
+    fn name_of(&self, id: u32) -> Result<String> {
+        if id == 0 {
+            return Ok(String::new());
+        }
+        self.names.get(id as usize - 1).cloned().with_context(|| {
+            format!("SpriteTexture: texturhandtaget {id} har aldrig delats ut (texture_id)")
+        })
+    }
+}
+
+fn textures_lock(t: &SharedTextures) -> std::sync::MutexGuard<'_, TextureIds> {
+    t.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Vad ett id från modulen pekar på.
@@ -997,6 +1055,7 @@ impl Default for AbiIds {
             to_id: HashMap::new(),
             to_entity: HashMap::new(),
             next: 1,
+            textures: SharedTextures::default(),
         }
     }
 }
@@ -1087,6 +1146,7 @@ fn has(e: &EntityRef, c: &Column) -> bool {
         Column::Sprite => e.contains::<Sprite>(),
         Column::Parent => e.contains::<ChildOf>(),
         Column::Camera => e.contains::<Camera>(),
+        Column::SpriteTexture => e.contains::<Sprite>(),
     }
 }
 
@@ -1242,6 +1302,11 @@ fn run_one(
                         e.get::<Camera>().context("Camera saknas")?,
                         &mut payload,
                     ),
+                    Column::SpriteTexture => {
+                        let name = &e.get::<Sprite>().context("Sprite saknas")?.texture;
+                        let id = textures_lock(&ids.textures).id_for(name);
+                        payload.extend_from_slice(&id.to_le_bytes());
+                    }
                 }
             }
             let id = ids.id_of(entity);
@@ -1332,6 +1397,10 @@ fn run_one(
                         }
                         Column::Transform => RowUpdate::Transform(codec::decode_transform(bytes)?),
                         Column::Camera => RowUpdate::Camera(codec::decode_camera(bytes)?),
+                        Column::SpriteTexture => {
+                            let id = u32::from_le_bytes(bytes.try_into().context("SpriteTexture")?);
+                            RowUpdate::SpriteTexture(textures_lock(&ids.textures).name_of(id)?)
+                        }
                         // Texturen följer med: den finns inte i ABI:t, så den läses från entiteten.
                         Column::Sprite => {
                             let texture = world
@@ -1373,6 +1442,12 @@ fn run_one(
                             }
                             Column::Sprite => spawn.sprite = Some(codec::decode_sprite(bytes, "")?),
                             Column::Camera => spawn.camera = Some(codec::decode_camera(bytes)?),
+                            Column::SpriteTexture => {
+                                let id = u32::from_le_bytes(
+                                    bytes.as_slice().try_into().context("SpriteTexture")?,
+                                );
+                                spawn.texture = Some(textures_lock(&ids.textures).name_of(id)?);
+                            }
                             Column::Parent => {
                                 let id = u32::from_le_bytes(
                                     bytes.as_slice().try_into().context("Parent")?,
@@ -1392,6 +1467,12 @@ fn run_one(
                         );
                         spawn.has_dynamic = true;
                     }
+                }
+                if let Some(texture) = spawn.texture.take() {
+                    let sprite = spawn.sprite.as_mut().context(
+                        "spawn med SpriteTexture saknar Sprite (texturen hör till en sprite)",
+                    )?;
+                    sprite.texture = texture;
                 }
                 spawns.push(spawn);
             }
@@ -1441,11 +1522,21 @@ fn run_one(
                     *t = new;
                 }
             }
-            RowUpdate::Sprite(new) => {
+            RowUpdate::Sprite(mut new) => {
+                if let Some(mut s) = world.get_mut::<Sprite>(entity) {
+                    // Texturen är inte en del av Sprite-kolumnen; en SpriteTexture-skrivning
+                    // i samma system ska vinna oavsett kolumnordning.
+                    new.texture = s.texture.clone();
+                    if *s != new {
+                        *s = new;
+                    }
+                }
+            }
+            RowUpdate::SpriteTexture(name) => {
                 if let Some(mut s) = world.get_mut::<Sprite>(entity)
-                    && *s != new
+                    && s.texture != name
                 {
-                    *s = new;
+                    s.texture = name;
                 }
             }
             RowUpdate::Camera(new) => {
