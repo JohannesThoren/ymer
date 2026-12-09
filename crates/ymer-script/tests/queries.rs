@@ -94,3 +94,94 @@ fn unknown_component_in_a_query_names_system_and_query() {
         "{e}"
     );
 }
+
+// ------------------------------------------------------------ E-7: filter och markörer
+
+const FILTERS: &str = r#"{"components":[
+ {"name":"Alive","fields":[]},
+ {"name":"Dead","fields":[]},
+ {"name":"Hp","fields":[{"name":"v","type":"f32"}]}],
+ "systems":[
+  {"id":0,"name":"f","queries":[
+     {"name":"q","reads":["Hp"],"with":["Alive","Transform"],"without":["Dead"],"optional":["Sprite","Alive"]}]}]}"#;
+
+#[test]
+fn marker_components_have_no_fields_and_no_bytes() {
+    let d = Description::from_json(FILTERS.as_bytes()).unwrap();
+    assert_eq!(d.components[0].size_bytes(), 0);
+    assert!(d.components[0].fields.is_empty());
+}
+
+#[test]
+fn optional_columns_come_last_and_add_a_presence_mask() {
+    let d = Description::from_json(FILTERS.as_bytes()).unwrap();
+    let sys = &d.systems[0];
+    let q = &sys.queries()[0];
+    assert_eq!(q.with, ["Alive", "Transform"]);
+    assert_eq!(q.without, ["Dead"]);
+    assert_eq!(q.optional, ["Sprite", "Alive"]);
+    let s = (ENGINE_COMPONENT_FLAG | 1) as usize;
+    // reads (Hp), sedan optional som inte redan är kolumner (Sprite, Alive).
+    assert_eq!(d.query_columns(sys, q).unwrap(), vec![2, s, 0]);
+    // id + mask + Hp + Sprite + Alive (0 byte)
+    assert_eq!(d.query_row_size(sys, q).unwrap(), 4 + 4 + 4 + 44);
+}
+
+#[test]
+fn filters_round_trip_and_are_left_out_when_empty() {
+    let d = Description::from_json(FILTERS.as_bytes()).unwrap();
+    let json = serde_json::to_string(&d).unwrap();
+    assert_eq!(Description::from_json(json.as_bytes()).unwrap(), d);
+    let plain = Description::from_json(DESC.as_bytes()).unwrap();
+    let json = serde_json::to_string(&plain).unwrap();
+    assert!(
+        !json.contains("\"with\"") && !json.contains("\"optional\""),
+        "{json}"
+    );
+}
+
+fn filter_err(query: &str) -> String {
+    err_of(&format!(
+        r#"{{"components":[{{"name":"A","fields":[]}},{{"name":"B","fields":[]}}],
+        "systems":[{{"id":0,"name":"sys","queries":[{query}]}}]}}"#
+    ))
+}
+
+#[test]
+fn unknown_filter_names_are_errors_naming_system_and_query() {
+    for q in [
+        r#"{"name":"qq","with":["Nope"]}"#,
+        r#"{"name":"qq","without":["Nope"]}"#,
+        r#"{"name":"qq","optional":["Nope"]}"#,
+    ] {
+        let e = filter_err(q);
+        assert!(
+            e.contains("sys") && e.contains("qq") && e.contains("Nope"),
+            "{e}"
+        );
+    }
+}
+
+#[test]
+fn contradictory_filters_are_errors() {
+    let e = filter_err(r#"{"name":"qq","with":["A"],"without":["A"]}"#);
+    assert!(e.contains("\"A\"") && e.contains("without"), "{e}");
+    let e = filter_err(r#"{"name":"qq","reads":["A"],"without":["A"]}"#);
+    assert!(e.contains("\"A\"") && e.contains("without"), "{e}");
+    let e = filter_err(r#"{"name":"qq","optional":["A"],"without":["A"]}"#);
+    assert!(e.contains("\"A\"") && e.contains("without"), "{e}");
+}
+
+#[test]
+fn at_most_32_optional_columns() {
+    let names: Vec<String> = (0..33).map(|i| format!("\"C{i}\"")).collect();
+    let comps: Vec<String> = (0..33)
+        .map(|i| format!(r#"{{"name":"C{i}","fields":[]}}"#))
+        .collect();
+    let e = err_of(&format!(
+        r#"{{"components":[{}],"systems":[{{"id":0,"name":"many","queries":[{{"name":"q","optional":[{}]}}]}}]}}"#,
+        comps.join(","),
+        names.join(",")
+    ));
+    assert!(e.contains("many") && e.contains("32"), "{e}");
+}

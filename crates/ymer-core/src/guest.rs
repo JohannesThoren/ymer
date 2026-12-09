@@ -200,6 +200,9 @@ pub struct Query {
     name: String,
     reads: Vec<String>,
     writes: Vec<String>,
+    with: Vec<String>,
+    without: Vec<String>,
+    optional: Vec<String>,
 }
 
 impl Query {
@@ -221,6 +224,32 @@ impl Query {
     pub fn writes(mut self, names: &[&str]) -> Self {
         self.writes = names.iter().map(|s| s.to_string()).collect();
         self
+    }
+
+    /// Komponenter som måste finnas men inte skickas (E-7), till exempel markörer.
+    pub fn with(mut self, names: &[&str]) -> Self {
+        self.with = names.iter().map(|s| s.to_string()).collect();
+        self
+    }
+
+    /// Komponenter som inte får finnas (E-7).
+    pub fn without(mut self, names: &[&str]) -> Self {
+        self.without = names.iter().map(|s| s.to_string()).collect();
+        self
+    }
+
+    /// Kolumner som får saknas (E-7, högst 32): se [`Rows::has`]. En saknad kolumn läses
+    /// som nollor och skrivs inte tillbaka.
+    pub fn optional(mut self, names: &[&str]) -> Self {
+        self.optional = names.iter().map(|s| s.to_string()).collect();
+        self
+    }
+}
+
+impl QueryDef {
+    /// Bytes före kolumnerna i en rad: entitets-id, och närvaromasken om frågan har `optional`.
+    fn head(&self) -> usize {
+        if self.query.optional.is_empty() { 4 } else { 8 }
     }
 }
 
@@ -304,6 +333,12 @@ impl ModuleBuilder {
         self
     }
 
+    /// Deklarerar en markörkomponent: inga fält, inga bytes (E-7). Används i `with`,
+    /// `without` och `optional`, och kan spawnas som andra komponenter.
+    pub fn marker(&mut self, name: &str) -> &mut Self {
+        self.component(name, &[], "{}")
+    }
+
     /// Markerar en redan deklarerad komponent som `public`: modmoduler får läsa och
     /// skriva den (som `game:<Namn>`, se `docs/mods.md`). Panikar om den inte finns.
     pub fn public(&mut self, name: &str) -> &mut Self {
@@ -338,6 +373,7 @@ impl ModuleBuilder {
             name: String::new(),
             reads: reads.iter().map(|s| s.to_string()).collect(),
             writes: writes.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
         };
         self.push_system(id, name, false, &[query], SystemRun::One(Box::new(run)));
         self
@@ -376,11 +412,27 @@ impl ModuleBuilder {
             .iter()
             .map(|q| {
                 let mut names: Vec<&String> = q.reads.iter().collect();
-                for w in &q.writes {
+                for w in q.writes.iter().chain(&q.optional) {
                     if !names.contains(&w) {
                         names.push(w);
                     }
                 }
+                for n in q.with.iter().chain(&q.without) {
+                    assert!(
+                        component_id(&self.components, n).is_some(),
+                        "system {name}: okänd komponent {n}"
+                    );
+                }
+                for n in &q.without {
+                    assert!(
+                        !names.contains(&n) && !q.with.contains(n),
+                        "system {name}: {n} står i without och samtidigt bland kolumnerna eller with"
+                    );
+                }
+                assert!(
+                    q.optional.len() <= 32,
+                    "system {name}: högst 32 optional per fråga"
+                );
                 let columns = names
                     .iter()
                     .map(|n| {
@@ -493,11 +545,11 @@ impl ModuleBuilder {
         let mut sections = Vec::with_capacity(sys.queries.len());
         let mut at = 0usize;
         for q in &sys.queries {
-            let stride = 4 + q
-                .columns
-                .iter()
-                .map(|&c| def_of(components, engine, c).size)
-                .sum::<usize>();
+            let stride = q.head()
+                + q.columns
+                    .iter()
+                    .map(|&c| def_of(components, engine, c).size)
+                    .sum::<usize>();
             let head = input
                 .get(at..at + 4)
                 .ok_or_else(|| format!("rows-blob kortare än väntat (fråga {:?})", q.query.name))?;
@@ -521,7 +573,8 @@ impl ModuleBuilder {
         let mut rows: Vec<Rows> = sections
             .into_iter()
             .map(|(q, stride, count, start, end)| Rows {
-                name: &q.query.name,
+                query: &q.query,
+                head: q.head(),
                 components,
                 engine,
                 columns: &q.columns,
@@ -556,13 +609,23 @@ fn query_json(o: &mut String, q: &Query) {
     json_str_list(o, &q.reads);
     o.push_str(",\"writes\":");
     json_str_list(o, &q.writes);
+    for (key, list) in [
+        ("with", &q.with),
+        ("without", &q.without),
+        ("optional", &q.optional),
+    ] {
+        if !list.is_empty() {
+            o.push_str(&format!(",\"{key}\":"));
+            json_str_list(o, list);
+        }
+    }
 }
 
 /// Index för frågan `name` bland ett systems radmängder. Panikar om den saknas.
 pub fn query_index(queries: &[Rows], name: &str) -> usize {
     queries
         .iter()
-        .position(|r| r.name == name)
+        .position(|r| r.query.name == name)
         .unwrap_or_else(|| panic!("systemet har ingen fråga {name}"))
 }
 
@@ -606,8 +669,10 @@ pub struct Field {
 
 /// Vy över input-bloben för ett system, med skrivbar kopia och kommandobuffert.
 pub struct Rows<'a> {
-    /// Frågans namn (tomt i den gamla formen).
-    name: &'a str,
+    /// Frågan (namnet är tomt i den gamla formen).
+    query: &'a Query,
+    /// Bytes före kolumnerna: id, och närvaromasken om frågan har `optional`.
+    head: usize,
     components: &'a [ComponentDef],
     engine: &'a [ComponentDef],
     columns: &'a [usize],
@@ -620,7 +685,25 @@ pub struct Rows<'a> {
 impl Rows<'_> {
     /// Frågans namn (tomt för ett system som deklarerats med [`ModuleBuilder::system`]).
     pub fn name(&self) -> &str {
-        self.name
+        &self.query.name
+    }
+
+    /// Har entiteten på rad `row` komponenten? En kolumn eller ett `with`-namn finns alltid;
+    /// för ett `optional`-namn läses närvaromasken. Panikar om namnet inte hör till frågan.
+    pub fn has(&self, row: usize, component: &str) -> bool {
+        if let Some(bit) = self.query.optional.iter().position(|n| n == component) {
+            let mask = self.read_u32(self.row_start(row) + 4);
+            return mask & (1 << bit) != 0;
+        }
+        let in_columns = self
+            .columns
+            .iter()
+            .any(|&ci| def_of(self.components, self.engine, ci).name == component);
+        assert!(
+            in_columns || self.query.with.iter().any(|n| n == component),
+            "komponenten {component} hör inte till frågan"
+        );
+        true
     }
 
     /// Antal rader (entiteter).
@@ -640,7 +723,7 @@ impl Rows<'_> {
     /// Slår upp fältet `field` i komponenten `component` (som måste vara en av
     /// systemets kolumner). Panikar med tydligt meddelande om det saknas.
     pub fn field(&self, component: &str, field: &str) -> Field {
-        let mut col_off = 4;
+        let mut col_off = self.head;
         for &ci in self.columns {
             let c = def_of(self.components, self.engine, ci);
             if c.name == component {

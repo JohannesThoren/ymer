@@ -77,6 +77,34 @@ stays `1`):
   queries that write the same column but never share an entity are fine.
 - Commands (spawn, despawn) are not tied to a query.
 
+### Filters and marker components
+
+A query (not the old form) may also have:
+
+```json
+{ "name": "living", "reads": ["Hp"], "writes": ["Transform"],
+  "with": ["Alive"], "without": ["Dead"], "optional": ["Transform"] }
+```
+
+- `with`: names the entity must have; they are not sent. `without`: names it must not have.
+  Both may name module or engine components. A name in `without` that is also in `reads`,
+  `writes`, `optional` or `with` is refused at load.
+- `optional` (at most 32 names, no duplicates): columns the entity may lack. The column order
+  is `reads`, then `writes`, then `optional`, each name once. A query with `optional` puts a
+  presence mask right after the entity id in every row: `u32 entity_id, u32 present_mask,
+  columns...`; bit `i` is set when the entity has the `i`-th name in `optional`. An absent
+  column is sent as zeros and is never written back, even if the query writes it (nothing is
+  added). The mask in the output is ignored. Two queries writing the same optional column only
+  clash for entities that have it.
+- A query with no required component (no non-optional column and no `with`) gets every entity
+  that has module components or an engine component. A system of the old form without columns
+  keeps the old rule: entities with module components.
+- A component with no fields (`"fields": []`) is a marker: 0 bytes in rows and spawn commands
+  (a spawn names its index and no bytes), `{}` in scenes and `save_scene`.
+
+Guest side: `Query::with`, `Query::without`, `Query::optional`, `Rows::has(row, name)` (the mask for
+an optional name, always true for a column or a `with` name) and `ModuleBuilder::marker(name)`.
+
 Guest side: `ModuleBuilder::system_queries(id, name, &[Query::new("hunters").reads(..).writes(..), ..],
 |dt, queries: &mut [Rows]| ..)`; `Rows::name()` and `guest::query_index(queries, "prey")` find a
 query, `split_at_mut` gives two at once.

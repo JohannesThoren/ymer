@@ -143,6 +143,25 @@ pub struct QueryDesc {
     pub reads: Vec<String>,
     #[serde(default)]
     pub writes: Vec<String>,
+    /// Måste finnas på entiteten men skickas inte (E-7), t.ex. markörkomponenter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
+    /// Får inte finnas på entiteten (E-7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<String>,
+    /// Kolumner som får saknas (E-7). Raden får en närvaromask; se `docs/abi.md`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional: Vec<String>,
+}
+
+/// Högsta antal `optional` per fråga (en bit var i närvaromasken).
+pub const MAX_OPTIONAL: usize = 32;
+
+impl QueryDesc {
+    /// Har raderna en närvaromask (`u32` efter entitets-id:t)?
+    pub fn has_mask(&self) -> bool {
+        !self.optional.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -168,6 +187,7 @@ impl SystemDesc {
                 name: String::new(),
                 reads: self.reads.clone(),
                 writes: self.writes.clone(),
+                ..Default::default()
             }],
         }
     }
@@ -227,21 +247,12 @@ impl Description {
         self.query_row_size(sys, &q)
     }
 
-    /// Komponent-id i en frågas kolumnordning: `reads`, sedan `writes` som inte redan
-    /// finns. Ett okänt namn är ett fel som nämner systemet och frågan.
+    /// Komponent-id i en frågas kolumnordning: `reads`, sedan `writes` och `optional` som
+    /// inte redan finns. Ett okänt namn är ett fel som nämner systemet och frågan.
     pub fn query_columns(&self, sys: &SystemDesc, q: &QueryDesc) -> Result<Vec<usize>> {
         let mut cols = Vec::new();
-        for name in q.reads.iter().chain(q.writes.iter()) {
-            let idx = self.component_id(name).with_context(|| {
-                if q.name.is_empty() {
-                    format!("system {:?} nämner okänd komponent {name:?}", sys.name)
-                } else {
-                    format!(
-                        "system {:?}, fråga {:?} nämner okänd komponent {name:?}",
-                        sys.name, q.name
-                    )
-                }
-            })?;
+        for name in q.reads.iter().chain(&q.writes).chain(&q.optional) {
+            let idx = self.query_component(sys, q, name)?;
             if !cols.contains(&idx) {
                 cols.push(idx);
             }
@@ -249,13 +260,30 @@ impl Description {
         Ok(cols)
     }
 
-    /// Bytes per rad i en fråga (entitets-id + alla kolumner).
+    /// Komponent-id för ett namn i en fråga; ett okänt namn ger ett fel som nämner
+    /// systemet och frågan.
+    pub fn query_component(&self, sys: &SystemDesc, q: &QueryDesc, name: &str) -> Result<usize> {
+        self.component_id(name).with_context(|| {
+            if q.name.is_empty() {
+                format!("system {:?} nämner okänd komponent {name:?}", sys.name)
+            } else {
+                format!(
+                    "system {:?}, fråga {:?} nämner okänd komponent {name:?}",
+                    sys.name, q.name
+                )
+            }
+        })
+    }
+
+    /// Bytes per rad i en fråga (entitets-id, närvaromask om den har `optional`, kolumner).
     pub fn query_row_size(&self, sys: &SystemDesc, q: &QueryDesc) -> Result<usize> {
-        Ok(4 + self
-            .query_columns(sys, q)?
-            .iter()
-            .map(|&i| self.component(i).map_or(0, ComponentDesc::size_bytes))
-            .sum::<usize>())
+        let mask = if q.has_mask() { 4 } else { 0 };
+        Ok(4 + mask
+            + self
+                .query_columns(sys, q)?
+                .iter()
+                .map(|&i| self.component(i).map_or(0, ComponentDesc::size_bytes))
+                .sum::<usize>())
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -310,6 +338,30 @@ impl Description {
             }
             for q in s.queries() {
                 self.query_columns(s, &q)?;
+                let label = format!("system {:?}, fråga {:?}", s.name, q.name);
+                for name in q.with.iter().chain(&q.without) {
+                    self.query_component(s, &q, name)?;
+                }
+                for name in &q.without {
+                    ensure!(
+                        !q.reads.contains(name)
+                            && !q.writes.contains(name)
+                            && !q.optional.contains(name)
+                            && !q.with.contains(name),
+                        "{label}: {name:?} står i without och samtidigt bland reads, writes, optional eller with"
+                    );
+                }
+                ensure!(
+                    q.optional.len() <= MAX_OPTIONAL,
+                    "{label}: högst {MAX_OPTIONAL} optional, fick {}",
+                    q.optional.len()
+                );
+                for (j, name) in q.optional.iter().enumerate() {
+                    ensure!(
+                        !q.optional[..j].contains(name),
+                        "{label}: {name:?} står två gånger i optional"
+                    );
+                }
             }
         }
         Ok(())

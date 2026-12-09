@@ -938,6 +938,10 @@ struct QueryPlan {
     query: QueryDesc,
     columns: Vec<usize>,
     cols: Vec<Column>,
+    /// Bit i närvaromasken per kolumn (`optional`), annars `None`.
+    bits: Vec<Option<u32>>,
+    /// Närvaromasken som skickades, per rad.
+    masks: Vec<u32>,
     handles: Vec<Entity>,
     ids: Vec<u32>,
     payload_size: usize,
@@ -945,18 +949,44 @@ struct QueryPlan {
     range: std::ops::Range<usize>,
 }
 
-fn matches(e: &EntityRef, cols: &[Column]) -> bool {
-    // Utan kolumner gäller som förut: entiteter med dynamiska komponenter.
-    if cols.is_empty() {
-        return e.contains::<DynamicComponent>();
-    }
-    cols.iter().all(|c| match c {
+fn has(e: &EntityRef, c: &Column) -> bool {
+    match c {
         Column::Module(name) => e
             .get::<DynamicComponent>()
             .is_some_and(|dc| dc.get(name).is_some()),
         Column::Transform => e.contains::<Transform>(),
         Column::Sprite => e.contains::<Sprite>(),
-    })
+    }
+}
+
+/// Har entiteten något som en modul kan se (modulkomponenter eller en motorkomponent)?
+fn abi_visible(e: &EntityRef) -> bool {
+    e.contains::<DynamicComponent>() || e.contains::<Transform>() || e.contains::<Sprite>()
+}
+
+/// Vad en fråga kräver av en entitet.
+struct Filter {
+    required: Vec<Column>,
+    with: Vec<Column>,
+    without: Vec<Column>,
+    /// Ett system av den gamla formen utan kolumner: entiteter med modulkomponenter.
+    legacy_empty: bool,
+}
+
+impl Filter {
+    fn matches(&self, e: &EntityRef) -> bool {
+        let base = if self.required.is_empty() && self.with.is_empty() {
+            if self.legacy_empty {
+                e.contains::<DynamicComponent>()
+            } else {
+                abi_visible(e)
+            }
+        } else {
+            true
+        };
+        base && self.required.iter().chain(&self.with).all(|c| has(e, c))
+            && !self.without.iter().any(|c| has(e, c))
+    }
 }
 
 fn query_label(q: &QueryDesc) -> String {
@@ -986,22 +1016,69 @@ fn run_one(
             .iter()
             .map(|&id| Column::of(&desc, names, id))
             .collect::<Result<_>>()?;
+        // Bit i närvaromasken per kolumn (bara `optional`-kolumner har en).
+        let bits: Vec<Option<u32>> = columns
+            .iter()
+            .map(|&id| {
+                let name = desc.component(id).map(|c| c.name.as_str()).unwrap_or("");
+                query
+                    .optional
+                    .iter()
+                    .position(|o| o == name)
+                    .map(|b| b as u32)
+            })
+            .collect();
+        let named = |list: &[String]| -> Result<Vec<Column>> {
+            list.iter()
+                .map(|n| Column::of(&desc, names, desc.query_component(sys, &query, n)?))
+                .collect()
+        };
+        let filter = Filter {
+            required: columns
+                .iter()
+                .zip(&bits)
+                .filter(|(_, bit)| bit.is_none())
+                .map(|(&id, _)| Column::of(&desc, names, id))
+                .collect::<Result<_>>()?,
+            with: named(&query.with)?,
+            without: named(&query.without)?,
+            legacy_empty: sys.queries.is_none() && columns.is_empty(),
+        };
         let mut handles: Vec<Entity> = world
             .iter_entities()
-            .filter(|e| matches(e, &cols))
+            .filter(|e| filter.matches(e))
             .map(|e| e.id())
             .collect();
         handles.sort();
-        let payload_size: usize = columns
-            .iter()
-            .map(|&i| desc.component(i).map_or(0, |c| c.size_bytes()))
-            .sum();
+        let mask_size = if query.has_mask() { 4 } else { 0 };
+        let payload_size: usize = mask_size
+            + columns
+                .iter()
+                .map(|&i| desc.component(i).map_or(0, |c| c.size_bytes()))
+                .sum::<usize>();
         let mut builder = RowsBuilder::new();
         let mut row_ids = Vec::with_capacity(handles.len());
+        let mut masks = Vec::with_capacity(handles.len());
         for &entity in &handles {
             let e = world.entity(entity);
             let mut payload = Vec::with_capacity(payload_size);
-            for (col, &id) in cols.iter().zip(&columns) {
+            let mut mask = 0u32;
+            for (col, bit) in cols.iter().zip(&bits) {
+                if let Some(bit) = bit
+                    && has(&e, col)
+                {
+                    mask |= 1 << bit;
+                }
+            }
+            if query.has_mask() {
+                payload.extend_from_slice(&mask.to_le_bytes());
+            }
+            for ((col, &id), bit) in cols.iter().zip(&columns).zip(&bits) {
+                if bit.is_some_and(|b| mask & (1 << b) == 0) {
+                    let size = desc.component(id).map_or(0, |c| c.size_bytes());
+                    payload.resize(payload.len() + size, 0);
+                    continue;
+                }
                 match col {
                     Column::Module(name) => {
                         let comp = desc.component(id).context("komponent saknas")?;
@@ -1023,6 +1100,7 @@ fn run_one(
             }
             let id = ids.id_of(entity);
             row_ids.push(id);
+            masks.push(mask);
             builder.push(id, &payload)?;
         }
         let start = input.len();
@@ -1031,6 +1109,8 @@ fn run_one(
             query,
             columns,
             cols,
+            bits,
+            masks,
             handles,
             ids: row_ids,
             payload_size,
@@ -1042,7 +1122,13 @@ fn run_one(
     for (i, a) in plans.iter().enumerate() {
         for b in &plans[i + 1..] {
             for name in a.query.writes.iter().filter(|w| b.query.writes.contains(w)) {
-                if let Some(pos) = a.handles.iter().position(|e| b.handles.contains(e)) {
+                // En optional-kolumn som entiteten saknar skrivs inte, så den krockar inte.
+                let col = Column::of(&desc, names, desc.query_component(sys, &a.query, name)?)?;
+                let clash = a
+                    .handles
+                    .iter()
+                    .position(|e| b.handles.contains(e) && has(&world.entity(*e), &col));
+                if let Some(pos) = clash {
                     bail!(
                         "system {:?}: entitet {} finns i frågorna {:?} och {:?}, som båda skriver {name:?}",
                         sys.name,
@@ -1073,13 +1159,16 @@ fn run_one(
                 "modulen ändrade entitets-id på rad {row}{label} till {id}"
             );
             let entity = plan.handles[row];
-            let mut at = 0;
-            for (col, &cid) in plan.cols.iter().zip(&plan.columns) {
+            // Masken är bara indata; en saknad optional-kolumn skrivs aldrig tillbaka.
+            let mut at = if plan.query.has_mask() { 4 } else { 0 };
+            for ((col, &cid), bit) in plan.cols.iter().zip(&plan.columns).zip(&plan.bits) {
                 let comp = desc.component(cid).context("komponent saknas")?;
                 let size = comp.size_bytes();
                 let bytes = &payload[at..at + size];
                 at += size;
-                if !plan.query.writes.contains(&comp.name) {
+                if !plan.query.writes.contains(&comp.name)
+                    || bit.is_some_and(|b| plan.masks[row] & (1 << b) == 0)
+                {
                     continue;
                 }
                 row_updates.push((

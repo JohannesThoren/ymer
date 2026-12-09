@@ -172,3 +172,149 @@ fn duplicate_query_names_panic() {
         |_, _| {},
     );
 }
+
+// ------------------------------------------------------------ E-7: filter och markörer
+
+#[test]
+fn filters_are_described_only_when_given() {
+    let mut m = module();
+    m.marker("Alive");
+    m.system_queries(
+        0,
+        "s",
+        &[
+            Query::new("a")
+                .reads(&["Hunter"])
+                .with(&["Alive"])
+                .without(&["Prey"])
+                .optional(&["Transform"]),
+            Query::new("b").reads(&["Prey"]),
+        ],
+        |_, _| {},
+    );
+    let json = m.description_json();
+    assert!(
+        json.contains(r#"{"name":"Alive","fields":[],"default":{}}"#),
+        "{json}"
+    );
+    assert!(
+        json.contains(concat!(
+            r#"{"name":"a","reads":["Hunter"],"writes":[],"with":["Alive"],"without":["Prey"],"optional":["Transform"]},"#,
+            r#"{"name":"b","reads":["Prey"],"writes":[]}"#
+        )),
+        "{json}"
+    );
+}
+
+/// En rad: id 9, mask (bit 0 = Prey, bit 1 = Alive), Hunter.speed, Prey.hp, Alive (0 byte).
+fn optional_input(mask: u32, hp: f32) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend(le(1));
+    v.extend(le(9));
+    v.extend(le(mask));
+    v.extend(lef(4.0));
+    v.extend(lef(hp));
+    v
+}
+
+fn optional_module(
+    check: impl FnMut(f32, &mut [ymer_core::guest::Rows]) + 'static,
+) -> ModuleBuilder {
+    let mut m = module();
+    m.marker("Alive");
+    m.system_queries(
+        0,
+        "s",
+        &[Query::new("q")
+            .reads(&["Hunter"])
+            .writes(&["Prey"])
+            .optional(&["Prey", "Alive"])],
+        check,
+    );
+    m
+}
+
+#[test]
+fn optional_columns_follow_a_presence_mask() {
+    let mut m = optional_module(|_, qs| {
+        let q = &mut qs[0];
+        assert_eq!(q.entity(0), 9);
+        assert!(q.has(0, "Prey"));
+        assert!(!q.has(0, "Alive"));
+        assert!(q.has(0, "Hunter"), "en vanlig kolumn finns alltid");
+        let speed = q.field("Hunter", "speed");
+        let hp = q.field("Prey", "hp");
+        assert_eq!(q.get_f32(0, speed), 4.0);
+        assert_eq!(q.get_f32(0, hp), 6.0);
+        q.set_f32(0, hp, 5.0);
+    });
+    let out = m.run_system(0, 0.0, &optional_input(0b01, 6.0)).unwrap();
+    let mut want = optional_input(0b01, 5.0);
+    want.extend(le(0));
+    assert_eq!(out, want);
+}
+
+#[test]
+fn an_absent_optional_column_reads_as_zero() {
+    let mut m = optional_module(|_, qs| {
+        let q = &qs[0];
+        assert!(!q.has(0, "Prey"));
+        assert!(q.has(0, "Alive"));
+        assert_eq!(q.get_f32(0, q.field("Prey", "hp")), 0.0);
+    });
+    m.run_system(0, 0.0, &optional_input(0b10, 0.0)).unwrap();
+}
+
+#[test]
+fn with_names_count_as_present() {
+    let mut m = module();
+    m.marker("Alive");
+    m.system_queries(
+        0,
+        "s",
+        &[Query::new("q").reads(&["Hunter"]).with(&["Alive"])],
+        |_, qs| {
+            assert!(qs[0].has(0, "Alive"));
+        },
+    );
+    let mut input = le(1).to_vec();
+    input.extend(le(3));
+    input.extend(lef(1.0));
+    m.run_system(0, 0.0, &input).unwrap();
+}
+
+#[test]
+fn a_marker_can_be_spawned() {
+    let mut m = module();
+    m.marker("Alive");
+    m.system(0, "s", &[], &[], |_, rows| {
+        rows.spawn(&[("Alive", &[])]).unwrap();
+    });
+    let out = m.run_system(0, 0.0, &le(0)).unwrap();
+    // command_count 1, spawn, 1 komponent, index 2 (Hunter, Prey, Alive), inga bytes
+    assert_eq!(out, [le(0), le(1), le(2), le(1), le(2)].concat());
+}
+
+#[test]
+#[should_panic(expected = "Nope")]
+fn has_on_a_name_outside_the_query_panics() {
+    let mut m = module();
+    m.system_queries(0, "s", &[Query::new("q").reads(&["Hunter"])], |_, qs| {
+        qs[0].has(0, "Nope");
+    });
+    let mut input = le(1).to_vec();
+    input.extend(le(3));
+    input.extend(lef(1.0));
+    let _ = m.run_system(0, 0.0, &input);
+}
+
+#[test]
+#[should_panic(expected = "without")]
+fn a_name_both_with_and_without_panics() {
+    module().system_queries(
+        0,
+        "s",
+        &[Query::new("q").with(&["Prey"]).without(&["Prey"])],
+        |_, _| {},
+    );
+}
