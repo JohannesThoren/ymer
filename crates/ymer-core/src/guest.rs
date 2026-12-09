@@ -843,8 +843,33 @@ impl Rows<'_> {
     /// får användas (en `Transform` utan rotation/skala får alltså nollor; ange dem).
     /// Fel (okänd komponent/fält, fel värdetyp) ger `Err` och köar inget.
     pub fn spawn(&mut self, comps: &[(&str, &[(&str, Value)])]) -> Result<(), String> {
+        self.spawn_inner(None, comps)
+    }
+
+    /// Som [`Rows::spawn`], men med en token (kommando kind 3, E-8): när entiteten finns
+    /// talar runtimen om dess id, och [`spawned`]`(token)` ger det. Det sker direkt efter
+    /// systemet, före nästa system i samma bildruta.
+    pub fn spawn_with_token(
+        &mut self,
+        token: u32,
+        comps: &[(&str, &[(&str, Value)])],
+    ) -> Result<(), String> {
+        self.spawn_inner(Some(token), comps)
+    }
+
+    fn spawn_inner(
+        &mut self,
+        token: Option<u32>,
+        comps: &[(&str, &[(&str, Value)])],
+    ) -> Result<(), String> {
         let mut b = Vec::new();
-        b.extend_from_slice(&2u32.to_le_bytes());
+        match token {
+            Some(t) => {
+                b.extend_from_slice(&3u32.to_le_bytes());
+                b.extend_from_slice(&t.to_le_bytes());
+            }
+            None => b.extend_from_slice(&2u32.to_le_bytes()),
+        }
         b.extend_from_slice(&(comps.len() as u32).to_le_bytes());
         for (cname, values) in comps {
             let ci = component_id(self.components, cname)
@@ -945,6 +970,28 @@ pub unsafe fn blob_slice<'a>(ptr: u32, len: u32) -> &'a [u8] {
 
 thread_local! {
     static MODULE: RefCell<Option<ModuleBuilder>> = const { RefCell::new(None) };
+    /// Token -> entitets-id från `ymer_spawned` (E-8).
+    static SPAWNED: RefCell<std::collections::BTreeMap<u32, u32>> =
+        const { RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// `ymer_spawned`-kroppen: kommer ihåg vilket id spawnen med `token` fick.
+pub fn abi_spawned(token: u32, entity: u32) {
+    SPAWNED.with(|m| {
+        m.borrow_mut().insert(token, entity);
+    });
+}
+
+/// Entitets-id:t som spawnen med `token` ([`Rows::spawn_with_token`]) fick, om runtimen
+/// har rapporterat det. Posten ligger kvar tills den tas med [`take_spawned`] eller
+/// skrivs över av en ny spawn med samma token.
+pub fn spawned(token: u32) -> Option<u32> {
+    SPAWNED.with(|m| m.borrow().get(&token).copied())
+}
+
+/// Som [`spawned`], men tar bort posten.
+pub fn take_spawned(token: u32) -> Option<u32> {
+    SPAWNED.with(|m| m.borrow_mut().remove(&token))
 }
 
 /// Bygger modulen en gång (via `init`) och ger sedan `f` tillgång till den.
@@ -1239,7 +1286,7 @@ pub mod test_host {
 }
 
 /// Genererar ABI-exporterna (`ymer_abi_version`, `alloc`, `dealloc`,
-/// `ymer_describe`, `ymer_run_system`) för en modul. `$init` är en
+/// `ymer_describe`, `ymer_run_system`, `ymer_spawned`) för en modul. `$init` är en
 /// `fn(&mut ModuleBuilder)` som deklarerar komponenter och system. `declare_module!(init, ui)`
 /// exporterar dessutom `ymer_ui` (modulens UI-funktion registreras med [`ModuleBuilder::ui`]).
 #[macro_export]
@@ -1271,6 +1318,10 @@ macro_rules! declare_module {
         #[unsafe(no_mangle)]
         pub extern "C" fn ymer_run_system(system_id: u32, dt: f32, ptr: u32, len: u32) -> u64 {
             unsafe { $crate::guest::abi_run_system($init, system_id, dt, ptr, len) }
+        }
+        #[unsafe(no_mangle)]
+        pub extern "C" fn ymer_spawned(token: u32, entity: u32) {
+            $crate::guest::abi_spawned(token, entity)
         }
     };
 }

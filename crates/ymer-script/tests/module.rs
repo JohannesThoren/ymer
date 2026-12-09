@@ -172,6 +172,7 @@ fn despawn_and_spawn_commands() {
         vec![
             Command::Despawn { entity: 7 },
             Command::Spawn {
+                token: None,
                 components: vec![(0, 1.5f32.to_le_bytes().to_vec()), (1, (0..16u8).collect()),]
             }
         ]

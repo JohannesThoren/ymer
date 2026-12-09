@@ -380,6 +380,8 @@ enum RowUpdate {
 /// Komponenterna i ett spawn-kommando, sorterade efter ägare.
 #[derive(Default)]
 struct Spawn {
+    /// Kind 3 (E-8): rapporteras med `ymer_spawned` när entiteten finns.
+    token: Option<u32>,
     dynamic: DynamicComponent,
     has_dynamic: bool,
     transform: Option<Transform>,
@@ -1203,8 +1205,11 @@ fn run_one(
                     "modulen försökte ta bort entitet {entity}, som inte finns (id:t har aldrig delats ut)"
                 ),
             },
-            Command::Spawn { components } => {
-                let mut spawn = Spawn::default();
+            Command::Spawn { token, components } => {
+                let mut spawn = Spawn {
+                    token: *token,
+                    ..Default::default()
+                };
                 for (index, bytes) in components {
                     let comp = desc
                         .component(*index as usize)
@@ -1263,8 +1268,12 @@ fn run_one(
             entity.despawn();
         }
     }
+    let mut tokens = Vec::new();
     for spawn in spawns {
         let mut entity = world.spawn_empty();
+        if let Some(token) = spawn.token {
+            tokens.push((token, entity.id()));
+        }
         // En spawn utan några komponenter ger som förut en tom DynamicComponent.
         if spawn.has_dynamic || (spawn.transform.is_none() && spawn.sprite.is_none()) {
             entity.insert(spawn.dynamic);
@@ -1276,6 +1285,13 @@ fn run_one(
         if let Some(s) = spawn.sprite {
             entity.insert(s);
         }
+    }
+    // E-8: modulen får veta vilket id varje token fick, innan nästa system körs.
+    for (token, entity) in tokens {
+        let id = ids.id_of(entity);
+        module
+            .notify_spawned(token, id)
+            .with_context(|| format!("ymer_spawned({token}, {id})"))?;
     }
     Ok(())
 }

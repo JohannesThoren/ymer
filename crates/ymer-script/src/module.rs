@@ -36,8 +36,10 @@ pub enum Command {
     Despawn {
         entity: u32,
     },
-    /// `(komponentindex, komponentbytes)`.
+    /// `(komponentindex, komponentbytes)`. `token` är satt för kind 3 (E-8): runtimen
+    /// rapporterar entitetens id med `ymer_spawned(token, entity)`.
     Spawn {
+        token: Option<u32>,
         components: Vec<(u32, Vec<u8>)>,
     },
 }
@@ -115,6 +117,20 @@ impl GameModule {
     /// Hämtar och tömmer loggmeddelanden som modulen skickat via `ymer.log`.
     pub fn take_logs(&mut self) -> Vec<LogMessage> {
         self.guest.take_logs()
+    }
+
+    /// Har modulen den valfria exporten `ymer_spawned` (E-8)?
+    pub fn has_spawned_callback(&self) -> bool {
+        self.guest.has_spawned()
+    }
+
+    /// Talar om för modulen att spawn-kommandot med `token` gav entiteten `entity`
+    /// (`ymer_spawned`). Utan exporten händer ingenting.
+    pub fn notify_spawned(&mut self, token: u32, entity: u32) -> Result<()> {
+        if !self.guest.has_spawned() {
+            return Ok(());
+        }
+        self.guest.spawned(token, entity)
     }
 
     /// Har modulen exporten `ymer_ui`? (Se `docs/abi.md`.)
@@ -216,7 +232,15 @@ fn parse_output(desc: &Description, blob: &[u8], rows_len: usize) -> Result<Syst
             1 => commands.push(Command::Despawn {
                 entity: r.u32().with_context(|| format!("despawn-kommando {i}"))?,
             }),
-            2 => {
+            2 | 3 => {
+                let token = if kind == 3 {
+                    Some(
+                        r.u32()
+                            .with_context(|| format!("spawn-kommando {i} (token)"))?,
+                    )
+                } else {
+                    None
+                };
                 let n = r.u32().with_context(|| format!("spawn-kommando {i}"))?;
                 let mut components = Vec::new();
                 for _ in 0..n {
@@ -229,7 +253,7 @@ fn parse_output(desc: &Description, blob: &[u8], rows_len: usize) -> Result<Syst
                     })?;
                     components.push((idx, bytes.to_vec()));
                 }
-                commands.push(Command::Spawn { components });
+                commands.push(Command::Spawn { token, components });
             }
             k => bail!("kommando {i} har okänd kind {k}"),
         }

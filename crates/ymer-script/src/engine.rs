@@ -20,6 +20,10 @@ pub(crate) trait Guest {
     fn has_ui(&self) -> bool;
     /// Anropar `ymer_ui`. Får bara anropas när `has_ui` är sant.
     fn run_ui(&mut self, dt: f32, ptr: u32, len: u32) -> Result<u64>;
+    /// Finns den valfria exporten `ymer_spawned` (E-8)?
+    fn has_spawned(&self) -> bool;
+    /// Anropar `ymer_spawned(token, entity)`. Får bara anropas när `has_spawned` är sant.
+    fn spawned(&mut self, token: u32, entity: u32) -> Result<()>;
     fn write_memory(&mut self, ptr: u32, data: &[u8]) -> Result<()>;
     fn read_memory(&mut self, ptr: u32, len: u32) -> Result<Vec<u8>>;
     fn take_logs(&mut self) -> Vec<LogMessage>;
@@ -45,6 +49,8 @@ pub(crate) struct WasmtimeGuest {
     f_run: TypedFunc<(u32, f32, u32, u32), u64>,
     /// Valfri: moduler utan gränssnitt saknar `ymer_ui`.
     f_ui: Option<TypedFunc<(f32, u32, u32), u64>>,
+    /// Valfri (E-8): `ymer_spawned(token, entity)`.
+    f_spawned: Option<TypedFunc<(u32, u32), ()>>,
 }
 
 const MAX_LOG_BYTES: usize = 8192;
@@ -140,6 +146,11 @@ impl WasmtimeGuest {
         } else {
             None
         };
+        let f_spawned = if instance.get_export(&mut store, "ymer_spawned").is_some() {
+            Some(export(&instance, &mut store, "ymer_spawned")?)
+        } else {
+            None
+        };
         Ok(Self {
             store,
             fuel: limits.fuel,
@@ -150,6 +161,7 @@ impl WasmtimeGuest {
             f_describe,
             f_run,
             f_ui,
+            f_spawned,
         })
     }
 
@@ -409,6 +421,20 @@ impl Guest for WasmtimeGuest {
             .ok_or_else(|| anyhow!("modulen saknar export `ymer_ui`"))?;
         f.call(&mut self.store, (dt, ptr, len))
             .map_err(|e| trap_context(e, "ymer_ui"))
+    }
+
+    fn has_spawned(&self) -> bool {
+        self.f_spawned.is_some()
+    }
+
+    fn spawned(&mut self, token: u32, entity: u32) -> Result<()> {
+        self.refuel()?;
+        let f = self
+            .f_spawned
+            .as_ref()
+            .ok_or_else(|| anyhow!("modulen saknar export `ymer_spawned`"))?;
+        f.call(&mut self.store, (token, entity))
+            .map_err(|e| trap_context(e, "ymer_spawned"))
     }
 
     fn write_memory(&mut self, ptr: u32, data: &[u8]) -> Result<()> {

@@ -16,6 +16,7 @@ memory (`u32`). Status: draft for 2.0, subject to change until `format` 1 is rel
 | `ymer_describe` | `() -> u64` | Returns a packed blob `(ptr << 32) \| len` holding UTF-8 JSON, a `Description`. Called once at load. |
 | `ymer_run_system` | `(system_id: u32, dt: f32, ptr: u32, len: u32) -> u64` | Runs one system. Input is a rows blob at `ptr/len`. Returns a packed output blob (see below). Called once per system per frame. |
 | `ymer_ui` (optional) | `(dt: f32, ptr: u32, len: u32) -> u64` | The module's UI for this frame (see "UI export"). Called once per frame after all systems. A module without it has no UI. |
+| `ymer_spawned` (optional) | `(token: u32, entity: u32)` | The entity id a spawn command with a token (kind 3) got. See "Output blob". A module without it may still send kind 3; the token is then dropped. |
 
 ## `Description` (JSON)
 
@@ -173,7 +174,17 @@ repeat command_count times:
                       (component_index < 0x8000_0000: index in the module's `components`;
                        component_index >= 0x8000_0000: engine table index `component_index - 0x8000_0000`,
                        e.g. 0x8000_0000 is `Transform`, 0x8000_0001 is `Sprite`)
+    kind 3 (spawn with token): u32 token, then exactly as kind 2
 ```
+
+Spawn handles (kind 3, additive): after the runtime has applied the system's commands, it calls
+`ymer_spawned(token, entity)` once per kind 3 spawn, in command order, with the new entity's id
+(stable, see "Rows blob"). This happens before the next system runs, so a later system in the
+same frame and every later frame can use the id (despawn it, find it in rows, store it in a
+field). Tokens are the module's own numbers; the runtime never interprets them, and reusing a
+token is allowed. A trap in `ymer_spawned` fails the system. Guest side:
+`Rows::spawn_with_token(token, comps)`, then `guest::spawned(token)` (keeps the entry) or
+`guest::take_spawned(token)`; `declare_module!` exports `ymer_spawned`.
 
 A despawn of an id whose entity is already gone (for example removed earlier in the frame)
 does nothing; an id that was never handed out (or `0`) fails the system.

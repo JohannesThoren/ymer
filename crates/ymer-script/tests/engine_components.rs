@@ -205,7 +205,7 @@ fn spawn_guest(index: u32) -> Vec<u8> {
 fn spawn_command_may_name_an_engine_component() {
     let mut m = GameModule::load(&spawn_guest(ENGINE_COMPONENT_FLAG)).unwrap();
     let out = m.run_system(0, 0.0, &RowsBuilder::new().finish()).unwrap();
-    let Command::Spawn { components } = &out.commands[0] else {
+    let Command::Spawn { components, .. } = &out.commands[0] else {
         panic!("spawn väntades");
     };
     assert_eq!(components[0].0, ENGINE_COMPONENT_FLAG);

@@ -22,3 +22,7 @@ guest = []
 [[test]]
 name = "guest_queries"
 required-features = ["guest"]
+
+[[test]]
+name = "guest_spawn"
+required-features = ["guest"]
