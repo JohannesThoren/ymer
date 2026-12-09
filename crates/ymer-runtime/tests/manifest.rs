@@ -136,3 +136,31 @@ fn format_stays_one() {
     assert_eq!(ymer_runtime::manifest::SUPPORTED_FORMAT, 1);
     assert!(GameManifest::from_ron(PRESENTATION).unwrap().format == 1);
 }
+
+#[test]
+fn net_schemes_default_to_none_and_are_not_written_back() {
+    let m = GameManifest::from_ron(SAMPLE).unwrap();
+    assert!(m.net.is_empty(), "no network unless the game asks for it");
+    assert!(!m.allows_scheme("ws"));
+    assert!(!m.to_ron().unwrap().contains("net"));
+    assert!(GameManifest::new("a", "b.wasm", "c.scene").net.is_empty());
+}
+
+#[test]
+fn net_schemes_parse_and_round_trip() {
+    let text = SAMPLE.replace("start_scene", "net: [\"ws\", \"wss\", \"https\"],\n    start_scene");
+    let m = GameManifest::from_ron(&text).unwrap();
+    assert_eq!(m.net, ["ws", "wss", "https"]);
+    assert!(m.allows_scheme("ws") && m.allows_scheme("WSS") && m.allows_scheme("https"));
+    assert!(!m.allows_scheme("http"));
+    assert_eq!(GameManifest::from_ron(&m.to_ron().unwrap()).unwrap(), m);
+}
+
+#[test]
+fn unknown_net_schemes_are_refused() {
+    for bad in ["\"ftp\"", "\"WS\"", "\"\""] {
+        let text = SAMPLE.replace("start_scene", &format!("net: [{bad}],\n    start_scene"));
+        let err = GameManifest::from_ron(&text).unwrap_err().to_string();
+        assert!(err.contains("net"), "{bad}: {err}");
+    }
+}

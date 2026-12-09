@@ -4,7 +4,8 @@
 //!
 //! Presentationsfälten (`window`, `texture_filter`, `clear_color`, `ui_font`) är valfria
 //! och har standardvärden, så ett äldre manifest läses som förut och formatet förblir 1.
-//! Standardvärden skrivs inte tillbaka. Okända fält är fel.
+//! Standardvärden skrivs inte tillbaka. Okända fält är fel. `net` (E-11, E-12) listar de
+//! nätscheman spelet får använda; utan det har modulen inget nät.
 
 use serde::{Deserialize, Serialize};
 use ymer_core::Color;
@@ -37,7 +38,14 @@ pub struct GameManifest {
     /// inbyggda typsnitt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_font: Option<String>,
+    /// E-11, E-12: scheman som modulen får använda för nätet (`ws`, `wss` för `net_connect`,
+    /// `http`, `https` för `http_start`). Tomt (standard): inget nät, anropen misslyckas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub net: Vec<String>,
 }
+
+/// Scheman som får stå i `net`.
+pub const NET_SCHEMES: [&str; 4] = ["ws", "wss", "http", "https"];
 
 /// `window: (title, width, height, resizable)` i `game.ron`. Varje fält är valfritt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +118,7 @@ impl GameManifest {
             texture_filter: TextureFilter::default(),
             clear_color: default_clear_color(),
             ui_font: None,
+            net: Vec::new(),
         }
     }
 
@@ -141,7 +150,19 @@ impl GameManifest {
                 "{MANIFEST_FILE}: ui_font är tom (utelämna fältet för motorns typsnitt)"
             );
         }
+        for scheme in &manifest.net {
+            anyhow::ensure!(
+                NET_SCHEMES.contains(&scheme.as_str()),
+                "{MANIFEST_FILE}: net: okänt schema {scheme:?} (tillåtna: {})",
+                NET_SCHEMES.join(", ")
+            );
+        }
         Ok(manifest)
+    }
+
+    /// Får modulen använda schemat (`ws`, `https`, ...; skiftläget spelar ingen roll)?
+    pub fn allows_scheme(&self, scheme: &str) -> bool {
+        self.net.iter().any(|s| s.eq_ignore_ascii_case(scheme))
     }
 
     pub fn to_ron(&self) -> anyhow::Result<String> {
