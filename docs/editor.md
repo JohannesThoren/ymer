@@ -86,7 +86,9 @@ Mouse and keyboard act exactly as the headless `EditorGui` API: click, drag
 typed text, Delete, Tab, Enter, Escape, arrows, Home/End and PageUp/PageDown
 (source editor), Ctrl+S save, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo, Ctrl+B
 build, Ctrl+D duplicate (and Ctrl+C/X/V/A in the source editor; on macOS the
-Command key counts as Ctrl). Resizing the window lays the editor out again.
+Command key counts as Ctrl). Ctrl+= (or Ctrl++) and Ctrl+- zoom the UI by 0.25
+per step, Ctrl+0 goes back to the screen's own scale (see [UI scale](#ui-scale)).
+Resizing the window lays the editor out again.
 
 Without a display (Linux with neither `DISPLAY` nor `WAYLAND_DISPLAY`) it exits
 with status 1 and `error: no display: ...`. It never panics for that.
@@ -95,15 +97,60 @@ How a frame reaches the window: the editor draws with its own software renderer
 (the one that writes the screenshots), and each frame's pixels are uploaded to a
 wgpu texture and drawn over the window's surface as one fullscreen triangle.
 Frames are only drawn when something changed, or about 60 times a second while
-a game is playing. The layout uses physical pixels, so on a high-DPI screen the
-editor is small (no scale factor yet).
+a game is playing. A frame is always rendered at the window's physical size
+(at most 8192 x 8192; a larger window prints `error: the window is too large to
+draw ...` once and keeps the last frame), and the presenter copies it texel for
+texel (`textureLoad`, no sampling, so nothing is stretched or blurred); the
+texture is recreated whenever the size changes. A minimised window (zero size)
+is not drawn. When the surface is outdated (resize) or lost it is reconfigured
+or recreated and the frame is shown, not dropped; a timeout asks for another
+redraw.
+
+### UI scale
+
+The editor is laid out in **logical** pixels: logical size = physical window
+size / UI scale. Every metric (panel sizes, fonts, borders, scrollbars), hit
+test and the viewport use logical pixels, so the editor looks the same at any
+scale and only gets sharper. The software renderer draws the logical draw list
+at the scale: rectangles snap to whole physical pixels (thin lines keep at least
+1 px), glyphs are rasterised at `font size * scale`, the scene is rendered at the
+viewport's physical size and the selection frame is drawn on it in physical
+pixels. `InputTranslator` takes physical pointer positions, wheel pixels and
+window sizes and divides them by `EditorApp::scale()`; a wheel line (mouse
+notch) is 40 logical pixels. Picking in the viewport uses the physical image
+the user sees.
+
+The code editor's monospace grid stays exact: `CodeGrid::for_scale` rounds the
+column width (8 px at scale 1) and the line height (18 px) to whole physical
+pixels, and the renderer draws the code font at the size whose advance is that
+column width, advancing glyph by glyph in whole pixels.
+
+Where the scale comes from, strongest first:
+
+1. `ymer-editor --scale <factor|auto>` (also `--scale=1.5`).
+2. The environment variable `YMER_UI_SCALE` (same values; also used by `ymer edit`).
+3. The saved setting: `scale = auto` or a number in `settings.txt` next to
+   `recent-projects.txt` in the config directory (`ymer/settings.txt`). Ctrl+=,
+   Ctrl+- and Ctrl+0 write it.
+4. `auto`: the window's `scale_factor()` (1.5, 2, 3 ... on a high-DPI screen),
+   read at start and again on `ScaleFactorChanged` (moving the window to another
+   monitor), which lays out and redraws at once.
+
+Values are clamped to 0.5 to 4.0; something that is not a number is an error
+(`error: invalid UI scale "abc": ...`, exit status 2 for `ymer-editor`). A
+fixed scale ignores the screen's factor. A zoom step is 0.25 (from a scale that
+is not on that grid, like 1.33, it snaps first: 1.33 -> 1.5); the new scale is
+shown in the status bar (`UI scale 125%`) and saved as a fixed scale; Ctrl+0
+saves `auto` again. Zoom works on the welcome screen too.
 
 In the code, `ymer_editor::app::EditorApp` is the state machine
 (`Welcome | Project(EditorGui)`, `open`, `request_close`, recents),
 `app::input::InputTranslator` turns window events into calls on it, and
 `window` holds the winit and wgpu glue. `cargo run -p ymer-editor --example
 editor_shot -- <out dir>` also writes `editor_welcome.png`,
-`editor_new_project.png` and `editor_confirm.png`.
+`editor_new_project.png` and `editor_confirm.png`, and `editor_scale1.png`,
+`editor_scale15.png`, `editor_scale2.png` (the same project at scale 1, 1.5 and
+2, at 1280x720, 1920x1080 and 2560x1440) with `_code` variants.
 
 ## Command line
 
@@ -277,7 +324,8 @@ section still works.
   (`CHAR_W`, `LINE_H`). Text of exactly `CODE_FONT_SIZE` is drawn in the bundled
   DejaVu Sans Mono by the software renderer (`MONO_FONT`); the font size is a line
   height in `ab_glyph`, which is why it is 15.47 and not 13.3. A windowed frontend
-  must do the same mapping.
+  must do the same mapping. At other UI scales the grid is `CodeGrid` (whole
+  physical pixels, see [UI scale](#ui-scale)).
 - Build: the **Build** button / Ctrl+B saves the dirty files, then calls the
   `BuildRunner` (`EditorGui::with_runner`; the default `CargoRunner` runs `cargo
   build --release --target wasm32-unknown-unknown --message-format=json` in the
