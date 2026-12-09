@@ -51,6 +51,13 @@ fn build() -> Vec<ComponentDesc> {
             default: serde_json::Value::Null,
             public: false,
         },
+        // E-9: entitetens förälder (0 = ingen). Saknas på en entitet utan förälder.
+        ComponentDesc {
+            name: "Parent".into(),
+            fields: vec![field("entity", FieldType::Entity)],
+            default: serde_json::Value::Null,
+            public: false,
+        },
     ]
 }
 

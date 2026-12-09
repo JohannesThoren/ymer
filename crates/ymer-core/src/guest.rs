@@ -37,6 +37,8 @@ pub enum FieldType {
     F32s(u8),
     I32s(u8),
     U32s(u8),
+    /// Ett entitets-id (E-9), 4 byte; 0 är ingen entitet. Läses med [`Rows::get_entity`].
+    Entity,
 }
 
 impl FieldType {
@@ -67,6 +69,7 @@ impl FieldType {
             Self::F32s(n) => format!("f32x{n}"),
             Self::I32s(n) => format!("i32x{n}"),
             Self::U32s(n) => format!("u32x{n}"),
+            Self::Entity => "entity".into(),
         }
     }
 
@@ -100,6 +103,8 @@ pub enum Value {
     F32s(Vec<f32>),
     I32s(Vec<i32>),
     U32s(Vec<u32>),
+    /// Ett entitets-id (0 = ingen entitet).
+    Entity(u32),
 }
 
 /// Motorkomponenter som system får namnge som kolumner (reserverade namn; layouten
@@ -127,6 +132,8 @@ pub const ENGINE_COMPONENTS: &[(&str, &[(&str, FieldType)])] = &[
             ("flip_y", FieldType::Bool),
         ],
     ),
+    // E-9: entitetens förälder (0 = ingen).
+    ("Parent", &[("entity", FieldType::Entity)]),
 ];
 
 /// Komponent-id med den här biten satt är ett index i [`ENGINE_COMPONENTS`].
@@ -816,6 +823,15 @@ impl Rows<'_> {
         self.write_u32(p, v as u32);
     }
 
+    /// Ett `entity`-fält: entitets-id:t, 0 om ingen entitet.
+    pub fn get_entity(&self, row: usize, f: Field) -> u32 {
+        self.read_u32(self.pos(row, f, 0, f.ty == FieldType::Entity, "entity"))
+    }
+    pub fn set_entity(&mut self, row: usize, f: Field, entity: u32) {
+        let p = self.pos(row, f, 0, f.ty == FieldType::Entity, "entity");
+        self.write_u32(p, entity);
+    }
+
     /// Hela `f32xN`-fältet som array; panikar om `N` inte stämmer med fältet.
     pub fn get_f32s<const N: usize>(&self, row: usize, f: Field) -> [f32; N] {
         assert_eq!(f.ty.len(), N, "fältet har {} element, inte {N}", f.ty.len());
@@ -918,6 +934,7 @@ fn encode_value(dst: &mut [u8], ty: FieldType, v: &Value) -> Result<(), String> 
             xs.iter().map(|x| *x as u32).collect()
         }
         (FieldType::U32s(n), Value::U32s(xs)) if xs.len() == n as usize => xs.clone(),
+        (FieldType::Entity, Value::Entity(x)) => vec![*x],
         _ => return Err(format!("värdet passar inte fälttypen {}", ty.name())),
     };
     for (i, w) in words.iter().enumerate() {
@@ -1566,7 +1583,7 @@ mod tests {
             .iter()
             .map(|(n, f)| (*n, f.iter().map(|(_, t)| t.size()).sum()))
             .collect();
-        assert_eq!(sizes, [("Transform", 40), ("Sprite", 44)]);
+        assert_eq!(sizes, [("Transform", 40), ("Sprite", 44), ("Parent", 4)]);
     }
 
     #[test]

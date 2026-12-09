@@ -59,6 +59,35 @@ impl ComponentType {
         (self.write)(world, entity, value)
     }
 
+    /// Som `read`, för en scen som sparas: entitetsfält (E-9) blir scenens id via `save`
+    /// (`None` om entiteten inte sparas). Inbyggda typer läses som med `read`.
+    pub fn read_scene(
+        &self,
+        world: &World,
+        entity: Entity,
+        save: &dyn Fn(Entity) -> Option<u32>,
+    ) -> Option<Box<RawValue>> {
+        if let Some(dynamic) = self.dynamic {
+            return dynamic.read_scene(world, entity, save);
+        }
+        (self.read)(world, entity)
+    }
+
+    /// Som `write`, för en scen som laddas: entitetsfält är scenens id och slås upp med
+    /// `load`; ett id som inte finns i scenen är ett fel.
+    pub fn write_scene(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        value: &RawValue,
+        load: &dyn Fn(u32) -> Option<Entity>,
+    ) -> anyhow::Result<()> {
+        if let Some(dynamic) = self.dynamic {
+            return dynamic.write_scene(world, entity, value, load);
+        }
+        (self.write)(world, entity, value)
+    }
+
     /// Samma sak som `read`, men som JSON – gränssnittet mot skript.
     pub fn read_json(&self, world: &World, entity: Entity) -> Option<serde_json::Value> {
         if let Some(dynamic) = self.dynamic {
@@ -341,12 +370,14 @@ impl Scene {
             })
             .collect();
 
+        // Entitetsfält (E-9) skrivs som scenens id; en entitet som inte sparas blir `None`.
+        let save = |e: Entity| kept.contains(&e).then(|| index[&e]);
         let mut scene = Scene::default();
         for entity in &entities {
             let mut components = BTreeMap::new();
             let mut dynamic = BTreeMap::new();
             for component_type in registry.iter() {
-                if let Some(value) = component_type.read(world, *entity) {
+                if let Some(value) = component_type.read_scene(world, *entity, &save) {
                     let target = if component_type.is_dynamic() {
                         &mut dynamic
                     } else {
@@ -417,6 +448,7 @@ impl Scene {
         for entity in &self.entities {
             mapping.insert(entity.id, world.spawn_empty().id());
         }
+        let load = |id: u32| mapping.get(&id).copied();
 
         for scene_entity in &self.entities {
             let entity = mapping[&scene_entity.id];
@@ -437,7 +469,7 @@ impl Scene {
                         )
                     },
                 )?;
-                component_type.write(world, entity, value)?;
+                component_type.write_scene(world, entity, value, &load)?;
             }
 
             // GlobalTransform sparas aldrig; den räknas ut av propagate_transforms.

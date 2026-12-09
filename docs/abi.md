@@ -47,8 +47,8 @@ component `Name` appears in the world, in scenes and in `save_scene` as `<mod-id
 the module itself keeps using the plain name.
 
 Field types (fixed size, 4 bytes each unless an array): `f32`, `i32`, `u32`,
-`bool` (stored as `u32` 0/1), and `[f32; N]`, `[i32; N]`, `[u32; N]` with `N` from 1 to 16
-written as `"f32x3"`, `"i32x2"` and so on. A component's binary layout is its fields in
+`bool` (stored as `u32` 0/1), `entity` (an entity id, see "Entity references"), and
+`[f32; N]`, `[i32; N]`, `[u32; N]` with `N` from 1 to 16 written as `"f32x3"`, `"i32x2"` and so on. A component's binary layout is its fields in
 declaration order with no padding. A component index is its position in `components`.
 Engine components (below) use the same layout rules.
 A system's component list is `reads` followed by any names in `writes` not already in
@@ -122,6 +122,7 @@ the position below and never changes; new engine components are added last.
 |---|---|---|---|
 | 0 | `Transform` | 0: `translation` `f32x3`, 12: `rotation` `f32x4` (quaternion x, y, z, w), 28: `scale` `f32x3` | 40 |
 | 1 | `Sprite` | 0: `size` `f32x2`, 8: `color` `f32x4` (r, g, b, a, linear), 24: `columns` `u32`, 28: `rows` `u32`, 32: `index` `u32`, 36: `flip_x` `bool`, 40: `flip_y` `bool` | 44 |
+| 2 | `Parent` | 0: `entity` `entity` (the parent's id) | 4 |
 
 `Sprite.texture` is a string and is not part of the ABI: it is left unchanged on write-back,
 and empty for a sprite created by a spawn command. The sprite has no layer field.
@@ -138,6 +139,41 @@ Rules the runtime applies:
   included (`reads: ["Tag"], writes: ["Transform"]` gives Tag, then Transform).
 - A module without engine names in its systems is unaffected, and `ymer_abi_version`
   stays `1`.
+
+### Hierarchy (`Parent`)
+
+`Parent` is the runtime's parent link (the same link scenes store as `parent`). An entity has
+the column only while it has a parent, so `with: ["Parent"]` selects children and
+`without: ["Parent"]` selects roots.
+
+- Writing `Parent.entity` moves the entity under another parent; `0` detaches it (it becomes
+  a root and loses the column). An id that was never handed out or whose entity is gone fails
+  the system, and so does a write that would make an entity its own ancestor (checked for all
+  of the system's writes together, before anything is applied). A row write never adds the
+  column, so a root gets a parent only by being spawned with one (an absent `optional`
+  `Parent` is not written back).
+- A spawn command may carry `Parent` (index `0x8000_0002`); the parent must exist (`0` means
+  none). Spawns are applied before despawns, so a child spawned under an entity that the same
+  system despawns goes with it.
+- Despawning an entity despawns its children, recursively. Their ids are gone too: a later
+  despawn of them does nothing.
+
+### Entity references
+
+A field of type `entity` holds an entity id, 4 bytes, `0` meaning none.
+
+- Reading: a reference to an entity that no longer exists reads as `0`.
+- Writing (row or spawn): `0` and the id of an entity that is gone store "none"; an id that
+  was never handed out fails the system, naming the component and field.
+- A `default` may only leave the field out or set it to `null`.
+- Scenes store the referenced entity's scene id (`"target": 3`) or `None`, and the runtime
+  remaps them when a scene is loaded (`Scene::spawn_into`, the start scene, `GameRuntime::load_scene`).
+  `save_scene` writes scene ids; a reference to an entity that is not saved (for example
+  outside a prefab's subtree) is written as `None`. A scene id that is not in the scene is an
+  error naming the component and field.
+
+Guest side: `FieldType::Entity`, `Value::Entity(id)` in spawns, `Rows::get_entity` and
+`Rows::set_entity`.
 
 ## Rows blob (runtime to module)
 

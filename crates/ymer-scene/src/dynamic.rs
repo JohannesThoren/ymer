@@ -30,6 +30,9 @@ pub enum FieldType {
     F32s(u8),
     I32s(u8),
     U32s(u8),
+    /// En referens till en annan entitet (E-9). I världen en `Entity`, i en scenfil
+    /// scenens id (ommappas vid sparning och laddning), i ABI:t ett entitets-id.
+    Entity,
 }
 
 impl FieldType {
@@ -40,6 +43,7 @@ impl FieldType {
             "i32" => Some(Self::I32),
             "u32" => Some(Self::U32),
             "bool" => Some(Self::Bool),
+            "entity" => Some(Self::Entity),
             _ => None,
         };
         if let Some(simple) = simple {
@@ -72,6 +76,7 @@ impl FieldType {
             Self::F32s(n) => format!("f32x{n}"),
             Self::I32s(n) => format!("i32x{n}"),
             Self::U32s(n) => format!("u32x{n}"),
+            Self::Entity => "entity".into(),
         }
     }
 }
@@ -137,11 +142,27 @@ pub enum DynamicValue {
     F32s(Vec<f32>),
     I32s(Vec<i32>),
     U32s(Vec<u32>),
+    /// Fälttypen `entity`; `None` är "ingen entitet".
+    Entity(Option<Entity>),
+}
+
+/// Hur entitetsreferenser skrivs och läses: som `Entity::to_bits` (i samma värld, t.ex.
+/// editorns ångra), eller som scenens id när en scen sparas och laddas.
+pub(crate) enum Refs<'a> {
+    Bits,
+    /// Sparning: entitet till scenens id (`None` om entiteten inte sparas).
+    Save(&'a dyn Fn(Entity) -> Option<u32>),
+    /// Laddning: scenens id till den nya entiteten.
+    Load(&'a dyn Fn(u32) -> Option<Entity>),
+    /// Ett standardvärde: bara `null` är tillåtet.
+    Default,
 }
 
 impl Serialize for DynamicValue {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
+            Self::Entity(Some(e)) => s.serialize_u64(e.to_bits()),
+            Self::Entity(None) => s.serialize_none(),
             Self::F32(v) => s.serialize_f32(*v),
             Self::I32(v) => s.serialize_i32(*v),
             Self::U32(v) => s.serialize_u32(*v),
@@ -242,7 +263,32 @@ fn convert_scalar(ty: FieldType, value: &Value) -> Option<DynamicValue> {
             Some(DynamicValue::U32(u32::try_from(value.as_u64()?).ok()?))
         }
         FieldType::Bool => Some(DynamicValue::Bool(value.as_bool()?)),
+        FieldType::Entity => None,
     }
+}
+
+/// Tolkar ett `entity`-fält. `null` är alltid "ingen entitet".
+fn convert_entity(value: &Value, refs: &Refs) -> Result<DynamicValue, String> {
+    if value.is_null() {
+        return Ok(DynamicValue::Entity(None));
+    }
+    let n = value
+        .as_u64()
+        .ok_or_else(|| format!("expected entity, got {}", describe(value)))?;
+    let entity = match refs {
+        Refs::Bits | Refs::Save(_) => Entity::try_from_bits(n),
+        Refs::Load(map) => {
+            let id = u32::try_from(n).map_err(|_| format!("expected a scene id, got {n}"))?;
+            Some(
+                map(id)
+                    .ok_or_else(|| format!("refers to scene id {id}, which is not in the scene"))?,
+            )
+        }
+        Refs::Default => return Err("a default must be null (no entity)".into()),
+    };
+    entity
+        .map(|e| DynamicValue::Entity(Some(e)))
+        .ok_or_else(|| format!("{n} is not an entity"))
 }
 
 fn convert(ty: FieldType, value: &Value) -> Option<DynamicValue> {
@@ -289,7 +335,7 @@ impl DynamicType {
         let empty = Value::Object(Default::default());
         let given = if default.is_null() { &empty } else { default };
         this.default = this
-            .parse(given, Some(&zeros))
+            .parse(given, Some(&zeros), &Refs::Default)
             .context("invalid default value")?;
         Ok(this)
     }
@@ -306,6 +352,7 @@ impl DynamicType {
                 FieldType::F32s(n) => DynamicValue::F32s(vec![0.0; n as usize]),
                 FieldType::I32s(n) => DynamicValue::I32s(vec![0; n as usize]),
                 FieldType::U32s(n) => DynamicValue::U32s(vec![0; n as usize]),
+                FieldType::Entity => DynamicValue::Entity(None),
             };
             out.0.insert(field.name.clone(), zero);
         }
@@ -314,7 +361,12 @@ impl DynamicType {
 
     /// Validerar JSON mot schemat. Saknade fält tas från `base`; utan `base`
     /// måste alla fält finnas.
-    fn parse(&self, value: &Value, base: Option<&DynamicFields>) -> anyhow::Result<DynamicFields> {
+    fn parse(
+        &self,
+        value: &Value,
+        base: Option<&DynamicFields>,
+        refs: &Refs,
+    ) -> anyhow::Result<DynamicFields> {
         let name = self.name;
         let object = value
             .as_object()
@@ -327,6 +379,12 @@ impl DynamicType {
         let mut out = DynamicFields::default();
         for field in &self.schema.fields {
             match object.get(&field.name) {
+                Some(raw) if field.ty == FieldType::Entity => {
+                    let converted = convert_entity(raw, refs).map_err(|why| {
+                        anyhow!("component '{name}': field '{}' {why}", field.name)
+                    })?;
+                    out.0.insert(field.name.clone(), converted);
+                }
                 Some(raw) => {
                     let converted = convert(field.ty, raw).ok_or_else(|| {
                         anyhow!(
@@ -350,18 +408,41 @@ impl DynamicType {
     }
 
     /// Fält i schemaordning som serialiserbar karta.
-    fn view<'a>(&'a self, fields: &'a DynamicFields) -> View<'a> {
-        View { ty: self, fields }
+    fn view<'a>(&'a self, fields: &'a DynamicFields, refs: &'a Refs<'a>) -> View<'a> {
+        View {
+            ty: self,
+            fields,
+            refs,
+        }
     }
 
     pub(crate) fn read(&self, world: &World, entity: Entity) -> Option<Box<ron::value::RawValue>> {
+        self.read_with(world, entity, &Refs::Bits)
+    }
+
+    /// Som `read`, men entitetsfält blir scenens id (`save`); en entitet utanför scenen blir `None`.
+    pub(crate) fn read_scene(
+        &self,
+        world: &World,
+        entity: Entity,
+        save: &dyn Fn(Entity) -> Option<u32>,
+    ) -> Option<Box<ron::value::RawValue>> {
+        self.read_with(world, entity, &Refs::Save(save))
+    }
+
+    fn read_with(
+        &self,
+        world: &World,
+        entity: Entity,
+        refs: &Refs,
+    ) -> Option<Box<ron::value::RawValue>> {
         let fields = world.get::<DynamicComponent>(entity)?.get(self.name)?;
-        ron::value::RawValue::from_rust(&self.view(fields)).ok()
+        ron::value::RawValue::from_rust(&self.view(fields, refs)).ok()
     }
 
     pub(crate) fn read_json(&self, world: &World, entity: Entity) -> Option<Value> {
         let fields = world.get::<DynamicComponent>(entity)?.get(self.name)?;
-        serde_json::to_value(self.view(fields)).ok()
+        serde_json::to_value(self.view(fields, &Refs::Bits)).ok()
     }
 
     pub(crate) fn write(
@@ -370,10 +451,33 @@ impl DynamicType {
         entity: Entity,
         raw: &ron::value::RawValue,
     ) -> anyhow::Result<()> {
+        self.write_with(world, entity, raw, &Refs::Bits)
+    }
+
+    /// Som `write`, men entitetsfält är scenens id och slås upp med `load`.
+    pub(crate) fn write_scene(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        raw: &ron::value::RawValue,
+        load: &dyn Fn(u32) -> Option<Entity>,
+    ) -> anyhow::Result<()> {
+        self.write_with(world, entity, raw, &Refs::Load(load))
+    }
+
+    fn write_with(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        raw: &ron::value::RawValue,
+        refs: &Refs,
+    ) -> anyhow::Result<()> {
         let value: Value = raw
             .into_rust()
             .map_err(|err| anyhow!("component '{}': {err}", self.name))?;
-        self.write_json(world, entity, value)
+        let fields = self.parse(&value, Some(&self.default), refs)?;
+        self.store(world, entity, fields);
+        Ok(())
     }
 
     pub(crate) fn write_json(
@@ -382,7 +486,7 @@ impl DynamicType {
         entity: Entity,
         value: Value,
     ) -> anyhow::Result<()> {
-        let fields = self.parse(&value, Some(&self.default))?;
+        let fields = self.parse(&value, Some(&self.default), &Refs::Bits)?;
         self.store(world, entity, fields);
         Ok(())
     }
@@ -417,14 +521,27 @@ impl DynamicType {
 struct View<'a> {
     ty: &'a DynamicType,
     fields: &'a DynamicFields,
+    refs: &'a Refs<'a>,
 }
 
 impl Serialize for View<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let mut map = s.serialize_map(Some(self.ty.schema.fields.len()))?;
         for field in &self.ty.schema.fields {
-            if let Some(value) = self.fields.get(&field.name) {
-                map.serialize_entry(&field.name, value)?;
+            match (self.fields.get(&field.name), self.refs) {
+                (Some(DynamicValue::Entity(Some(e))), Refs::Save(save)) => {
+                    let id = save(*e);
+                    if id.is_none() {
+                        log::warn!(
+                            "{}.{}: refers to an entity that is not saved; written as None",
+                            self.ty.name,
+                            field.name
+                        );
+                    }
+                    map.serialize_entry(&field.name, &id)?;
+                }
+                (Some(value), _) => map.serialize_entry(&field.name, value)?,
+                (None, _) => {}
             }
         }
         map.end()

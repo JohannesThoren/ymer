@@ -1498,10 +1498,13 @@ fn default_raw(desc: &ComponentDesc) -> Result<Box<RawValue>, String> {
         _ => Value::Object(
             desc.fields
                 .iter()
+                // Ett entitetsfält som saknas blir "ingen entitet".
+                .filter(|f| f.ty != FieldType::Entity)
                 .map(|f| {
                     let v = match f.ty {
                         FieldType::Scalar(s) => zero(s),
                         FieldType::Array(s, n) => Value::Array(vec![zero(s); n as usize]),
+                        FieldType::Entity => Value::Null,
                     };
                     (f.name.clone(), v)
                 })

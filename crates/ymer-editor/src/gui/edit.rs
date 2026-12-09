@@ -321,6 +321,10 @@ fn parse_typed(
     field: &str,
 ) -> Result<Value, String> {
     match (ty, index) {
+        // Entitetsreferenser redigeras inte i inspektören än (E-25).
+        (FieldType::Entity, _) => Err(format!(
+            "{field} is an entity reference and cannot be edited here"
+        )),
         (FieldType::Scalar(scalar), None) => parse_scalar(scalar, text),
         (FieldType::Scalar(_), Some(_)) => Err(format!("{field} is not a list")),
         (FieldType::Array(scalar, n), Some(i)) => {

@@ -35,7 +35,8 @@ pub mod codec {
     //! ymer-script och ymer-scene har var sin `FieldType`; här matchas de på form,
     //! och schemat är alltid modulens `ComponentDesc`.
 
-    use anyhow::{Result, bail, ensure};
+    use anyhow::{Context, Result, bail, ensure};
+    use bevy_ecs::entity::Entity;
     use ymer_scene::{DynamicFields, DynamicValue};
     use ymer_script::{ComponentDesc, FieldType, Scalar};
 
@@ -123,10 +124,23 @@ pub mod codec {
     }
 
     /// Lägger komponentens fält sist i `out`. Fel om ett fält saknas eller har fel typ/längd.
+    /// Ett `entity`-fält kräver [`encode_component_refs`].
     pub fn encode_component(
         desc: &ComponentDesc,
         value: &DynamicFields,
         out: &mut Vec<u8>,
+    ) -> Result<()> {
+        encode_component_refs(desc, value, out, &mut |_| {
+            bail!("entitetsfält kräver entitets-id:n (encode_component_refs)")
+        })
+    }
+
+    /// Som [`encode_component`]; `refs` ger ABI-id:t för ett `entity`-fälts värde (0 för ingen).
+    pub fn encode_component_refs(
+        desc: &ComponentDesc,
+        value: &DynamicFields,
+        out: &mut Vec<u8>,
+        refs: &mut dyn FnMut(Option<Entity>) -> Result<u32>,
     ) -> Result<()> {
         let start = out.len();
         for field in &desc.fields {
@@ -134,7 +148,13 @@ pub mod codec {
                 out.truncate(start);
                 bail!("komponenten {:?} saknar fältet {:?}", desc.name, field.name);
             };
-            if let Err(err) = encode_value(field.ty, v, out) {
+            let done = match (field.ty, v) {
+                (FieldType::Entity, DynamicValue::Entity(e)) => {
+                    refs(*e).map(|id| out.extend_from_slice(&id.to_le_bytes()))
+                }
+                _ => encode_value(field.ty, v, out),
+            };
+            if let Err(err) = done {
                 out.truncate(start);
                 return Err(err.context(format!("{}.{}", desc.name, field.name)));
             }
@@ -180,7 +200,19 @@ pub mod codec {
     }
 
     /// Tolkar exakt `desc.size_bytes()` bytes. Fel längd ger fel, aldrig panik.
+    /// Ett `entity`-fält kräver [`decode_component_refs`].
     pub fn decode_component(desc: &ComponentDesc, bytes: &[u8]) -> Result<DynamicFields> {
+        decode_component_refs(desc, bytes, &mut |_| {
+            bail!("entitetsfält kräver entitets-id:n (decode_component_refs)")
+        })
+    }
+
+    /// Som [`decode_component`]; `refs` slår upp ett `entity`-fälts ABI-id (0 är ingen entitet).
+    pub fn decode_component_refs(
+        desc: &ComponentDesc,
+        bytes: &[u8],
+        refs: &mut dyn FnMut(u32) -> Result<Option<Entity>>,
+    ) -> Result<DynamicFields> {
         ensure!(
             bytes.len() == desc.size_bytes(),
             "komponenten {:?} förväntar {} bytes, fick {}",
@@ -194,7 +226,15 @@ pub mod codec {
             let size = field.ty.size_bytes();
             let chunk = &bytes[at..at + size];
             at += size;
-            fields.set(&field.name, decode_value(field.ty, chunk));
+            let value = if field.ty == FieldType::Entity {
+                let id = take_u32(chunk, 0);
+                DynamicValue::Entity(
+                    refs(id).with_context(|| format!("{}.{}", desc.name, field.name))?,
+                )
+            } else {
+                decode_value(field.ty, chunk)
+            };
+            fields.set(&field.name, value);
         }
         Ok(fields)
     }
@@ -228,6 +268,8 @@ pub mod codec {
             FieldType::Array(Scalar::U32 | Scalar::Bool, _) => {
                 DynamicValue::U32s(words(chunk).map(u32::from_le_bytes).collect())
             }
+            // Avkodas av `decode_component_refs`, som har id-tabellen.
+            FieldType::Entity => DynamicValue::Entity(None),
         }
     }
 }
@@ -327,6 +369,8 @@ enum Column {
     Module(String),
     Transform,
     Sprite,
+    /// E-9: bevys `ChildOf`.
+    Parent,
 }
 
 /// Namnen i världen för en moduls komponenter, efter modulens komponentindex. Spelmodulens
@@ -366,6 +410,7 @@ impl Column {
         match comp.name.as_str() {
             "Transform" => Ok(Column::Transform),
             "Sprite" => Ok(Column::Sprite),
+            "Parent" => Ok(Column::Parent),
             other => bail!("runtimen saknar kodning för motorkomponenten {other:?}"),
         }
     }
@@ -375,6 +420,8 @@ enum RowUpdate {
     Module(String, ymer_scene::DynamicFields),
     Transform(Transform),
     Sprite(Sprite),
+    /// Ny förälder; `None` tar bort den.
+    Parent(Option<Entity>),
 }
 
 /// Komponenterna i ett spawn-kommando, sorterade efter ägare.
@@ -386,6 +433,7 @@ struct Spawn {
     has_dynamic: bool,
     transform: Option<Transform>,
     sprite: Option<Sprite>,
+    parent: Option<Entity>,
 }
 
 pub struct GameRuntime {
@@ -935,6 +983,39 @@ impl AbiIds {
     }
 }
 
+/// ABI-id:t för en entitetsreferens: 0 för ingen eller en entitet som inte finns längre.
+fn abi_ref(world: &World, ids: &mut AbiIds, entity: Option<Entity>) -> u32 {
+    match entity {
+        Some(e) if world.get_entity(e).is_ok() => ids.id_of(e),
+        _ => 0,
+    }
+}
+
+/// Ett `entity`-fält från modulen: 0 och en borttagen entitet blir "ingen"; ett id som
+/// aldrig delats ut är ett fel.
+fn field_ref(world: &World, ids: &AbiIds, id: u32) -> Result<Option<Entity>> {
+    if id == 0 {
+        return Ok(None);
+    }
+    match ids.lookup(world, id) {
+        IdLookup::Live(e) => Ok(Some(e)),
+        IdLookup::Gone => Ok(None),
+        IdLookup::Unknown => bail!("entitets-id {id} finns inte (har aldrig delats ut)"),
+    }
+}
+
+/// `Parent.entity` från modulen: 0 är ingen förälder; föräldern måste finnas.
+fn parent_ref(world: &World, ids: &AbiIds, id: u32) -> Result<Option<Entity>> {
+    if id == 0 {
+        return Ok(None);
+    }
+    match ids.lookup(world, id) {
+        IdLookup::Live(e) => Ok(Some(e)),
+        IdLookup::Gone => bail!("Parent: entitet {id} finns inte längre"),
+        IdLookup::Unknown => bail!("Parent: entitets-id {id} finns inte (har aldrig delats ut)"),
+    }
+}
+
 /// En fråga i ett system, klar att kodas: kolumner och de entiteter som matchar.
 struct QueryPlan {
     query: QueryDesc,
@@ -958,12 +1039,16 @@ fn has(e: &EntityRef, c: &Column) -> bool {
             .is_some_and(|dc| dc.get(name).is_some()),
         Column::Transform => e.contains::<Transform>(),
         Column::Sprite => e.contains::<Sprite>(),
+        Column::Parent => e.contains::<ChildOf>(),
     }
 }
 
 /// Har entiteten något som en modul kan se (modulkomponenter eller en motorkomponent)?
 fn abi_visible(e: &EntityRef) -> bool {
-    e.contains::<DynamicComponent>() || e.contains::<Transform>() || e.contains::<Sprite>()
+    e.contains::<DynamicComponent>()
+        || e.contains::<Transform>()
+        || e.contains::<Sprite>()
+        || e.contains::<ChildOf>()
 }
 
 /// Vad en fråga kräver av en entitet.
@@ -1088,7 +1173,14 @@ fn run_one(
                             .get::<DynamicComponent>()
                             .context("entiteten förlorade sina dynamiska komponenter")?;
                         let fields = dc.get(name).context("komponent saknas")?;
-                        codec::encode_component(comp, fields, &mut payload)?;
+                        codec::encode_component_refs(comp, fields, &mut payload, &mut |r| {
+                            Ok(abi_ref(world, ids, r))
+                        })?;
+                    }
+                    Column::Parent => {
+                        let parent = e.get::<ChildOf>().context("Parent saknas")?.0;
+                        let id = abi_ref(world, ids, Some(parent));
+                        payload.extend_from_slice(&id.to_le_bytes());
                     }
                     Column::Transform => codec::encode_transform(
                         e.get::<Transform>().context("Transform saknas")?,
@@ -1176,8 +1268,15 @@ fn run_one(
                 row_updates.push((
                     entity,
                     match col {
-                        Column::Module(name) => {
-                            RowUpdate::Module(name.clone(), codec::decode_component(comp, bytes)?)
+                        Column::Module(name) => RowUpdate::Module(
+                            name.clone(),
+                            codec::decode_component_refs(comp, bytes, &mut |id| {
+                                field_ref(world, ids, id)
+                            })?,
+                        ),
+                        Column::Parent => {
+                            let id = u32::from_le_bytes(bytes.try_into().context("Parent")?);
+                            RowUpdate::Parent(parent_ref(world, ids, id)?)
                         }
                         Column::Transform => RowUpdate::Transform(codec::decode_transform(bytes)?),
                         // Texturen följer med: den finns inte i ABI:t, så den läses från entiteten.
@@ -1220,6 +1319,12 @@ fn run_one(
                                 spawn.transform = Some(codec::decode_transform(bytes)?)
                             }
                             Column::Sprite => spawn.sprite = Some(codec::decode_sprite(bytes, "")?),
+                            Column::Parent => {
+                                let id = u32::from_le_bytes(
+                                    bytes.as_slice().try_into().context("Parent")?,
+                                );
+                                spawn.parent = parent_ref(world, ids, id)?;
+                            }
                             Column::Module(_) => {
                                 unreachable!("motorindex ger aldrig en modulkolumn")
                             }
@@ -1227,7 +1332,9 @@ fn run_one(
                     } else {
                         spawn.dynamic.insert(
                             &names.0[*index as usize],
-                            codec::decode_component(comp, bytes)?,
+                            codec::decode_component_refs(comp, bytes, &mut |id| {
+                                field_ref(world, ids, id)
+                            })?,
                         );
                         spawn.has_dynamic = true;
                     }
@@ -1237,7 +1344,33 @@ fn run_one(
         }
     }
 
-    // Tillämpa: rader, sedan kommandon.
+    // Föräldrabyten får inte ge en cykel, inte ens tillsammans.
+    let mut moved: HashMap<Entity, Option<Entity>> = HashMap::new();
+    for (entity, update) in &row_updates {
+        if let RowUpdate::Parent(parent) = update {
+            moved.insert(*entity, *parent);
+            let parent_of = |e: Entity| match moved.get(&e) {
+                Some(p) => *p,
+                None => world.get::<ChildOf>(e).map(|c| c.0),
+            };
+            let mut cursor = *parent;
+            let mut steps = 0usize;
+            while let Some(p) = cursor {
+                ensure!(
+                    p != *entity,
+                    "system {:?}: Parent för entitet {} skulle ge en cykel (en entitet kan inte ligga under sig själv)",
+                    sys.name,
+                    ids.id_of(*entity)
+                );
+                steps += 1;
+                ensure!(steps < 1_000_000, "Parent-kedjan är för lång");
+                cursor = parent_of(p);
+            }
+        }
+    }
+
+    // Tillämpa: rader, sedan kommandon (spawn före despawn, så att ett barn som spawnas
+    // under en förälder som tas bort i samma system följer med den).
     for (entity, update) in row_updates {
         match update {
             RowUpdate::Module(name, fields) => {
@@ -1261,11 +1394,20 @@ fn run_one(
                     *s = new;
                 }
             }
-        }
-    }
-    for e in despawns {
-        if let Ok(entity) = world.get_entity_mut(e) {
-            entity.despawn();
+            RowUpdate::Parent(new) => {
+                let current = world.get::<ChildOf>(entity).map(|c| c.0);
+                if current != new {
+                    let mut e = world.entity_mut(entity);
+                    match new {
+                        Some(p) => {
+                            e.insert(ChildOf(p));
+                        }
+                        None => {
+                            e.remove::<ChildOf>();
+                        }
+                    }
+                }
+            }
         }
     }
     let mut tokens = Vec::new();
@@ -1275,7 +1417,9 @@ fn run_one(
             tokens.push((token, entity.id()));
         }
         // En spawn utan några komponenter ger som förut en tom DynamicComponent.
-        if spawn.has_dynamic || (spawn.transform.is_none() && spawn.sprite.is_none()) {
+        if spawn.has_dynamic
+            || (spawn.transform.is_none() && spawn.sprite.is_none() && spawn.parent.is_none())
+        {
             entity.insert(spawn.dynamic);
         }
         if let Some(t) = spawn.transform {
@@ -1284,6 +1428,15 @@ fn run_one(
         }
         if let Some(s) = spawn.sprite {
             entity.insert(s);
+        }
+        if let Some(p) = spawn.parent {
+            entity.insert(ChildOf(p));
+        }
+    }
+    // Despawn tar barnen med sig (bevys ChildOf/Children).
+    for e in despawns {
+        if let Ok(entity) = world.get_entity_mut(e) {
+            entity.despawn();
         }
     }
     // E-8: modulen får veta vilket id varje token fick, innan nästa system körs.

@@ -33,12 +33,14 @@ impl Scalar {
 pub enum FieldType {
     Scalar(Scalar),
     Array(Scalar, u8),
+    /// Ett entitets-id (E-9), 4 byte; 0 är ingen entitet. Värden ommappar det i scener.
+    Entity,
 }
 
 impl FieldType {
     pub fn size_bytes(self) -> usize {
         match self {
-            FieldType::Scalar(_) => 4,
+            FieldType::Scalar(_) | FieldType::Entity => 4,
             FieldType::Array(_, n) => 4 * n as usize,
         }
     }
@@ -52,6 +54,9 @@ impl FieldType {
         };
         if s == "bool" {
             return Ok(FieldType::Scalar(Scalar::Bool));
+        }
+        if s == "entity" {
+            return Ok(FieldType::Entity);
         }
         if let Some(sc) = scalar(s) {
             return Ok(FieldType::Scalar(sc));
@@ -75,6 +80,7 @@ impl std::fmt::Display for FieldType {
         match self {
             FieldType::Scalar(s) => f.write_str(s.name()),
             FieldType::Array(s, n) => write!(f, "{}x{}", s.name(), n),
+            FieldType::Entity => f.write_str("entity"),
         }
     }
 }
