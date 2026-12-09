@@ -18,6 +18,8 @@ use ymer_core::{
 };
 use ymer_render::{Assets, DrawItem, RenderList, Renderer};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod collision;
 pub mod console;
 /// Demoscen för exempel och tester. Inte en del av motorn – bakom en
 /// feature-flagga så att den inte följer med i bibliotek eller spel.

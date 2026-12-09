@@ -14,7 +14,8 @@ use anyhow::{Context, Result, bail, ensure};
 use bevy_ecs::prelude::*;
 use ymer_core::keys;
 use ymer_core::{
-    AssetSource, Camera, ConsoleLog, GlobalTransform, Input, LogLevel, Sprite, Time, Transform,
+    AssetSource, Camera, Collider, ConsoleLog, GlobalTransform, Input, LogLevel, RigidBody, Sprite,
+    Time, Transform,
 };
 use ymer_mod::ModPack;
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
@@ -42,7 +43,7 @@ pub mod codec {
     use ymer_scene::{DynamicFields, DynamicValue};
     use ymer_script::{ComponentDesc, FieldType, Scalar};
 
-    use ymer_core::{Camera, Color, Quat, Sprite, Transform, Vec2, Vec3};
+    use ymer_core::{Camera, Collider, Color, Quat, RigidBody, Sprite, Transform, Vec2, Vec3};
 
     fn put(out: &mut Vec<u8>, xs: &[f32]) {
         xs.iter()
@@ -127,6 +128,53 @@ pub mod codec {
             z_near,
             z_far,
             priority: take_u32(bytes, 20) as i32,
+        })
+    }
+
+    /// E-15: `Collider` som 24 byte: half_extents, offset (f32x3 var).
+    pub fn encode_collider(c: &Collider, out: &mut Vec<u8>) {
+        put(out, &c.half_extents.to_array());
+        put(out, &c.offset.to_array());
+    }
+
+    /// Tolkar exakt 24 byte; en halv storlek som är negativ eller inte ändlig är fel.
+    pub fn decode_collider(bytes: &[u8]) -> Result<Collider> {
+        ensure!(
+            bytes.len() == 24,
+            "Collider förväntar 24 bytes, fick {}",
+            bytes.len()
+        );
+        let half = Vec3::from(take_f32s::<3>(bytes, 0));
+        let offset = Vec3::from(take_f32s::<3>(bytes, 12));
+        ensure!(
+            half.is_finite() && half.min_element() >= 0.0,
+            "Collider.half_extents måste vara ändliga och >= 0, fick {half}"
+        );
+        Ok(Collider {
+            half_extents: half,
+            offset,
+        })
+    }
+
+    /// E-15: `RigidBody` som 20 byte: velocity (f32x3), gravity_scale (f32), grounded (bool).
+    pub fn encode_rigid_body(b: &RigidBody, out: &mut Vec<u8>) {
+        put(out, &b.velocity.to_array());
+        put(out, &[b.gravity_scale]);
+        out.extend_from_slice(&u32::from(b.grounded).to_le_bytes());
+    }
+
+    /// Tolkar exakt 20 byte.
+    pub fn decode_rigid_body(bytes: &[u8]) -> Result<RigidBody> {
+        ensure!(
+            bytes.len() == 20,
+            "RigidBody förväntar 20 bytes, fick {}",
+            bytes.len()
+        );
+        let [x, y, z, gravity_scale] = take_f32s::<4>(bytes, 0);
+        Ok(RigidBody {
+            velocity: Vec3::new(x, y, z),
+            gravity_scale,
+            grounded: take_u32(bytes, 16) != 0,
         })
     }
 
@@ -339,6 +387,8 @@ struct FrameHost {
     mods: SharedMods,
     /// E-17: bara spelmodulen får välja mods (`mods_set_enabled`).
     may_choose_mods: bool,
+    /// E-15: kolliderarna vid bildrutans början (`overlap_aabb`, `raycast`, `move_aabb`).
+    collision: Arc<crate::collision::CollisionWorld>,
 }
 
 /// E-17: alla mods som värden känner till och var spelarens val sparas.
@@ -656,6 +706,18 @@ impl HostApi for FrameHost {
         }
         self.input.typed_text().to_string()
     }
+    fn collider_count(&self) -> usize {
+        self.collision.len()
+    }
+    fn overlap_aabb(&self, center: [f32; 2], half: [f32; 2]) -> Vec<u32> {
+        self.collision.overlap(center, half)
+    }
+    fn raycast(&self, origin: [f32; 2], dir: [f32; 2], max: f32) -> Option<ymer_script::RayHit> {
+        self.collision.raycast(origin, dir, max)
+    }
+    fn move_aabb(&self, center: [f32; 2], half: [f32; 2], delta: [f32; 2]) -> ([f32; 2], u32) {
+        self.collision.move_aabb(center, half, delta)
+    }
     fn mods_list(&self) -> String {
         crate::mods::mods_list_json(&mods_lock(&self.mods).infos)
     }
@@ -707,6 +769,10 @@ enum Column {
     Camera,
     /// E-1: `Sprite.texture` som handtag.
     SpriteTexture,
+    /// E-15: `ymer_core::Collider`.
+    Collider,
+    /// E-15: `ymer_core::RigidBody`.
+    RigidBody,
 }
 
 /// Namnen i världen för en moduls komponenter, efter modulens komponentindex. Spelmodulens
@@ -749,6 +815,8 @@ impl Column {
             "Parent" => Ok(Column::Parent),
             "Camera" => Ok(Column::Camera),
             "SpriteTexture" => Ok(Column::SpriteTexture),
+            "Collider" => Ok(Column::Collider),
+            "RigidBody" => Ok(Column::RigidBody),
             other => bail!("runtimen saknar kodning för motorkomponenten {other:?}"),
         }
     }
@@ -763,6 +831,8 @@ enum RowUpdate {
     Camera(Camera),
     /// E-1: nytt texturnamn för spriten.
     SpriteTexture(String),
+    Collider(Collider),
+    RigidBody(RigidBody),
 }
 
 /// Komponenterna i ett spawn-kommando, sorterade efter ägare.
@@ -776,6 +846,8 @@ struct Spawn {
     sprite: Option<Sprite>,
     parent: Option<Entity>,
     camera: Option<Camera>,
+    collider: Option<Collider>,
+    body: Option<RigidBody>,
     /// E-1: texturnamnet ur `SpriteTexture`, läggs på spawnens `Sprite`.
     texture: Option<String>,
 }
@@ -1056,6 +1128,19 @@ impl GameRuntime {
         }
     }
 
+    /// E-15: kolliderarna som kollisionsfrågorna ser just nu (en ögonblicksbild; varje
+    /// bildruta tar en ny i början). Samma frågor som modulens importer, som rena funktioner.
+    pub fn collision_world(&mut self) -> crate::collision::CollisionWorld {
+        let ids = &mut self.ids;
+        crate::collision::CollisionWorld::of(&mut self.world, |_, e| ids.id_of(e))
+    }
+
+    /// Id:t som modulerna ser för `entity` (delas ut nu om den inte har något); 0 om den inte
+    /// finns.
+    pub fn entity_id(&mut self, entity: Entity) -> u32 {
+        abi_ref(&self.world, &mut self.ids, Some(entity))
+    }
+
     /// E-17: alla mods som modulen ser i `mods_list` (även avstängda) och som `mods_digest`
     /// räknar över (de aktiva). Från början de mods som runtimen laddades med, alla aktiva;
     /// runnern sätter sin lista ur `mods/` (`runner::prepare_mods`).
@@ -1244,6 +1329,9 @@ impl GameRuntime {
         // Det som kommit sedan förra bildrutan når modulen nu.
         net_lock(&self.net).pump();
         let net = Arc::clone(&self.net);
+        // E-15: en ögonblicksbild av kolliderarna; alla system i bildrutan ser samma.
+        self.ids.prune(&self.world);
+        let collision = Arc::new(self.collision_world());
         let host = |key_prefix: Option<String>| FrameHost {
             time,
             delta: dt,
@@ -1262,9 +1350,9 @@ impl GameRuntime {
             net: key_prefix.is_none().then(|| Arc::clone(&net)),
             mods: Arc::clone(&self.mod_catalog),
             may_choose_mods: key_prefix.is_none(),
+            collision: Arc::clone(&collision),
             key_prefix,
         };
-        self.ids.prune(&self.world);
         self.module.set_host(Box::new(host(None)));
         let mut systems: Vec<SystemDesc> = self.module.description().systems.clone();
         systems.sort_by_key(|s| s.id);
@@ -1665,6 +1753,8 @@ fn has(e: &EntityRef, c: &Column) -> bool {
         Column::Parent => e.contains::<ChildOf>(),
         Column::Camera => e.contains::<Camera>(),
         Column::SpriteTexture => e.contains::<Sprite>(),
+        Column::Collider => e.contains::<Collider>(),
+        Column::RigidBody => e.contains::<RigidBody>(),
     }
 }
 
@@ -1675,6 +1765,8 @@ fn abi_visible(e: &EntityRef) -> bool {
         || e.contains::<Sprite>()
         || e.contains::<ChildOf>()
         || e.contains::<Camera>()
+        || e.contains::<Collider>()
+        || e.contains::<RigidBody>()
 }
 
 /// Vad en fråga kräver av en entitet.
@@ -1820,6 +1912,14 @@ fn run_one(
                         e.get::<Camera>().context("Camera saknas")?,
                         &mut payload,
                     ),
+                    Column::Collider => codec::encode_collider(
+                        e.get::<Collider>().context("Collider saknas")?,
+                        &mut payload,
+                    ),
+                    Column::RigidBody => codec::encode_rigid_body(
+                        e.get::<RigidBody>().context("RigidBody saknas")?,
+                        &mut payload,
+                    ),
                     Column::SpriteTexture => {
                         let name = &e.get::<Sprite>().context("Sprite saknas")?.texture;
                         let id = textures_lock(&ids.textures).id_for(name);
@@ -1915,6 +2015,8 @@ fn run_one(
                         }
                         Column::Transform => RowUpdate::Transform(codec::decode_transform(bytes)?),
                         Column::Camera => RowUpdate::Camera(codec::decode_camera(bytes)?),
+                        Column::Collider => RowUpdate::Collider(codec::decode_collider(bytes)?),
+                        Column::RigidBody => RowUpdate::RigidBody(codec::decode_rigid_body(bytes)?),
                         Column::SpriteTexture => {
                             let id = u32::from_le_bytes(bytes.try_into().context("SpriteTexture")?);
                             RowUpdate::SpriteTexture(textures_lock(&ids.textures).name_of(id)?)
@@ -1960,6 +2062,12 @@ fn run_one(
                             }
                             Column::Sprite => spawn.sprite = Some(codec::decode_sprite(bytes, "")?),
                             Column::Camera => spawn.camera = Some(codec::decode_camera(bytes)?),
+                            Column::Collider => {
+                                spawn.collider = Some(codec::decode_collider(bytes)?)
+                            }
+                            Column::RigidBody => {
+                                spawn.body = Some(codec::decode_rigid_body(bytes)?)
+                            }
                             Column::SpriteTexture => {
                                 let id = u32::from_le_bytes(
                                     bytes.as_slice().try_into().context("SpriteTexture")?,
@@ -2062,6 +2170,20 @@ fn run_one(
                     *c = new;
                 }
             }
+            RowUpdate::Collider(new) => {
+                if let Some(mut c) = world.get_mut::<Collider>(entity)
+                    && *c != new
+                {
+                    *c = new;
+                }
+            }
+            RowUpdate::RigidBody(new) => {
+                if let Some(mut b) = world.get_mut::<RigidBody>(entity)
+                    && *b != new
+                {
+                    *b = new;
+                }
+            }
             RowUpdate::Parent(new) => {
                 let current = world.get::<ChildOf>(entity).map(|c| c.0);
                 if current != new {
@@ -2089,7 +2211,9 @@ fn run_one(
             || (spawn.transform.is_none()
                 && spawn.sprite.is_none()
                 && spawn.parent.is_none()
-                && spawn.camera.is_none())
+                && spawn.camera.is_none()
+                && spawn.collider.is_none()
+                && spawn.body.is_none())
         {
             entity.insert(spawn.dynamic);
         }
@@ -2105,6 +2229,12 @@ fn run_one(
         }
         if let Some(c) = spawn.camera {
             entity.insert(c);
+        }
+        if let Some(c) = spawn.collider {
+            entity.insert(c);
+        }
+        if let Some(b) = spawn.body {
+            entity.insert(b);
         }
     }
     // Despawn tar barnen med sig (bevys ChildOf/Children).
