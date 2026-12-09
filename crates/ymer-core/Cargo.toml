@@ -38,3 +38,7 @@ required-features = ["guest"]
 [[test]]
 name = "guest_net"
 required-features = ["guest"]
+
+[[test]]
+name = "guest_mods"
+required-features = ["guest"]

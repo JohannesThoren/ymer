@@ -23,6 +23,7 @@ pub mod ui;
 pub use ui::{Anchor, Ui, UiCtx, UiNode};
 pub mod assets;
 pub mod http;
+pub mod mods;
 pub mod net;
 pub mod scene;
 pub mod storage;
@@ -1186,6 +1187,12 @@ mod host {
         pub fn ymer_http_poll(id: u32, out_ptr: u32, out_cap: u32) -> i32;
         #[link_name = "http_cancel"]
         pub fn ymer_http_cancel(id: u32);
+        #[link_name = "mods_list"]
+        pub fn ymer_mods_list(out_ptr: u32, out_cap: u32) -> i32;
+        #[link_name = "mods_digest"]
+        pub fn ymer_mods_digest(out_ptr: u32) -> u32;
+        #[link_name = "mods_set_enabled"]
+        pub fn ymer_mods_set_enabled(id_ptr: u32, id_len: u32, on: u32) -> i32;
     }
 }
 
@@ -1469,6 +1476,10 @@ pub mod test_host {
         pub http_results: std::collections::BTreeMap<u32, Option<(u16, Vec<u8>)>>,
         /// E-12: id:n som `http::cancel` glömde.
         pub http_cancelled: Vec<u32>,
+        /// E-17: modlistan (`mods::list`); `set_enabled` ändrar `enabled`.
+        pub mods: Vec<super::mods::ModEntry>,
+        /// E-17: digesten som `mods::digest` lämnar ut (antalet är de aktiva i `mods`).
+        pub mods_digest: [u8; 32],
         /// Id:n vars svar tagits eller som misslyckats.
         http_finished: Vec<u32>,
         next_net: u32,
@@ -1802,6 +1813,41 @@ pub mod test_host {
                 .collect()
         });
         copy_out(&blob, out)
+    }
+
+    /// E-17: som värdens `mods_list`.
+    pub(super) fn mods_list(out: &mut [u8]) -> i32 {
+        let json = with(|h| super::mods::to_json(&h.mods));
+        copy_out(json.as_bytes(), out)
+    }
+
+    /// E-17: som värdens `mods_digest`.
+    pub(super) fn mods_digest(out: &mut [u8; 32]) -> u32 {
+        with(|h| {
+            *out = h.mods_digest;
+            h.mods.iter().filter(|m| m.active).count() as u32
+        })
+    }
+
+    /// E-17: som värdens `mods_set_enabled`: 0, -1 okänt id, -3 ogiltigt id.
+    pub(super) fn mods_set_enabled(id: &str, on: bool) -> i32 {
+        let valid = !id.is_empty()
+            && id.len() <= 64
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
+        if !valid {
+            return -3;
+        }
+        HOST.with(
+            |h| match h.borrow_mut().mods.iter_mut().find(|m| m.id == id) {
+                Some(m) => {
+                    m.enabled = on;
+                    0
+                }
+                None => -1,
+            },
+        )
     }
 
     fn copy_out(v: &[u8], out: &mut [u8]) -> i32 {
