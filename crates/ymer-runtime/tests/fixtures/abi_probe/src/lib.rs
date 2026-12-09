@@ -1,6 +1,7 @@
 //! Test module for E-6 to E-9 (several queries, filters and markers, spawn handles,
 //! `Parent` and `entity` fields) and the host imports of E-10, E-13, E-14 and E-18, compiled to
-//! real wasm32 by `tests/abi_probe_e2e.rs`.
+//! real wasm32 by `tests/abi_probe_e2e.rs`. The `net` system (E-11, E-12) only acts when the
+//! launch argument `net_url` is set.
 
 use std::cell::Cell;
 
@@ -13,6 +14,11 @@ thread_local! {
     static LINKED: Cell<bool> = const { Cell::new(false) };
     static ABI_SPAWNED: Cell<bool> = const { Cell::new(false) };
     static PREFAB: Cell<u32> = const { Cell::new(0) };
+    static NET_SPAWNED: Cell<bool> = const { Cell::new(false) };
+    /// Slots of the `Net` entity: handle, state, frames received, last frame length, HTTP
+    /// id, HTTP status, HTTP body length, failed sends.
+    static NET: Cell<[i32; 8]> = const { Cell::new([0; 8]) };
+    static PINGED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn init(m: &mut ModuleBuilder) {
@@ -111,6 +117,57 @@ fn init(m: &mut ModuleBuilder) {
         let f = rows.field("Abi", "v");
         for (i, v) in slots.into_iter().enumerate() {
             rows.set_i32_at(0, f, i, v);
+        }
+    });
+
+    // E-11, E-12: connect to `net_url`, send "ping" once open, echo every frame back as
+    // "echo:<frame>", and POST "hello" to `http_url` once.
+    m.component("Net", &[("v", FieldType::I32s(8))], "{}");
+    m.system(4, "net", &["Net"], &["Net"], |_, rows| {
+        let Some(url) = guest::launch_arg("net_url") else {
+            return;
+        };
+        if rows.is_empty() {
+            if !NET_SPAWNED.with(|s| s.replace(true)) {
+                rows.spawn(&[("Net", &[])]).unwrap();
+            }
+            return;
+        }
+        let mut v = NET.with(|n| n.get());
+        if v[0] == 0 {
+            v[0] = guest::net::connect(&url).map_or(-1, |h| h as i32);
+            let http_url = guest::launch_arg("http_url").unwrap_or_default();
+            v[4] = guest::http::start("POST", &http_url, &[("X-Probe", "1")], b"hello")
+                .map_or(-1, |id| id as i32);
+        }
+        if v[0] > 0 {
+            let h = v[0] as u32;
+            let state = guest::net::state(h);
+            v[1] = state as i32;
+            if state == guest::net::NetState::Open && !PINGED.with(|p| p.replace(true)) {
+                v[7] += i32::from(guest::net::send(h, b"ping").is_err());
+            }
+            while let Some(frame) = guest::net::recv(h) {
+                v[2] += 1;
+                v[3] = frame.len() as i32;
+                let echo = [&b"echo:"[..], &frame].concat();
+                v[7] += i32::from(guest::net::send(h, &echo).is_err());
+            }
+        }
+        if v[4] > 0 && v[5] == 0 {
+            match guest::http::poll(v[4] as u32) {
+                guest::http::Poll::Pending => {}
+                guest::http::Poll::Done(r) => {
+                    v[5] = i32::from(r.status);
+                    v[6] = r.body.len() as i32;
+                }
+                guest::http::Poll::Failed => v[5] = -1,
+            }
+        }
+        NET.with(|n| n.set(v));
+        let f = rows.field("Net", "v");
+        for (i, x) in v.into_iter().enumerate() {
+            rows.set_i32_at(0, f, i, x);
         }
     });
 }

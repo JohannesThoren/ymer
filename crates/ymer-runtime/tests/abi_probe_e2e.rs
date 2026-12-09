@@ -1,7 +1,8 @@
 //! End-to-end for E-6 to E-9: `tests/fixtures/abi_probe`, compiled by rustc to real wasm32
 //! with the guest helpers, run by `GameRuntime`. Proves that the guest and the runtime agree
 //! on several queries, filters and markers, spawn handles (`ymer_spawned`), `Parent` and
-//! `entity` fields, also across `save_scene`/`load_scene`.
+//! `entity` fields, also across `save_scene`/`load_scene`; and the network imports (E-11,
+//! E-12) over `LoopbackNet`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -197,4 +198,68 @@ fn new_host_imports_work_in_real_wasm() {
     assert_eq!(v[6], 1, "key_pressed(F5)");
     assert_eq!(v[7], -20, "mouse_wheel");
     assert!(hps(&mut rt).contains(&7.0), "the prefab was spawned");
+}
+
+fn net_slots(rt: &mut GameRuntime) -> Vec<i32> {
+    let mut q = rt.world_mut().query::<&DynamicComponent>();
+    let dc = q
+        .iter(rt.world())
+        .find(|dc| dc.get("Net").is_some())
+        .expect("the Net entity");
+    match dc.get("Net").unwrap().get("v") {
+        Some(DynamicValue::I32s(v)) => v.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn frames_and_an_http_round_trip_over_the_loopback_in_real_wasm() {
+    use ymer_runtime::net::{HttpResponse, LoopbackNet};
+    const WS: &str = "ws://relay.test/room";
+    let mut files = HashMap::new();
+    files.insert(
+        "game.ron".to_string(),
+        br#"GameManifest(format: 1, name: "probe", module: "game.wasm", start_scene: "main.scene", net: ["ws", "http"])"#.to_vec(),
+    );
+    files.insert("main.scene".to_string(), b"(entities: [])".to_vec());
+    files.insert("game.wasm".to_string(), probe_wasm());
+    let mut rt = GameRuntime::load(Arc::new(MemSource(files))).unwrap();
+    let net = LoopbackNet::new();
+    net.listen(WS);
+    net.serve_http(|req| {
+        let probe = req.headers.iter().any(|(n, v)| n == "X-Probe" && v == "1");
+        let mut body = format!("{} {} probe={probe} ", req.method, req.url).into_bytes();
+        body.extend_from_slice(&req.body);
+        Ok(HttpResponse { status: 201, body })
+    });
+    rt.set_net_backend(Box::new(net.clone()));
+    let mut args = ymer_runtime::launch::LaunchArgs::default();
+    args.set("net_url", WS).unwrap();
+    args.set("http_url", "http://api.test/score").unwrap();
+    rt.set_launch_args(args);
+
+    rt.step(0.1).unwrap(); // the Net entity is spawned
+    rt.step(0.1).unwrap(); // connect and http_start; the end-of-frame pump opens and answers
+    let v = net_slots(&mut rt);
+    assert_eq!((v[0], v[4]), (1, 1), "handle and request id");
+    rt.step(0.1).unwrap(); // open: "ping" is sent; the response is read
+    let peer = net.accept(WS).expect("the module connected");
+    assert_eq!(peer.recv().as_deref(), Some(&b"ping"[..]));
+    peer.send(b"pong");
+    rt.step(0.1).unwrap(); // "pong" arrives and is echoed
+    assert_eq!(peer.recv().as_deref(), Some(&b"echo:pong"[..]));
+
+    let v = net_slots(&mut rt);
+    assert_eq!(v[1], 1, "open");
+    assert_eq!((v[2], v[3]), (1, 4), "one frame of 4 bytes received");
+    let expected = "POST http://api.test/score probe=true hello".len() as i32;
+    assert_eq!((v[5], v[6]), (201, expected), "HTTP status and body length");
+    assert_eq!(v[7], 0, "no failed sends");
+    let logs: Vec<String> = rt
+        .world()
+        .resource::<ymer_core::ConsoleLog>()
+        .entries()
+        .map(|e| e.message.clone())
+        .collect();
+    assert!(logs.is_empty(), "{logs:?}");
 }
