@@ -582,6 +582,73 @@ fn ctrl_letters_are_shortcuts_not_text() {
     assert!(key_events(&WKey::Named(NamedKey::Space), Some(" "), true, false).is_empty());
 }
 
+// ------------------------------------------------------------------- scale
+
+#[test]
+fn a_scale_factor_change_is_translated_and_later_events_use_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut rig = Rig::project(&sandbox(tmp.path()));
+    assert_eq!(rig.app.scale(), 1.0);
+    assert!(rig.send(InputEvent::ScaleFactorChanged(2.0)));
+    assert_eq!(rig.app.scale(), 2.0);
+    // The window is now 2x as big in physical pixels: the same logical click.
+    let at = rig.rect("mode_code").center();
+    let size = SIZE * 2.0;
+    let send = |rig: &mut Rig, event| rig.input.translate(&mut rig.app, event, size, &rig.m);
+    send(&mut rig, InputEvent::PointerMoved(at * 2.0));
+    send(
+        &mut rig,
+        InputEvent::PointerButton {
+            pressed: true,
+            button: MouseButton::Left,
+        },
+    );
+    send(
+        &mut rig,
+        InputEvent::PointerButton {
+            pressed: false,
+            button: MouseButton::Left,
+        },
+    );
+    assert_eq!(rig.app.gui().unwrap().mode(), Mode::Code);
+    // Moving back to a normal screen.
+    assert!(rig.send(InputEvent::ScaleFactorChanged(1.0)));
+    assert_eq!(rig.app.scale(), 1.0);
+}
+
+#[test]
+fn a_scale_factor_change_does_not_override_a_fixed_scale() {
+    let mut rig = Rig::welcome();
+    rig.app
+        .set_scale_setting(ymer_editor::settings::ScaleSetting::Fixed(1.5));
+    assert!(
+        rig.send(InputEvent::ScaleFactorChanged(3.0)),
+        "still redraws"
+    );
+    assert_eq!(rig.app.scale(), 1.5);
+}
+
+#[test]
+fn ctrl_zoom_keys_become_shortcuts() {
+    let ev = |c: char| InputEvent::Key {
+        key: KeyInput::Char(c),
+        ctrl: true,
+        shift: false,
+    };
+    for c in ["=", "+", "-", "0"] {
+        assert_eq!(
+            key_events(&WKey::Character(c.into()), Some(c), true, false),
+            [ev(c.chars().next().unwrap())],
+            "{c}"
+        );
+    }
+    // Without Ctrl they are typed text.
+    assert_eq!(
+        key_events(&WKey::Character("+".into()), Some("+"), false, false),
+        [InputEvent::Text("+".into())]
+    );
+}
+
 // ---------------------------------------------------------------- display
 
 #[test]

@@ -21,6 +21,43 @@ pub const CODE_FONT_SIZE: f32 = 15.47;
 pub const CHAR_W: f32 = 8.0;
 /// Height of one line, in px.
 pub const LINE_H: f32 = 18.0;
+/// The code text's grid in logical pixels, for one UI scale: the column width
+/// and the line height are whole physical pixels (`advance_px`, `line_px`), so
+/// the monospace text stays exactly on its grid when the UI is scaled. At
+/// scale 1 it is [`CHAR_W`] x [`LINE_H`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CodeGrid {
+    pub char_w: f32,
+    pub line_h: f32,
+}
+
+impl CodeGrid {
+    pub const BASE: Self = Self {
+        char_w: CHAR_W,
+        line_h: LINE_H,
+    };
+
+    /// The grid for `scale`: the base cell in physical pixels, rounded to whole
+    /// pixels, and back to logical pixels.
+    pub fn for_scale(scale: f32) -> Self {
+        let scale = scale.max(0.01);
+        Self {
+            char_w: (CHAR_W * scale).round().max(1.0) / scale,
+            line_h: (LINE_H * scale).round().max(1.0) / scale,
+        }
+    }
+
+    /// The column width in physical pixels.
+    pub fn advance_px(&self, scale: f32) -> u32 {
+        (self.char_w * scale).round().max(1.0) as u32
+    }
+
+    /// The line height in physical pixels.
+    pub fn line_px(&self, scale: f32) -> u32 {
+        (self.line_h * scale).round().max(1.0) as u32
+    }
+}
+
 /// Width of the line number gutter, in px.
 pub const GUTTER_W: f32 = 54.0;
 /// Space between the gutter and the first column, in px.
@@ -93,9 +130,9 @@ fn placed(offset: Vec2, width: f32, height: f32) -> Style {
     )
 }
 
-fn code_label(content: String, color: Color, x: f32, y: f32, cols: usize) -> Node {
+fn code_label(content: String, color: Color, x: f32, y: f32, cols: usize, grid: CodeGrid) -> Node {
     Node::label(content).with_style(
-        placed(Vec2::new(x, y), cols as f32 * CHAR_W, LINE_H)
+        placed(Vec2::new(x, y), cols as f32 * grid.char_w, grid.line_h)
             .with_font_size(CODE_FONT_SIZE)
             .with_color(color)
             .with_text_align(TextAlign::Middle),
@@ -114,7 +151,9 @@ pub fn text_view(
     rows: usize,
     cols: usize,
     diagnostics: &[(usize, Level)],
+    grid: CodeGrid,
 ) -> Node {
+    let (char_w, line_h) = (grid.char_w, grid.line_h);
     let mut view = Node::panel().with_id("code_view").with_style(
         Style::stack()
             .with_size(Size::Fill, Size::Fill)
@@ -132,7 +171,7 @@ pub fn text_view(
     let last = (first + rows + 1).min(file.line_count());
     let scroll_col = file.scroll_col();
     let text_x = GUTTER_W + TEXT_PAD;
-    let col_x = |col: usize| text_x + (col as f32 - scroll_col as f32) * CHAR_W;
+    let col_x = |col: usize| text_x + (col as f32 - scroll_col as f32) * char_w;
 
     // The lex state at the first visible line comes from the lines above.
     let mut state = LexState::default();
@@ -142,13 +181,13 @@ pub fn text_view(
     let cursor = file.cursor();
     let selection = file.selection();
     for line in first..last {
-        let y = (line - first) as f32 * LINE_H;
+        let y = (line - first) as f32 * line_h;
         let chars: Vec<char> = file.line(line).chars().collect();
         if line == cursor.line && selection.is_none() {
             view = view.with_child(
                 Node::panel().with_style(ghost(
                     Style::default()
-                        .with_size(Size::Fill, Size::Fixed(LINE_H))
+                        .with_size(Size::Fill, Size::Fixed(line_h))
                         .with_offset(Vec2::new(GUTTER_W, y))
                         .with_background(colors::CURRENT_LINE),
                 )),
@@ -172,7 +211,7 @@ pub fn text_view(
                     view = view.with_child(
                         Node::panel().with_style(ghost(
                             Style::default()
-                                .with_size(Size::Fixed(x1 - x0), Size::Fixed(LINE_H))
+                                .with_size(Size::Fixed(x1 - x0), Size::Fixed(line_h))
                                 .with_offset(Vec2::new(x0, y))
                                 .with_background(colors::SELECTION),
                         )),
@@ -188,7 +227,7 @@ pub fn text_view(
             view = view.with_child(
                 Node::panel().with_style(ghost(
                     Style::default()
-                        .with_size(Size::Fixed(3.0), Size::Fixed(LINE_H - 2.0))
+                        .with_size(Size::Fixed(3.0), Size::Fixed(line_h - 2.0))
                         .with_offset(Vec2::new(1.0, y + 1.0))
                         .with_background(level_color(*level)),
                 )),
@@ -204,6 +243,7 @@ pub fn text_view(
             0.0,
             y,
             6,
+            grid,
         ));
         for (range, kind) in highlight_with(file.line(line), &mut state) {
             let (from, to) = (
@@ -223,6 +263,7 @@ pub fn text_view(
                 col_x(from),
                 y,
                 to - from,
+                grid,
             ));
         }
     }
@@ -230,10 +271,10 @@ pub fn text_view(
         view = view.with_child(
             Node::panel().with_id("code_caret").with_style(ghost(
                 Style::default()
-                    .with_size(Size::Fixed(2.0), Size::Fixed(LINE_H - 2.0))
+                    .with_size(Size::Fixed(2.0), Size::Fixed(line_h - 2.0))
                     .with_offset(Vec2::new(
                         col_x(cursor.col),
-                        (cursor.line - first) as f32 * LINE_H + 1.0,
+                        (cursor.line - first) as f32 * line_h + 1.0,
                     ))
                     .with_background(colors::CARET),
             )),
@@ -342,7 +383,7 @@ fn tab_bar(code: &CodeEditor) -> Node {
         .with_child(small_button("new_system", "New system", 88.0))
 }
 
-fn editor_panel(code: &CodeEditor) -> Node {
+fn editor_panel(code: &CodeEditor, grid: CodeGrid) -> Node {
     let diagnostics: Vec<(usize, Level)> = match code.active() {
         Some(file) => code
             .diagnostics()
@@ -353,7 +394,7 @@ fn editor_panel(code: &CodeEditor) -> Node {
         None => Vec::new(),
     };
     let body = match code.active() {
-        Some(file) => text_view(file, code.view_rows(), code.view_cols(), &diagnostics),
+        Some(file) => text_view(file, code.view_rows(), code.view_cols(), &diagnostics, grid),
         None => Node::panel()
             .with_id("code_empty")
             .with_style(
@@ -456,7 +497,7 @@ fn problems(code: &CodeEditor) -> Node {
 }
 
 /// Everything between the top bar and the inspector in Code mode.
-pub fn code_center(_state: &EditorState, code: &CodeEditor) -> Node {
+pub fn code_center(_state: &EditorState, code: &CodeEditor, grid: CodeGrid) -> Node {
     Node::panel()
         .with_id("code_center")
         .with_style(
@@ -474,7 +515,7 @@ pub fn code_center(_state: &EditorState, code: &CodeEditor) -> Node {
                         .with_background(theme::BORDER),
                 )
                 .with_child(file_list(code))
-                .with_child(editor_panel(code)),
+                .with_child(editor_panel(code, grid)),
         )
         .with_child(problems(code))
 }

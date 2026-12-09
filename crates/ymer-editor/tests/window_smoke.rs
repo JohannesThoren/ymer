@@ -89,3 +89,48 @@ fn ymer_edit_rejects_extra_arguments_and_help_mentions_edit() {
     assert_eq!(code, Some(0));
     assert!(out.contains("ymer edit [path]"), "{out}");
 }
+
+#[test]
+fn the_scale_flag_is_in_the_help_and_a_bad_value_is_a_usage_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (code, out, _) = run(EDITOR, &["--help".as_ref()], tmp.path());
+    assert_eq!(code, Some(0));
+    assert!(
+        out.contains("--scale") && out.contains("YMER_UI_SCALE"),
+        "{out}"
+    );
+
+    for bad in [&["--scale", "abc"][..], &["--scale"], &["--scale=0x"]] {
+        let args: Vec<&std::ffi::OsStr> = bad.iter().map(|s| s.as_ref()).collect();
+        let (code, _, err) = run(EDITOR, &args, tmp.path());
+        assert_eq!(code, Some(2), "{bad:?}: {err}");
+        assert!(err.contains("scale"), "{err}");
+    }
+
+    // The environment variable is checked the same way, before the display.
+    let out = Command::new(EDITOR)
+        .env("YMER_UI_SCALE", "huge")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("YMER_UI_SCALE") && err.contains("huge"),
+        "{err}"
+    );
+
+    // A good value gets as far as the display check.
+    let out = Command::new(EDITOR)
+        .args(["--scale", "2"])
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no display"));
+}

@@ -3,6 +3,7 @@
 
 use crate::export::{ExportOptions, export_game};
 use crate::project::Project;
+use crate::settings::{ScaleSetting, parse_scale};
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -34,6 +35,45 @@ pub fn edit_target(args: &[String], cwd: &Path) -> Option<Result<Option<PathBuf>
         }),
         Some(_) => None,
     }
+}
+
+/// What `ymer-editor`'s command line asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditorArgs {
+    pub help: bool,
+    /// The project directory or `project.ymer`, as typed.
+    pub path: Option<PathBuf>,
+    /// `--scale`, when given.
+    pub scale: Option<ScaleSetting>,
+}
+
+/// Parses the arguments of `ymer-editor` (without the program name):
+/// `[--scale <factor|auto>] [PATH]`, `-h`/`--help`. The error is the message to
+/// print (the caller exits with status 2).
+pub fn parse_editor_args(args: &[String]) -> Result<EditorArgs, String> {
+    let mut parsed = EditorArgs {
+        help: false,
+        path: None,
+        scale: None,
+    };
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-h" || arg == "--help" {
+            parsed.help = true;
+        } else if arg == "--scale" {
+            let value = iter
+                .next()
+                .ok_or("--scale needs a value: a number from 0.5 to 4.0, or `auto`")?;
+            parsed.scale = Some(parse_scale(value)?);
+        } else if let Some(value) = arg.strip_prefix("--scale=") {
+            parsed.scale = Some(parse_scale(value)?);
+        } else if arg.starts_with('-') && arg.len() > 1 {
+            return Err(format!("unknown option '{arg}'"));
+        } else if parsed.path.replace(PathBuf::from(arg)).is_some() {
+            return Err("too many arguments".to_string());
+        }
+    }
+    Ok(parsed)
 }
 
 /// Runs one command. `args` excludes the program name. Returns the text to

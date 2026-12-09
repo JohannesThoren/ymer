@@ -15,10 +15,11 @@ use ymer_ui::{Input, Key};
 
 use super::build::{BuildRunner, CargoRunner};
 use super::code::{SystemMatch, describe_system};
-use super::code_ui::{CHAR_W, GUTTER_W, LINE_H, TEXT_PAD, code_center};
+use super::code_ui::{CodeGrid, GUTTER_W, TEXT_PAD, code_center};
 use super::edit::{EditKind, EditWidget, InspectorItem};
 use super::source::{CodeEditor, Move, Pos};
 use super::state::{EditorState, InspectorRow, PlayState};
+use crate::settings::clamp_scale;
 
 /// What the centre of the editor shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -602,7 +603,7 @@ fn status_bar(state: &EditorState) -> Node {
 /// Builds the whole editor UI for the current state.
 pub fn build_document(state: &EditorState) -> Document {
     let code = CodeEditor::open(state.project().root());
-    build_document_with(state, &Drafts::new(), Mode::Scene, &code)
+    build_document_with(state, &Drafts::new(), Mode::Scene, &code, CodeGrid::BASE)
 }
 
 fn build_document_with(
@@ -610,6 +611,7 @@ fn build_document_with(
     drafts: &Drafts,
     mode: Mode,
     code: &CodeEditor,
+    grid: CodeGrid,
 ) -> Document {
     // The root is the border colour and the panels sit 1 px apart, which gives
     // thin separators without a border on every node.
@@ -641,7 +643,7 @@ fn build_document_with(
                                 .with_gap(1.0)
                                 .with_background(theme::BORDER),
                         )
-                        .with_child(code_center(state, code)),
+                        .with_child(code_center(state, code, grid)),
                 }
                 .with_child(inspector(state, drafts)),
             )
@@ -659,12 +661,17 @@ pub struct EditorGui {
     code: CodeEditor,
     runner: Box<dyn BuildRunner>,
     request: Option<GuiRequest>,
+    /// UI scale: the document is built in logical pixels; this is the factor
+    /// to physical pixels (see [`EditorGui::set_scale`]).
+    scale: f32,
+    grid: CodeGrid,
 }
 
 impl EditorGui {
     pub fn new(state: EditorState) -> Self {
         let code = CodeEditor::open(state.project().root());
-        let document = build_document_with(&state, &Drafts::new(), Mode::Scene, &code);
+        let document =
+            build_document_with(&state, &Drafts::new(), Mode::Scene, &code, CodeGrid::BASE);
         Self {
             state,
             document,
@@ -674,6 +681,26 @@ impl EditorGui {
             code,
             runner: Box::new(CargoRunner::default()),
             request: None,
+            scale: 1.0,
+            grid: CodeGrid::BASE,
+        }
+    }
+
+    /// The UI scale (logical to physical pixels).
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Sets the UI scale. Everything else in the GUI is in logical pixels
+    /// (window size / scale); the scale only decides the code text's grid
+    /// ([`CodeGrid`]) and how the viewport is picked, and the renderer draws
+    /// with the same factor.
+    pub fn set_scale(&mut self, scale: f32) {
+        let scale = clamp_scale(scale);
+        if scale != self.scale {
+            self.scale = scale;
+            self.grid = CodeGrid::for_scale(scale);
+            self.rebuild();
         }
     }
 
@@ -739,7 +766,8 @@ impl EditorGui {
 
     /// Rebuilds the document from the state, keeping view state (scroll etc.).
     pub fn rebuild(&mut self) {
-        let mut next = build_document_with(&self.state, &self.drafts, self.mode, &self.code);
+        let mut next =
+            build_document_with(&self.state, &self.drafts, self.mode, &self.code, self.grid);
         next.carry_view_state_from(&self.document);
         self.document = next;
     }
@@ -881,9 +909,17 @@ impl EditorGui {
         if !view.contains(position) {
             return;
         }
-        // The image is blitted at the rounded corner, at the rounded size.
-        let (w, h) = (view.width.round() as u32, view.height.round() as u32);
-        let (x, y) = (position.x - view.x.round(), position.y - view.y.round());
+        // The image is rendered and blitted in physical pixels: at the rounded
+        // corner, at the rounded size. Pick in that pixel space.
+        let s = self.scale;
+        let (w, h) = (
+            (view.width * s).round() as u32,
+            (view.height * s).round() as u32,
+        );
+        let (x, y) = (
+            position.x * s - (view.x * s).round(),
+            position.y * s - (view.y * s).round(),
+        );
         match self.state.pick_at(x, y, w, h) {
             Some(index) => self.state.select(index),
             None => self.state.deselect(),
@@ -1058,8 +1094,8 @@ impl EditorGui {
         let Some(rect) = self.rect_of("code_view", size, text) else {
             return false;
         };
-        let rows = (rect.height / LINE_H).floor().max(1.0) as usize;
-        let cols = ((rect.width - GUTTER_W - TEXT_PAD) / CHAR_W)
+        let rows = (rect.height / self.grid.line_h).floor().max(1.0) as usize;
+        let cols = ((rect.width - GUTTER_W - TEXT_PAD) / self.grid.char_w)
             .floor()
             .max(1.0) as usize;
         if rows == self.code.view_rows() && cols == self.code.view_cols() {
@@ -1092,8 +1128,8 @@ impl EditorGui {
     fn code_pos_clamped(&self, position: Vec2, size: Vec2, text: &dyn TextMeasure) -> Option<Pos> {
         let rect = self.rect_of("code_view", size, text)?;
         let file = self.code.active()?;
-        let row = ((position.y - rect.y) / LINE_H).floor().max(0.0) as usize;
-        let col = ((position.x - rect.x - GUTTER_W - TEXT_PAD) / CHAR_W + 0.5)
+        let row = ((position.y - rect.y) / self.grid.line_h).floor().max(0.0) as usize;
+        let col = ((position.x - rect.x - GUTTER_W - TEXT_PAD) / self.grid.char_w + 0.5)
             .floor()
             .max(0.0) as usize;
         Some(Pos {
@@ -1112,7 +1148,7 @@ impl EditorGui {
         {
             return;
         }
-        let lines = (wheel / LINE_H).round() as isize;
+        let lines = (wheel / self.grid.line_h).round() as isize;
         let lines = if lines == 0 {
             wheel.signum() as isize
         } else {

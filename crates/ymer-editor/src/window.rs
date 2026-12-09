@@ -5,6 +5,18 @@
 //! see. Each frame's RGBA pixels are uploaded to a wgpu texture and copied to
 //! the window's surface by a fullscreen triangle ([`Presenter`]).
 //!
+//! # Scale (high-DPI)
+//!
+//! The window is sized and read in **physical** pixels, the editor is laid out
+//! in **logical** ones: logical size = physical size / UI scale. The scale is
+//! the window's `scale_factor()` (re-read on `ScaleFactorChanged`, when the
+//! window moves to another monitor) unless the user fixed it (`--scale`,
+//! `YMER_UI_SCALE`, Ctrl+= / Ctrl+- / Ctrl+0; see [`crate::settings`]). The
+//! [`InputTranslator`] divides pointer positions and sizes by the scale, and
+//! the software frame is rendered at the physical size, so the frame and the
+//! surface are always 1:1 pixels: the presenter copies texels with
+//! `textureLoad` (no sampling, no stretching).
+//!
 //! The window needs a display. [`run`] checks for one first and fails with a
 //! plain error message instead of letting the windowing library decide.
 
@@ -22,12 +34,11 @@ use winit::window::{Window, WindowId};
 
 use crate::app::EditorApp;
 use crate::app::input::{InputEvent, InputTranslator, KeyInput, MouseButton};
-use crate::gui::SoftRenderer;
+use crate::gui::{SoftRenderer, check_frame_size};
 use crate::recents::{self, Recents};
+use crate::settings::{self, ScaleSetting, Settings};
 use ymer_ui::Vec2;
 
-/// Pixels a wheel "line" scrolls.
-const LINE_PIXELS: f32 = 40.0;
 /// The frame time of a running game and of the idle window's clock.
 const FRAME: Duration = Duration::from_millis(16);
 
@@ -59,10 +70,23 @@ pub fn check_display_with(
 /// project directory or `project.ymer`; without one, or when it is not a
 /// project, the welcome screen shows.
 pub fn run(path: Option<PathBuf>) -> Result<()> {
+    run_with(path, None)
+}
+
+/// [`run`] with the UI scale from the command line (`--scale`), which wins
+/// over `YMER_UI_SCALE` and the saved setting.
+pub fn run_with(path: Option<PathBuf>, scale: Option<ScaleSetting>) -> Result<()> {
+    // Bad input is reported before anything else, display or not.
+    let from_env = settings::scale_from_env(|key| std::env::var_os(key)).map_err(|e| anyhow!(e))?;
     check_display()?;
     let recents =
         recents::default_file().map_or_else(Recents::in_memory, |file| Recents::load(&file));
-    let app = EditorApp::launch(path.as_deref(), recents);
+    let settings =
+        settings::default_file().map_or_else(Settings::in_memory, |f| Settings::load(&f));
+    let mut app = EditorApp::launch(path.as_deref(), recents).with_settings(settings);
+    if let Some(forced) = scale.or(from_env) {
+        app.set_scale_setting(forced);
+    }
     let event_loop =
         EventLoop::new().map_err(|err| anyhow!("no display: cannot open a window ({err})"))?;
     let mut handler = WindowApp::new(app)?;
@@ -138,6 +162,8 @@ struct WindowApp {
     title: String,
     last_tick: Instant,
     error: Option<anyhow::Error>,
+    /// The last frame size that was too large to draw, so the message shows once.
+    reported_size: Option<(u32, u32)>,
 }
 
 impl WindowApp {
@@ -152,19 +178,21 @@ impl WindowApp {
             title: String::new(),
             last_tick: Instant::now(),
             error: None,
+            reported_size: None,
         })
     }
 
-    fn size(&self) -> (u32, u32) {
-        self.window.as_ref().map_or((1, 1), |w| {
+    /// The window's drawable size in physical pixels; 0 when it is minimised.
+    fn physical_size(&self) -> (u32, u32) {
+        self.window.as_ref().map_or((0, 0), |w| {
             let size = w.inner_size();
-            (size.width.max(1), size.height.max(1))
+            (size.width, size.height)
         })
     }
 
     fn send(&mut self, event: InputEvent) {
-        let (w, h) = self.size();
-        let size = Vec2::new(w as f32, h as f32);
+        let (w, h) = self.physical_size();
+        let size = Vec2::new(w.max(1) as f32, h.max(1) as f32);
         let changed =
             self.translator
                 .translate(&mut self.app, event, size, self.renderer.measure());
@@ -179,16 +207,35 @@ impl WindowApp {
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
-        let (width, height) = self.size();
+        let (width, height) = self.physical_size();
+        // A minimised window has no area: nothing to draw until it is restored
+        // (which sends a `Resized`).
+        if width == 0 || height == 0 {
+            return;
+        }
+        if let Err(err) = check_frame_size(width, height) {
+            if self.reported_size != Some((width, height)) {
+                eprintln!("error: {err}");
+                self.reported_size = Some((width, height));
+            }
+            return;
+        }
+        self.reported_size = None;
         let pointer = self.translator.pointer();
         let image = match self.app.render(&mut self.renderer, width, height, pointer) {
             Ok(image) => image,
             Err(err) => return self.fail(event_loop, err.context("could not draw the editor")),
         };
-        if let Some(presenter) = &mut self.presenter
-            && let Err(err) = presenter.present(image.as_raw(), width, height)
-        {
-            return self.fail(event_loop, err);
+        let mut again = false;
+        if let Some(presenter) = &mut self.presenter {
+            match presenter.present(image.as_raw(), width, height) {
+                Ok(Presented::Retry) => again = true,
+                Ok(Presented::Shown | Presented::Skipped) => {}
+                Err(err) => return self.fail(event_loop, err),
+            }
+        }
+        if again && let Some(window) = &self.window {
+            window.request_redraw();
         }
         let title = self.app.window_title();
         if title != self.title {
@@ -218,6 +265,8 @@ impl ApplicationHandler for WindowApp {
             Err(err) => return self.fail(event_loop, err.context("could not start the graphics")),
         }
         self.title = self.app.window_title();
+        // The scale factor the window starts with (a later change comes as an event).
+        self.app.set_system_scale(window.scale_factor());
         window.request_redraw();
         self.window = Some(window);
     }
@@ -232,7 +281,13 @@ impl ApplicationHandler for WindowApp {
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                // The system resizes the window to keep its logical size and
+                // sends a `Resized` with the new physical size.
+                self.send(InputEvent::ScaleFactorChanged(scale_factor));
+            }
             WindowEvent::Resized(size) => {
+                // Zero (minimised) is skipped inside; the surface keeps its size.
                 if let Some(presenter) = &mut self.presenter {
                     presenter.resize(size.width, size.height);
                 }
@@ -262,11 +317,10 @@ impl ApplicationHandler for WindowApp {
             WindowEvent::MouseWheel { delta, .. } => {
                 // winit: positive y is the wheel turned up (content moves down);
                 // the editor wants positive to scroll the content down.
-                let pixels = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -y * LINE_PIXELS,
-                    MouseScrollDelta::PixelDelta(p) => -(p.y as f32),
-                };
-                self.send(InputEvent::Wheel(pixels));
+                self.send(match delta {
+                    MouseScrollDelta::LineDelta(_, y) => InputEvent::WheelLines(-y),
+                    MouseScrollDelta::PixelDelta(p) => InputEvent::Wheel(-(p.y as f32)),
+                });
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
@@ -304,6 +358,8 @@ impl ApplicationHandler for WindowApp {
 /// Copies RGBA frames to a window surface: the frame is uploaded to a texture
 /// and drawn as one fullscreen triangle, so any surface format works.
 struct Presenter {
+    instance: wgpu::Instance,
+    window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -311,6 +367,17 @@ struct Presenter {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     frame: Option<(wgpu::Texture, wgpu::BindGroup, u32, u32)>,
+}
+
+/// What [`Presenter::present`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Presented {
+    /// The frame is on its way to the screen.
+    Shown,
+    /// Nothing to show now (hidden window, nothing to draw to) and nothing to retry.
+    Skipped,
+    /// The surface was not ready (timeout); draw again.
+    Retry,
 }
 
 const BLIT_SHADER: &str = r#"
@@ -324,10 +391,16 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
 }
 
+// One texel per surface pixel, no filtering: the frame is rendered at the
+// surface's physical size. A surface that is briefly bigger than the frame
+// (a resize in flight) shows black past the frame, never a stretched picture.
 fn pixel(p: vec4<f32>) -> vec4<f32> {
     let size = textureDimensions(frame);
-    let xy = vec2<i32>(min(vec2<u32>(p.xy), size - vec2<u32>(1u, 1u)));
-    return textureLoad(frame, xy, 0);
+    let xy = vec2<u32>(p.xy);
+    if (xy.x >= size.x || xy.y >= size.y) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    return textureLoad(frame, vec2<i32>(xy), 0);
 }
 
 // The picture already holds display-ready (sRGB) values.
@@ -356,7 +429,7 @@ impl Presenter {
         };
         let instance = wgpu::Instance::new(descriptor);
         let surface = instance
-            .create_surface(window)
+            .create_surface(window.clone())
             .context("could not create the window surface")?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -448,6 +521,8 @@ impl Presenter {
             cache: None,
         });
         Ok(Self {
+            instance,
+            window,
             surface,
             device,
             queue,
@@ -467,8 +542,54 @@ impl Presenter {
         self.surface.configure(&self.device, &self.config);
     }
 
-    /// Shows `rgba` (`width` x `height`, 4 bytes per pixel) in the window.
-    fn present(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<()> {
+    /// Takes the surface's next texture, mending the surface when it needs it.
+    /// `Err` only for a surface that cannot be recreated.
+    /// `Err(outcome)` inside is "nothing to draw to now": a retry after a
+    /// timeout, a skip for a hidden window.
+    fn next_target(
+        &mut self,
+    ) -> Result<std::result::Result<(wgpu::SurfaceTexture, bool), Presented>> {
+        // One retry covers `Outdated` (a resize that was not configured yet)
+        // and `Lost` (the surface is recreated).
+        for _ in 0..2 {
+            match self.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t) => return Ok(Ok((t, false))),
+                // Usable now; configure again after presenting it.
+                wgpu::CurrentSurfaceTexture::Suboptimal(t) => return Ok(Ok((t, true))),
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    self.surface.configure(&self.device, &self.config);
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    self.surface = self
+                        .instance
+                        .create_surface(self.window.clone())
+                        .context("the window surface was lost and could not be recreated")?;
+                    self.surface.configure(&self.device, &self.config);
+                }
+                wgpu::CurrentSurfaceTexture::Timeout => return Ok(Err(Presented::Retry)),
+                wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Validation => {
+                    return Ok(Err(Presented::Skipped));
+                }
+            }
+        }
+        Ok(Err(Presented::Retry))
+    }
+
+    /// Shows `rgba` (`width` x `height`, 4 bytes per pixel) in the window. The
+    /// frame must be the window's physical size: it is copied pixel for pixel.
+    fn present(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<Presented> {
+        if width == 0 || height == 0 {
+            return Ok(Presented::Skipped);
+        }
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if width > limit || height > limit {
+            bail!(
+                "the window ({width}x{height}) is larger than this graphics device can show (limit {limit})"
+            );
+        }
+        if rgba.len() != width as usize * height as usize * 4 {
+            bail!("the frame has the wrong size for {width}x{height} pixels");
+        }
         if (self.config.width, self.config.height) != (width, height) {
             self.resize(width, height);
         }
@@ -500,8 +621,9 @@ impl Presenter {
             self.frame = Some((texture, group, width, height));
         }
         let Some((texture, group, _, _)) = &self.frame else {
-            return Ok(());
+            return Ok(Presented::Skipped);
         };
+        let group = group.clone();
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
@@ -522,22 +644,10 @@ impl Presenter {
             },
         );
 
-        let target = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) => t,
-            wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                self.surface.configure(&self.device, &self.config);
-                t
-            }
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return Ok(()),
-            wgpu::CurrentSurfaceTexture::Lost => {
-                bail!("the window surface was lost")
-            }
+        // A timeout is worth another try; a hidden window is redrawn when it shows again.
+        let (target, reconfigure) = match self.next_target()? {
+            Ok(target) => target,
+            Err(outcome) => return Ok(outcome),
         };
         let view = target
             .texture
@@ -565,11 +675,14 @@ impl Presenter {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, group, &[]);
+            pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(target);
-        Ok(())
+        if reconfigure {
+            self.surface.configure(&self.device, &self.config);
+        }
+        Ok(Presented::Shown)
     }
 }

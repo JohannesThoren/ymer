@@ -19,10 +19,13 @@ pub use code::{
     SystemMatch, component_is_used, describe_system, mod_systems_needing_one, systems_for_entity,
     systems_for_mod, systems_needing_one,
 };
-pub use code_ui::{CHAR_W, CODE_FONT_SIZE, GUTTER_W, LINE_H, TEXT_PAD, token_color};
+pub use code_ui::{CHAR_W, CODE_FONT_SIZE, CodeGrid, GUTTER_W, LINE_H, TEXT_PAD, token_color};
 pub use edit::{EditKind, EditWidget, InspectorItem};
 pub use highlight::{LexState, TokenKind, highlight, highlight_with};
-pub use render::{DEFAULT_FONT, MONO_FONT, SoftRenderer, render_gui, render_image, render_png};
+pub use render::{
+    DEFAULT_FONT, MAX_FRAME_DIM, MONO_FONT, SoftRenderer, check_frame_size, render_gui,
+    render_image, render_png,
+};
 pub use scaffold::{Scaffold, component_template, system_template};
 pub use source::{CodeEditor, INDENT, Move, Pos, SourceFile};
 pub use state::{EditorState, EntityInfo, InspectorRow, PlayState, RUNNER_NAME};

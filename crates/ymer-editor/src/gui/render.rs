@@ -6,8 +6,10 @@ use image::RgbaImage;
 use ymer_ui::prelude::*;
 use ymer_ui::{Command, FontAtlas};
 
+use super::code_ui::CodeGrid;
 use super::state::{EditorState, PlayState};
 use super::ui::EditorGui;
+use crate::settings::clamp_scale;
 
 /// The font bundled with the repository (DejaVu Sans, see `assets/fonts/LICENSE.md`).
 pub const DEFAULT_FONT: &[u8] = include_bytes!("../../../../assets/fonts/DejaVuSans.ttf");
@@ -15,8 +17,81 @@ pub const DEFAULT_FONT: &[u8] = include_bytes!("../../../../assets/fonts/DejaVuS
 /// The monospace font for source code (DejaVu Sans Mono, same licence).
 pub const MONO_FONT: &[u8] = include_bytes!("../../../../assets/fonts/DejaVuSansMono.ttf");
 
+/// The largest frame, per side, that is drawn: the GPU texture limit most
+/// devices have, and 8192 x 8192 software pixels is already about 1 GB.
+pub const MAX_FRAME_DIM: u32 = 8192;
+
+/// Checks that a frame of `width` x `height` physical pixels can be drawn.
+pub fn check_frame_size(width: u32, height: u32) -> Result<()> {
+    if width == 0 || height == 0 {
+        return Err(anyhow!("the window has no area ({width}x{height})"));
+    }
+    if width > MAX_FRAME_DIM || height > MAX_FRAME_DIM {
+        return Err(anyhow!(
+            "the window is too large to draw: {width}x{height} pixels (the limit is \
+             {MAX_FRAME_DIM}x{MAX_FRAME_DIM}); make the window smaller or lower the UI scale"
+        ));
+    }
+    Ok(())
+}
+
 /// The frame drawn around the selected entity in the viewport.
 const SELECTION: Color = Color::rgb(0.95, 0.72, 0.25);
+
+/// The glyph atlases: the UI font (proportional) and the code font (mono).
+struct Fonts {
+    atlas: FontAtlas,
+    mono: Option<FontAtlas>,
+}
+
+impl Fonts {
+    fn load() -> Result<Self> {
+        // Big enough for every size the UI uses at the largest scale.
+        let atlas = FontAtlas::from_font_bytes(DEFAULT_FONT.to_vec(), 2048, 2048)
+            .map_err(|e| anyhow!("could not load the font: {e}"))?;
+        let mono = FontAtlas::from_font_bytes(MONO_FONT.to_vec(), 1024, 1024).ok();
+        Ok(Self { atlas, mono })
+    }
+}
+
+/// A logical coordinate in physical pixels, to the nearest whole pixel (a
+/// half goes up, with a small margin so that float noise cannot make equal
+/// halves round differently from row to row).
+fn snap(value: f32) -> f32 {
+    (value + 0.5001).floor()
+}
+
+/// A logical rectangle in whole physical pixels. Large rectangles keep both
+/// edges rounded (neighbours stay glued together); thin ones (borders,
+/// separators, the caret) keep a width of at least one pixel.
+fn snap_rect(rect: Rect, scale: f32) -> Rect {
+    if scale == 1.0 {
+        // Keeps the unscaled drawing as it always was.
+        return rect;
+    }
+    let x = snap(rect.x * scale);
+    let y = snap(rect.y * scale);
+    let edge = |pos: f32, len: f32, start: f32| {
+        if len > 0.0 && len * scale <= 3.0 {
+            start + snap(len * scale).max(1.0)
+        } else {
+            snap((pos + len) * scale)
+        }
+    };
+    Rect::new(
+        x,
+        y,
+        edge(rect.x, rect.width, x) - x,
+        edge(rect.y, rect.height, y) - y,
+    )
+}
+
+/// The size, in physical pixels, at which the code font is drawn so that its
+/// advance is exactly the grid's column width at `scale`.
+pub(crate) fn mono_size_px(scale: f32) -> f32 {
+    super::code_ui::CODE_FONT_SIZE * CodeGrid::BASE.advance_px(scale) as f32
+        / super::code_ui::CHAR_W
+}
 
 struct Canvas {
     width: u32,
@@ -107,6 +182,10 @@ impl Canvas {
         }
     }
 
+    /// Draws `text` in `rect` (physical pixels) at `size` physical pixels.
+    /// With `grid` (the code font) every character advances by exactly that
+    /// many whole pixels, so columns stay on the grid.
+    #[allow(clippy::too_many_arguments)]
     fn text(
         &mut self,
         rect: Rect,
@@ -115,6 +194,7 @@ impl Canvas {
         color: Color,
         align: TextAlign,
         atlas: &mut FontAtlas,
+        grid: Option<u32>,
     ) {
         let measured = atlas.measure(text, size);
         let (dx, dy) = match align {
@@ -140,43 +220,60 @@ impl Canvas {
                         let sy = glyph.atlas.y as u32 + gy;
                         let coverage = pixels[(sy * aw + sx) as usize] as f32 / 255.0;
                         self.blend(
-                            (pen_x + glyph.offset.x) as i64 + gx as i64,
-                            (pen_y + glyph.offset.y) as i64 + gy as i64,
+                            (pen_x + glyph.offset.x).floor() as i64 + gx as i64,
+                            (pen_y + glyph.offset.y).floor() as i64 + gy as i64,
                             color,
                             coverage,
                         );
                     }
                 }
             }
-            pen_x += glyph.advance;
+            pen_x += grid.map_or(glyph.advance, |advance| advance as f32);
         }
     }
 
-    fn run(&mut self, list: &DrawList, atlas: &mut FontAtlas, mono: &mut Option<FontAtlas>) {
+    /// Draws a list laid out in logical pixels at `scale` physical pixels per
+    /// logical one: rectangles snap to whole physical pixels, text is
+    /// rasterised at `size * scale`, and the code font is put on the whole-pixel
+    /// grid of [`CodeGrid`].
+    fn run(&mut self, list: &DrawList, fonts: &mut Fonts, scale: f32) {
         for item in &list.commands {
-            self.clip = item.clip;
+            self.clip = snap_rect(item.clip, scale);
             match &item.command {
                 Command::Rect {
                     rect,
                     color,
                     radius,
-                } => self.fill(*rect, *color, *radius),
+                } => self.fill(snap_rect(*rect, scale), *color, radius * scale),
                 Command::Text {
                     rect,
                     text,
                     size,
                     color,
                     align,
-                } => match mono {
-                    // Source code text is drawn in the monospace font so columns line up.
-                    Some(mono) if (*size - super::code_ui::CODE_FONT_SIZE).abs() < 0.01 => {
-                        self.text(*rect, text, *size, *color, *align, mono)
+                } => {
+                    let rect = snap_rect(*rect, scale);
+                    match &mut fonts.mono {
+                        // Source code text is drawn in the monospace font so columns line up.
+                        Some(mono) if (*size - super::code_ui::CODE_FONT_SIZE).abs() < 0.01 => {
+                            let advance = CodeGrid::BASE.advance_px(scale);
+                            let size = mono_size_px(scale);
+                            self.text(rect, text, size, *color, *align, mono, Some(advance))
+                        }
+                        _ => self.text(
+                            rect,
+                            text,
+                            size * scale,
+                            *color,
+                            *align,
+                            &mut fonts.atlas,
+                            None,
+                        ),
                     }
-                    _ => self.text(*rect, text, *size, *color, *align, atlas),
-                },
+                }
                 // The editor uses no textures yet.
                 Command::Image { rect, tint, .. } | Command::ImagePart { rect, tint, .. } => {
-                    self.fill(*rect, *tint, 0.0)
+                    self.fill(snap_rect(*rect, scale), *tint, 0.0)
                 }
             }
         }
@@ -196,33 +293,61 @@ impl Canvas {
 /// Software rendering with the fonts loaded once, so a window can redraw
 /// without rebuilding the glyph atlases every frame.
 pub struct SoftRenderer {
-    atlas: FontAtlas,
-    mono: Option<FontAtlas>,
+    fonts: Fonts,
+    scale: f32,
 }
 
 impl SoftRenderer {
     pub fn new() -> Result<Self> {
-        let atlas = FontAtlas::from_font_bytes(DEFAULT_FONT.to_vec(), 1024, 1024)
-            .map_err(|e| anyhow!("could not load the font: {e}"))?;
-        let mono = FontAtlas::from_font_bytes(MONO_FONT.to_vec(), 512, 512).ok();
-        Ok(Self { atlas, mono })
+        Ok(Self {
+            fonts: Fonts::load()?,
+            scale: 1.0,
+        })
     }
 
-    /// Measures text with the same font the pixels are drawn with; layout and
-    /// hit testing must use this.
+    /// The UI scale: physical pixels per logical pixel (default 1). Draw lists
+    /// and GUIs are laid out in logical pixels; frames are physical.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Sets the UI scale (clamped to the allowed range). A change starts the
+    /// glyph atlases afresh, so the sizes of the old scale do not fill them.
+    pub fn set_scale(&mut self, scale: f32) {
+        let scale = clamp_scale(scale);
+        if scale != self.scale {
+            self.scale = scale;
+            if let Ok(fonts) = Fonts::load() {
+                self.fonts = fonts;
+            }
+        }
+    }
+
+    /// The size, in physical pixels, the code font is drawn at for `scale`
+    /// (its advance is then the grid's whole-pixel column width).
+    pub fn mono_size_px(scale: f32) -> f32 {
+        mono_size_px(scale)
+    }
+
+    /// Measures text with the same font the pixels are drawn with, in logical
+    /// pixels (sizes are logical too); layout and hit testing must use this.
     pub fn measure(&self) -> &FontAtlas {
-        &self.atlas
+        &self.fonts.atlas
     }
 
-    /// Draws a plain UI draw list (the welcome screen, dialogs) on the editor background.
+    /// Draws a plain UI draw list (the welcome screen, dialogs) laid out in
+    /// logical pixels, on the editor background, into a frame of `width` x
+    /// `height` physical pixels.
     pub fn render_list(&mut self, list: &DrawList, width: u32, height: u32) -> Result<RgbaImage> {
+        check_frame_size(width, height)?;
         let mut canvas = Canvas::new(width, height, Color::rgb(0.1, 0.1, 0.12));
-        canvas.run(list, &mut self.atlas, &mut self.mono);
+        canvas.run(list, &mut self.fonts, self.scale);
         canvas.into_image()
     }
 
-    /// Renders `gui` at `width` x `height`; `pointer` (window coordinates, or
-    /// off-screen) decides what is hovered.
+    /// Renders `gui` into a frame of `width` x `height` physical pixels (the
+    /// layout is `width / scale` x `height / scale` logical pixels); `pointer`
+    /// (logical window coordinates, or off-screen) decides what is hovered.
     pub fn render_gui(
         &mut self,
         gui: &mut EditorGui,
@@ -230,19 +355,28 @@ impl SoftRenderer {
         height: u32,
         pointer: Vec2,
     ) -> Result<RgbaImage> {
-        let atlas = &mut self.atlas;
-        let size = Vec2::new(width as f32, height as f32);
+        check_frame_size(width, height)?;
+        let scale = self.scale;
+        gui.set_scale(scale);
+        let atlas = &mut self.fonts.atlas;
+        let size = Vec2::new(width as f32 / scale, height as f32 / scale);
         // The caller may have changed the state through `state_mut`.
         gui.rebuild();
 
-        // The scene is rendered first so a failure can reach the status bar.
+        // The scene is rendered first so a failure can reach the status bar. It
+        // is drawn at the physical size of its place, so it is never stretched.
         let view = gui.rect_of("viewport_view", size, atlas);
+        let physical_view = view.map(|v| {
+            (
+                snap(v.x * scale) as i64,
+                snap(v.y * scale) as i64,
+                snap(v.width * scale).max(0.0) as u32,
+                snap(v.height * scale).max(0.0) as u32,
+            )
+        });
         let mut scene = None;
-        if let Some(view) = view {
-            match gui
-                .state_mut()
-                .render_viewport(view.width.round() as u32, view.height.round() as u32)
-            {
+        if let Some((_, _, w, h)) = physical_view {
+            match gui.state_mut().render_viewport(w, h) {
                 Ok(image) => scene = Some(image),
                 Err(err) => {
                     gui.state_mut().set_status(format!("Viewport: {err:#}"));
@@ -253,11 +387,12 @@ impl SoftRenderer {
 
         let list = gui.draw(size, atlas, pointer);
         let mut canvas = Canvas::new(width, height, Color::rgb(0.1, 0.1, 0.12));
-        canvas.run(&list, atlas, &mut self.mono);
+        canvas.run(&list, &mut self.fonts, scale);
+        let atlas = &mut self.fonts.atlas;
 
         // The scene goes into the viewport node, with a small tag on top of it.
-        if let (Some(view), Some(scene)) = (view, scene) {
-            canvas.blit(&scene, view.x.round() as i64, view.y.round() as i64);
+        if let (Some((x, y, w, h)), Some(scene)) = (physical_view, scene) {
+            canvas.blit(&scene, x, y);
             canvas.clip = Rect::EVERYTHING;
             let playing = gui.state().play_state() == PlayState::Playing;
             let (tag, color) = if playing {
@@ -265,17 +400,34 @@ impl SoftRenderer {
             } else {
                 ("Scene", Color::rgb(0.62, 0.66, 0.74))
             };
-            let rect = Rect::new(view.x + 12.0, view.y + 8.0, 200.0, 18.0);
-            canvas.text(rect, tag, 13.0, color, TextAlign::Start, atlas);
+            let rect = Rect::new(
+                x as f32 + 12.0 * scale,
+                y as f32 + 8.0 * scale,
+                200.0 * scale,
+                18.0 * scale,
+            );
+            canvas.text(
+                rect,
+                tag,
+                13.0 * scale,
+                color,
+                TextAlign::Start,
+                atlas,
+                None,
+            );
 
             // A thin frame around the selected sprite.
-            let (w, h) = (view.width.round() as u32, view.height.round() as u32);
             if let Some(corners) = gui.state_mut().selection_outline(w, h) {
-                canvas.clip = view;
-                let (ox, oy) = (view.x.round(), view.y.round());
+                canvas.clip = Rect::new(x as f32, y as f32, w as f32, h as f32);
+                let (ox, oy) = (x as f32, y as f32);
                 for i in 0..4 {
                     let (a, b) = (corners[i], corners[(i + 1) % 4]);
-                    canvas.line((a.0 + ox, a.1 + oy), (b.0 + ox, b.1 + oy), SELECTION, 1.5);
+                    canvas.line(
+                        (a.0 + ox, a.1 + oy),
+                        (b.0 + ox, b.1 + oy),
+                        SELECTION,
+                        1.5 * scale,
+                    );
                 }
                 canvas.clip = Rect::EVERYTHING;
             }

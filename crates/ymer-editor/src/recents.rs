@@ -97,6 +97,12 @@ pub fn default_file() -> Option<PathBuf> {
 /// Where the list lives for operating system `os` (`std::env::consts::OS`),
 /// given a way to read environment variables. Empty variables count as unset.
 pub fn config_file_from(os: &str, get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    Some(config_dir_from(os, get)?.join(FILE_NAME))
+}
+
+/// The editor's own directory under the config directory (`.../ymer`), where
+/// the recent list and the [settings](crate::settings) live.
+pub fn config_dir_from(os: &str, get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let var = |key: &str| get(key).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = match os {
         "windows" => var("APPDATA")?,
@@ -106,5 +112,5 @@ pub fn config_file_from(os: &str, get: impl Fn(&str) -> Option<OsString>) -> Opt
             None => var("HOME")?.join(".config"),
         },
     };
-    Some(base.join(APP_DIR).join(FILE_NAME))
+    Some(base.join(APP_DIR))
 }

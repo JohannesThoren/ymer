@@ -17,6 +17,7 @@ use crate::cli::validate_project_name;
 use crate::gui::{EditorGui, EditorState, GuiRequest, Mode, Move, PlayState, SoftRenderer};
 use crate::project::{PROJECT_FILE, Project};
 use crate::recents::Recents;
+use crate::settings::{ScaleSetting, Settings, clamp_scale, zoom_in, zoom_out};
 
 pub const APP_NAME: &str = "Ymer Editor";
 
@@ -94,6 +95,9 @@ pub struct EditorApp {
     screen: Screen,
     default_folder: PathBuf,
     exit: bool,
+    settings: Settings,
+    /// The window's scale factor (the screen's DPI scaling), 1 until a window reports one.
+    system_scale: f32,
 }
 
 impl EditorApp {
@@ -106,6 +110,8 @@ impl EditorApp {
             screen: Screen::new(Document::new(Node::panel())),
             default_folder: default_project_folder(),
             exit: false,
+            settings: Settings::in_memory(),
+            system_scale: 1.0,
         };
         app.refresh_screen();
         app
@@ -120,6 +126,78 @@ impl EditorApp {
             let _ = app.open(path);
         }
         app
+    }
+
+    /// Uses `settings` (the UI scale setting, and where zooming saves it).
+    pub fn with_settings(mut self, settings: Settings) -> Self {
+        self.settings = settings;
+        self.apply_scale();
+        self
+    }
+
+    // --------------------------------------------------------------- scale
+
+    /// The UI scale in use: physical pixels per logical pixel. Everything the
+    /// editor lays out, hits and draws is in logical pixels; the window's
+    /// physical size divided by this is the logical size.
+    pub fn scale(&self) -> f32 {
+        self.settings.scale.effective(self.system_scale)
+    }
+
+    /// How the scale is chosen right now.
+    pub fn scale_setting(&self) -> ScaleSetting {
+        self.settings.scale
+    }
+
+    /// Chooses the scale (for this run; zooming is what saves it). Used for the
+    /// `--scale` flag and `YMER_UI_SCALE`.
+    pub fn set_scale_setting(&mut self, setting: ScaleSetting) {
+        self.settings.scale = setting;
+        self.apply_scale();
+    }
+
+    /// The window's scale factor changed (or is known for the first time).
+    /// Returns whether the UI scale changed with it: a fixed scale ignores it.
+    pub fn set_system_scale(&mut self, factor: f64) -> bool {
+        let before = self.scale();
+        self.system_scale = clamp_scale(factor as f32);
+        self.apply_scale();
+        self.scale() != before
+    }
+
+    /// Tells the open project's GUI the scale (it decides the code text's grid).
+    fn apply_scale(&mut self) {
+        let scale = self.scale();
+        if let Some(gui) = self.gui_mut() {
+            gui.set_scale(scale);
+        }
+    }
+
+    /// Ctrl+= / Ctrl+-: one zoom step, saved and shown in the status bar.
+    fn zoom(&mut self, key: char) {
+        let current = self.scale();
+        let next = match key {
+            '=' | '+' => zoom_in(current),
+            '-' => zoom_out(current),
+            _ => {
+                // Ctrl+0: back to the screen's own scale.
+                self.settings.scale = ScaleSetting::Auto;
+                self.finish_zoom(" (automatic)");
+                return;
+            }
+        };
+        self.settings.scale = ScaleSetting::Fixed(next);
+        self.finish_zoom("");
+    }
+
+    fn finish_zoom(&mut self, note: &str) {
+        self.apply_scale();
+        let saved = match self.settings.save() {
+            Ok(()) => "",
+            Err(_) => " (could not be saved)",
+        };
+        let percent = (self.scale() * 100.0).round();
+        self.report(format!("UI scale {percent}%{note}{saved}"));
     }
 
     pub fn state(&self) -> &AppState {
@@ -196,6 +274,7 @@ impl EditorApp {
             Ok((root, gui)) => {
                 self.recents.add(&root);
                 self.state = AppState::Project(Box::new(gui));
+                self.apply_scale();
                 self.confirm = None;
                 self.refresh_screen();
                 Ok(())
@@ -594,6 +673,10 @@ impl EditorApp {
 
     /// Ctrl+`key`. Returns whether it was a shortcut the editor knows.
     pub fn shortcut(&mut self, key: char, ctrl: bool, shift: bool) -> bool {
+        if ctrl && matches!(key, '=' | '+' | '-' | '0') {
+            self.zoom(key);
+            return true;
+        }
         if self.confirm.is_some() {
             return false;
         }
@@ -634,7 +717,9 @@ impl EditorApp {
 
     // ------------------------------------------------------------- drawing
 
-    /// Draws the whole window. `pointer` decides what is hovered.
+    /// Draws the whole window into a frame of `width` x `height` physical
+    /// pixels, laid out in logical pixels at [`scale`](Self::scale). `pointer`
+    /// (logical) decides what is hovered.
     pub fn render(
         &mut self,
         renderer: &mut SoftRenderer,
@@ -642,11 +727,13 @@ impl EditorApp {
         height: u32,
         pointer: Vec2,
     ) -> Result<RgbaImage> {
+        let scale = self.scale();
+        renderer.set_scale(scale);
         if let (false, Some(gui)) = (self.on_welcome_screen(), self.gui_mut()) {
             return renderer.render_gui(gui, width, height, pointer);
         }
         let list = self.draw_screen(
-            Vec2::new(width as f32, height as f32),
+            Vec2::new(width as f32 / scale, height as f32 / scale),
             renderer.measure(),
             pointer,
         );

@@ -2,6 +2,11 @@
 //!
 //!     cargo run -p ymer-editor --example editor_shot -- /tmp/editor-shots [project] [game.wasm]
 //!
+//! `editor_scale1.png` (1280x720, scale 1), `editor_scale15.png` (1920x1080, scale 1.5)
+//! and `editor_scale2.png` (2560x1440, scale 2) show the same project at the same
+//! logical size (1280x720), with the Walker selected; `editor_scale*_code.png` are the
+//! Code mode with a selection at the same scales. Picking is checked by clicking the
+//! sprite at each scale through the input translator.
 //! With a prebuilt game module (third argument, or the sandbox build in
 //! `/tmp/sandbox-target-editor`) it also writes `editor_play0.png` (just after
 //! pressing Play) and `editor_play60.png` (after 60 steps of 1/60 s), and
@@ -18,8 +23,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use ymer_editor::gui::{
-    BuildOutcome, BuildRunner, Diagnostic, EditorGui, EditorState, Level, Mode, Pos, render_gui,
-    render_png,
+    BuildOutcome, BuildRunner, Diagnostic, EditorGui, EditorState, Level, Mode, Pos, SoftRenderer,
+    render_gui, render_png,
 };
 use ymer_editor::project::Project;
 
@@ -44,6 +49,7 @@ fn main() -> Result<()> {
     render_png(state, 1280, 720, &path)?;
     println!("wrote {}", path.display());
 
+    scale_shots(&root, &out)?;
     edit_shot(&root, &out)?;
     source_shot(&root, &out)?;
     welcome_shots(&root, &out)?;
@@ -347,5 +353,75 @@ fn source_shot(root: &std::path::Path, out: &std::path::Path) -> Result<()> {
     let path = out.join("editor_source.png");
     image.save(&path)?;
     println!("wrote {}", path.display());
+    Ok(())
+}
+
+/// The same project at UI scale 1, 1.5 and 2 (the physical size is the logical
+/// 1280x720 times the scale), scene and code views. The selection is made by
+/// clicking the Walker's sprite in physical pixels, which proves hit testing.
+fn scale_shots(root: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    use ymer_editor::app::EditorApp;
+    use ymer_editor::app::input::{InputEvent, InputTranslator, MouseButton};
+    use ymer_editor::recents::Recents;
+    use ymer_ui::{MonospaceMetrics, Vec2};
+
+    let logical = Vec2::new(1280.0, 720.0);
+    let m = MonospaceMetrics::default();
+    for (scale, tag) in [(1.0f32, "1"), (1.5, "15"), (2.0, "2")] {
+        let (w, h) = ((1280.0 * scale) as u32, (720.0 * scale) as u32);
+        let mut app = EditorApp::new(Recents::in_memory());
+        app.open(root)?;
+        app.set_system_scale(f64::from(scale));
+        let mut renderer = SoftRenderer::new()?;
+        let mut input = InputTranslator::default();
+        let physical = Vec2::new(w as f32, h as f32);
+
+        // Click the Walker's sprite (entity 0), in physical pixels.
+        let view = app
+            .gui()
+            .expect("open")
+            .rect_of("viewport_view", logical, &m)
+            .expect("viewport");
+        let (vw, vh) = (view.width.round() as u32, view.height.round() as u32);
+        let (x, y) = app
+            .gui_mut()
+            .expect("open")
+            .state_mut()
+            .entity_pixel(0, vw, vh)
+            .expect("sprite");
+        let at = Vec2::new(view.x.round() + x, view.y.round() + y) * scale;
+        input.translate(&mut app, InputEvent::PointerMoved(at), physical, &m);
+        for pressed in [true, false] {
+            input.translate(
+                &mut app,
+                InputEvent::PointerButton {
+                    pressed,
+                    button: MouseButton::Left,
+                },
+                physical,
+                &m,
+            );
+        }
+        let selected = app.gui().expect("open").state().selected();
+        anyhow::ensure!(selected == Some(0), "scale {scale}: picked {selected:?}");
+        let path = out.join(format!("editor_scale{tag}.png"));
+        app.render(&mut renderer, w, h, input.pointer())?
+            .save(&path)?;
+        println!("wrote {} (picked entity {selected:?})", path.display());
+
+        // Code mode with a selection that spans a few lines.
+        let gui = app.gui_mut().expect("open");
+        gui.set_mode(Mode::Code);
+        gui.code_mut()
+            .open_file("src/lib.rs")
+            .map_err(anyhow::Error::msg)?;
+        let file = gui.code_mut().active_mut().expect("src/lib.rs is open");
+        file.select_range(Pos { line: 12, col: 4 }, Pos { line: 15, col: 20 });
+        gui.rebuild();
+        let path = out.join(format!("editor_scale{tag}_code.png"));
+        app.render(&mut renderer, w, h, input.pointer())?
+            .save(&path)?;
+        println!("wrote {}", path.display());
+    }
     Ok(())
 }
