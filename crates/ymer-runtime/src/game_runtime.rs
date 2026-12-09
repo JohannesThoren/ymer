@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use bevy_ecs::prelude::*;
 use ymer_core::keys;
 use ymer_core::{
-    AssetSource, ConsoleLog, GlobalTransform, Input, LogLevel, Sprite, Time, Transform,
+    AssetSource, Camera, ConsoleLog, GlobalTransform, Input, LogLevel, Sprite, Time, Transform,
 };
 use ymer_mod::ModPack;
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
@@ -40,7 +40,7 @@ pub mod codec {
     use ymer_scene::{DynamicFields, DynamicValue};
     use ymer_script::{ComponentDesc, FieldType, Scalar};
 
-    use ymer_core::{Color, Quat, Sprite, Transform, Vec2, Vec3};
+    use ymer_core::{Camera, Color, Quat, Sprite, Transform, Vec2, Vec3};
 
     fn put(out: &mut Vec<u8>, xs: &[f32]) {
         xs.iter()
@@ -100,6 +100,32 @@ pub mod codec {
         ] {
             out.extend_from_slice(&v.to_le_bytes());
         }
+    }
+
+    /// `Camera` som 24 byte: orthographic (bool som u32), ortho_height, fov_y_radians,
+    /// z_near, z_far (f32), priority (i32).
+    pub fn encode_camera(c: &Camera, out: &mut Vec<u8>) {
+        out.extend_from_slice(&u32::from(c.orthographic).to_le_bytes());
+        put(out, &[c.ortho_height, c.fov_y_radians, c.z_near, c.z_far]);
+        out.extend_from_slice(&c.priority.to_le_bytes());
+    }
+
+    /// Tolkar exakt 24 byte.
+    pub fn decode_camera(bytes: &[u8]) -> Result<Camera> {
+        ensure!(
+            bytes.len() == 24,
+            "Camera förväntar 24 bytes, fick {}",
+            bytes.len()
+        );
+        let [ortho_height, fov_y_radians, z_near, z_far] = take_f32s::<4>(bytes, 4);
+        Ok(Camera {
+            orthographic: take_u32(bytes, 0) != 0,
+            ortho_height,
+            fov_y_radians,
+            z_near,
+            z_far,
+            priority: take_u32(bytes, 20) as i32,
+        })
     }
 
     /// Tolkar exakt 44 byte. Texturen ingår inte i ABI:t; anroparen anger den (den
@@ -371,6 +397,8 @@ enum Column {
     Sprite,
     /// E-9: bevys `ChildOf`.
     Parent,
+    /// E-3: `ymer_core::Camera`.
+    Camera,
 }
 
 /// Namnen i världen för en moduls komponenter, efter modulens komponentindex. Spelmodulens
@@ -411,6 +439,7 @@ impl Column {
             "Transform" => Ok(Column::Transform),
             "Sprite" => Ok(Column::Sprite),
             "Parent" => Ok(Column::Parent),
+            "Camera" => Ok(Column::Camera),
             other => bail!("runtimen saknar kodning för motorkomponenten {other:?}"),
         }
     }
@@ -422,6 +451,7 @@ enum RowUpdate {
     Sprite(Sprite),
     /// Ny förälder; `None` tar bort den.
     Parent(Option<Entity>),
+    Camera(Camera),
 }
 
 /// Komponenterna i ett spawn-kommando, sorterade efter ägare.
@@ -434,6 +464,7 @@ struct Spawn {
     transform: Option<Transform>,
     sprite: Option<Sprite>,
     parent: Option<Entity>,
+    camera: Option<Camera>,
 }
 
 pub struct GameRuntime {
@@ -1040,6 +1071,7 @@ fn has(e: &EntityRef, c: &Column) -> bool {
         Column::Transform => e.contains::<Transform>(),
         Column::Sprite => e.contains::<Sprite>(),
         Column::Parent => e.contains::<ChildOf>(),
+        Column::Camera => e.contains::<Camera>(),
     }
 }
 
@@ -1049,6 +1081,7 @@ fn abi_visible(e: &EntityRef) -> bool {
         || e.contains::<Transform>()
         || e.contains::<Sprite>()
         || e.contains::<ChildOf>()
+        || e.contains::<Camera>()
 }
 
 /// Vad en fråga kräver av en entitet.
@@ -1190,6 +1223,10 @@ fn run_one(
                         e.get::<Sprite>().context("Sprite saknas")?,
                         &mut payload,
                     ),
+                    Column::Camera => codec::encode_camera(
+                        e.get::<Camera>().context("Camera saknas")?,
+                        &mut payload,
+                    ),
                 }
             }
             let id = ids.id_of(entity);
@@ -1279,6 +1316,7 @@ fn run_one(
                             RowUpdate::Parent(parent_ref(world, ids, id)?)
                         }
                         Column::Transform => RowUpdate::Transform(codec::decode_transform(bytes)?),
+                        Column::Camera => RowUpdate::Camera(codec::decode_camera(bytes)?),
                         // Texturen följer med: den finns inte i ABI:t, så den läses från entiteten.
                         Column::Sprite => {
                             let texture = world
@@ -1319,6 +1357,7 @@ fn run_one(
                                 spawn.transform = Some(codec::decode_transform(bytes)?)
                             }
                             Column::Sprite => spawn.sprite = Some(codec::decode_sprite(bytes, "")?),
+                            Column::Camera => spawn.camera = Some(codec::decode_camera(bytes)?),
                             Column::Parent => {
                                 let id = u32::from_le_bytes(
                                     bytes.as_slice().try_into().context("Parent")?,
@@ -1394,6 +1433,11 @@ fn run_one(
                     *s = new;
                 }
             }
+            RowUpdate::Camera(new) => {
+                if let Some(mut c) = world.get_mut::<Camera>(entity) {
+                    *c = new;
+                }
+            }
             RowUpdate::Parent(new) => {
                 let current = world.get::<ChildOf>(entity).map(|c| c.0);
                 if current != new {
@@ -1418,7 +1462,10 @@ fn run_one(
         }
         // En spawn utan några komponenter ger som förut en tom DynamicComponent.
         if spawn.has_dynamic
-            || (spawn.transform.is_none() && spawn.sprite.is_none() && spawn.parent.is_none())
+            || (spawn.transform.is_none()
+                && spawn.sprite.is_none()
+                && spawn.parent.is_none()
+                && spawn.camera.is_none())
         {
             entity.insert(spawn.dynamic);
         }
@@ -1431,6 +1478,9 @@ fn run_one(
         }
         if let Some(p) = spawn.parent {
             entity.insert(ChildOf(p));
+        }
+        if let Some(c) = spawn.camera {
+            entity.insert(c);
         }
     }
     // Despawn tar barnen med sig (bevys ChildOf/Children).

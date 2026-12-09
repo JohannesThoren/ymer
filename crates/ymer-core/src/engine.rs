@@ -486,6 +486,9 @@ pub struct Camera {
     /// Bredden följer av fönstrets bildkvot.
     #[serde(default = "default_ortho_height")]
     pub ortho_height: f32,
+    /// Kameran med högst prioritet ritas; vid lika vinner den första (E-3).
+    #[serde(default)]
+    pub priority: i32,
 }
 
 fn default_ortho_height() -> f32 {
@@ -538,6 +541,7 @@ impl Default for Camera {
             z_far: 1000.0,
             orthographic: false,
             ortho_height: default_ortho_height(),
+            priority: 0,
         }
     }
 }

@@ -123,6 +123,7 @@ the position below and never changes; new engine components are added last.
 | 0 | `Transform` | 0: `translation` `f32x3`, 12: `rotation` `f32x4` (quaternion x, y, z, w), 28: `scale` `f32x3` | 40 |
 | 1 | `Sprite` | 0: `size` `f32x2`, 8: `color` `f32x4` (r, g, b, a, linear), 24: `columns` `u32`, 28: `rows` `u32`, 32: `index` `u32`, 36: `flip_x` `bool`, 40: `flip_y` `bool` | 44 |
 | 2 | `Parent` | 0: `entity` `entity` (the parent's id) | 4 |
+| 3 | `Camera` | 0: `orthographic` `bool`, 4: `ortho_height` `f32`, 8: `fov_y_radians` `f32`, 12: `z_near` `f32`, 16: `z_far` `f32`, 20: `priority` `i32` | 24 |
 
 `Sprite.texture` is a string and is not part of the ABI: it is left unchanged on write-back,
 and empty for a sprite created by a spawn command. The sprite has no layer field.
@@ -157,6 +158,19 @@ the column only while it has a parent, so `with: ["Parent"]` selects children an
   system despawns goes with it.
 - Despawning an entity despawns its children, recursively. Their ids are gone too: a later
   despawn of them does nothing.
+
+### Camera (`Camera`)
+
+The camera that is drawn is the one with the highest `priority`; among equal priorities the
+first one the world yields wins (as before `priority` existed, when the first camera was
+drawn). The view comes from the camera entity's `Transform`, so a module pans a camera by
+writing its `Transform` and zooms by writing `ortho_height` (orthographic) or `fov_y_radians`
+(perspective). Writing `priority` switches cameras from the next drawn frame. Scenes store
+cameras as before; `priority` is optional there and defaults to `0`.
+
+- A spawn command may carry `Camera` (index `0x8000_0003`), usually with a `Transform`.
+- Values are not validated (as for `Sprite`): a zero `ortho_height` or `z_near >= z_far` gives
+  an empty picture, not an error.
 
 ### Entity references
 

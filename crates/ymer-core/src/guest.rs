@@ -134,6 +134,18 @@ pub const ENGINE_COMPONENTS: &[(&str, &[(&str, FieldType)])] = &[
     ),
     // E-9: entitetens förälder (0 = ingen).
     ("Parent", &[("entity", FieldType::Entity)]),
+    // E-3: kameran (den med högst `priority` ritas).
+    (
+        "Camera",
+        &[
+            ("orthographic", FieldType::Bool),
+            ("ortho_height", FieldType::F32),
+            ("fov_y_radians", FieldType::F32),
+            ("z_near", FieldType::F32),
+            ("z_far", FieldType::F32),
+            ("priority", FieldType::I32),
+        ],
+    ),
 ];
 
 /// Komponent-id med den här biten satt är ett index i [`ENGINE_COMPONENTS`].
@@ -1583,7 +1595,15 @@ mod tests {
             .iter()
             .map(|(n, f)| (*n, f.iter().map(|(_, t)| t.size()).sum()))
             .collect();
-        assert_eq!(sizes, [("Transform", 40), ("Sprite", 44), ("Parent", 4)]);
+        assert_eq!(
+            sizes,
+            [
+                ("Transform", 40),
+                ("Sprite", 44),
+                ("Parent", 4),
+                ("Camera", 24)
+            ]
+        );
     }
 
     #[test]

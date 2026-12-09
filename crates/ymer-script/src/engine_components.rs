@@ -58,6 +58,20 @@ fn build() -> Vec<ComponentDesc> {
             default: serde_json::Value::Null,
             public: false,
         },
+        // E-3: kameran. Den med högst `priority` ritas (lika: den första).
+        ComponentDesc {
+            name: "Camera".into(),
+            fields: vec![
+                field("orthographic", boolean),
+                field("ortho_height", FieldType::Scalar(Scalar::F32)),
+                field("fov_y_radians", FieldType::Scalar(Scalar::F32)),
+                field("z_near", FieldType::Scalar(Scalar::F32)),
+                field("z_far", FieldType::Scalar(Scalar::F32)),
+                field("priority", FieldType::Scalar(Scalar::I32)),
+            ],
+            default: serde_json::Value::Null,
+            public: false,
+        },
     ]
 }
 

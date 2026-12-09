@@ -555,12 +555,17 @@ pub fn build_render_list_with_view(
 ) -> RenderList {
     let mut list = RenderList::default();
 
+    // Högst `priority` vinner; vid lika den första frågan ger, som innan prioriteten fanns.
     let camera = {
         let mut query = world.query::<(&Camera, &GlobalTransform)>();
         query
             .iter(world)
-            .next()
-            .map(|(camera, global)| (*camera, *global))
+            .fold(None, |best: Option<(Camera, GlobalTransform)>, (camera, global)| {
+                match best {
+                    Some((b, _)) if b.priority >= camera.priority => best,
+                    _ => Some((*camera, *global)),
+                }
+            })
     };
 
     match (view_override, camera) {

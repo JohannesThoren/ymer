@@ -220,3 +220,27 @@ fn spawn_with_unknown_engine_index_is_an_error() {
         .unwrap_err();
     assert!(format!("{err:#}").contains("okänt"), "{err:#}");
 }
+
+#[test]
+fn camera_is_engine_component_3_with_a_fixed_layout() {
+    let t = engine_components();
+    assert_eq!(ymer_script::engine_component_index("Camera"), Some(3));
+    assert_eq!(t[3].name, "Camera");
+    assert_eq!(t[3].size_bytes(), 24);
+    let fields: Vec<(&str, FieldType)> = t[3]
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.ty))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("orthographic", FieldType::Scalar(Scalar::Bool)),
+            ("ortho_height", FieldType::Scalar(Scalar::F32)),
+            ("fov_y_radians", FieldType::Scalar(Scalar::F32)),
+            ("z_near", FieldType::Scalar(Scalar::F32)),
+            ("z_far", FieldType::Scalar(Scalar::F32)),
+            ("priority", FieldType::Scalar(Scalar::I32)),
+        ]
+    );
+}
