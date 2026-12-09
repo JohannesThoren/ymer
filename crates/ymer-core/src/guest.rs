@@ -22,6 +22,8 @@ use std::cell::RefCell;
 pub mod ui;
 pub use ui::{Anchor, Ui, UiCtx, UiNode};
 pub mod assets;
+pub mod http;
+pub mod net;
 pub mod scene;
 pub mod storage;
 
@@ -1159,6 +1161,31 @@ mod host {
         pub fn ymer_ui_has_pointer() -> u32;
         #[link_name = "screen_to_world"]
         pub fn ymer_screen_to_world(x: f32, y: f32, out_ptr: u32) -> u32;
+        #[link_name = "net_connect"]
+        pub fn ymer_net_connect(url_ptr: u32, url_len: u32) -> u32;
+        #[link_name = "net_state"]
+        pub fn ymer_net_state(handle: u32) -> u32;
+        #[link_name = "net_send"]
+        pub fn ymer_net_send(handle: u32, ptr: u32, len: u32) -> i32;
+        #[link_name = "net_recv"]
+        pub fn ymer_net_recv(handle: u32, out_ptr: u32, out_cap: u32) -> i32;
+        #[link_name = "net_close"]
+        pub fn ymer_net_close(handle: u32);
+        #[link_name = "http_start"]
+        pub fn ymer_http_start(
+            method_ptr: u32,
+            method_len: u32,
+            url_ptr: u32,
+            url_len: u32,
+            headers_ptr: u32,
+            headers_len: u32,
+            body_ptr: u32,
+            body_len: u32,
+        ) -> u32;
+        #[link_name = "http_poll"]
+        pub fn ymer_http_poll(id: u32, out_ptr: u32, out_cap: u32) -> i32;
+        #[link_name = "http_cancel"]
+        pub fn ymer_http_cancel(id: u32);
     }
 }
 
@@ -1431,7 +1458,189 @@ pub mod test_host {
         pub unix_seconds: u64,
         /// E-18: plattformskoden (`platform`): 0 okänd, 1 native, 2 webb.
         pub platform: u32,
+        /// E-11, E-12: scheman som `game.ron`s `net` tillåter (tom: inget nät).
+        pub net_schemes: Vec<String>,
+        /// E-11: öppna handtag. `net::connect` skapar dem öppna (state 1).
+        pub net_sockets: std::collections::BTreeMap<u32, TestSocket>,
+        /// E-12: förfrågningar i den ordning `http::start` gjorde dem.
+        pub http_requests: Vec<TestHttpRequest>,
+        /// E-12: svar som testet lagt dit: `Some((status, kropp))`, eller `None` för ett
+        /// misslyckande. Ett startat id utan post här väntar fortfarande.
+        pub http_results: std::collections::BTreeMap<u32, Option<(u16, Vec<u8>)>>,
+        /// E-12: id:n som `http::cancel` glömde.
+        pub http_cancelled: Vec<u32>,
+        /// Id:n vars svar tagits eller som misslyckats.
+        http_finished: Vec<u32>,
+        next_net: u32,
+        next_http: u32,
         next_random: usize,
+    }
+
+    /// E-11: en anslutning i testvärden.
+    #[derive(Clone, Debug, Default)]
+    pub struct TestSocket {
+        pub url: String,
+        /// 0 ansluter, 1 öppen, 2 stängd, 3 fel.
+        pub state: u32,
+        /// Ramar som `net::recv` lämnar ut, i ordning.
+        pub inbox: std::collections::VecDeque<Vec<u8>>,
+        /// Ramar som `net::send` skickade.
+        pub sent: Vec<Vec<u8>>,
+    }
+
+    /// E-12: en förfrågan som testvärden tog emot.
+    #[derive(Clone, Debug, Default)]
+    pub struct TestHttpRequest {
+        pub id: u32,
+        pub method: String,
+        pub url: String,
+        pub headers_json: String,
+        pub body: Vec<u8>,
+    }
+
+    /// Schemat om adressen är `schema://något` och schemat finns i `net_schemes` och i `kinds`.
+    fn net_allowed(h: &TestHost, url: &str, kinds: [&str; 2]) -> bool {
+        let Some((scheme, rest)) = url.split_once("://") else {
+            return false;
+        };
+        let scheme = scheme.to_ascii_lowercase();
+        !rest.is_empty()
+            && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+            && kinds.contains(&scheme.as_str())
+            && h.net_schemes.iter().any(|s| s.eq_ignore_ascii_case(&scheme))
+    }
+
+    pub(super) fn net_connect(url: &str) -> u32 {
+        HOST.with(|h| {
+            let mut h = h.borrow_mut();
+            if !net_allowed(&h, url, ["ws", "wss"]) || h.net_sockets.len() >= 4 {
+                return 0;
+            }
+            h.next_net += 1;
+            let handle = h.next_net;
+            h.net_sockets.insert(
+                handle,
+                TestSocket {
+                    url: url.to_string(),
+                    state: 1,
+                    ..TestSocket::default()
+                },
+            );
+            handle
+        })
+    }
+
+    pub(super) fn net_state(handle: u32) -> u32 {
+        with(|h| h.net_sockets.get(&handle).map_or(2, |s| s.state))
+    }
+
+    pub(super) fn net_send(handle: u32, frame: &[u8]) -> i32 {
+        HOST.with(|h| {
+            let mut h = h.borrow_mut();
+            let Some(s) = h.net_sockets.get_mut(&handle) else {
+                return -3;
+            };
+            if frame.len() > 64 * 1024 {
+                -4
+            } else if s.state >= 2 {
+                -6
+            } else {
+                s.sent.push(frame.to_vec());
+                0
+            }
+        })
+    }
+
+    pub(super) fn net_recv(handle: u32, out: &mut [u8]) -> i32 {
+        HOST.with(|h| {
+            let mut h = h.borrow_mut();
+            let Some(s) = h.net_sockets.get_mut(&handle) else {
+                return -3;
+            };
+            let Some(frame) = s.inbox.front() else {
+                return -1;
+            };
+            let n = copy_out(frame, out);
+            // Ramen tas bara när den skrevs (inte vid storleksfråga eller -2).
+            if n >= 0 && !out.is_empty() {
+                s.inbox.pop_front();
+            }
+            n
+        })
+    }
+
+    pub(super) fn net_close(handle: u32) {
+        HOST.with(|h| h.borrow_mut().net_sockets.remove(&handle));
+    }
+
+    /// Är förfrågan `id` startad och varken tagen, misslyckad eller glömd?
+    fn http_live(h: &TestHost, id: u32) -> bool {
+        h.http_requests.iter().any(|r| r.id == id)
+            && !h.http_cancelled.contains(&id)
+            && !h.http_finished.contains(&id)
+    }
+
+    pub(super) fn http_start(method: &str, url: &str, headers_json: &str, body: &[u8]) -> u32 {
+        HOST.with(|h| {
+            let mut h = h.borrow_mut();
+            let valid_method = !method.is_empty()
+                && method.len() <= 16
+                && method.bytes().all(|b| b.is_ascii_uppercase());
+            let live = h
+                .http_requests
+                .iter()
+                .filter(|r| http_live(&h, r.id))
+                .count();
+            if !valid_method || !net_allowed(&h, url, ["http", "https"]) || live >= 4 {
+                return 0;
+            }
+            h.next_http += 1;
+            let id = h.next_http;
+            h.http_requests.push(TestHttpRequest {
+                id,
+                method: method.to_string(),
+                url: url.to_string(),
+                headers_json: headers_json.to_string(),
+                body: body.to_vec(),
+            });
+            id
+        })
+    }
+
+    /// Som värdens `http_poll`: blobens längd, -1 väntar, -2 för litet, -3 okänt, -7 misslyckad.
+    pub(super) fn http_poll(id: u32, out: &mut [u8]) -> i32 {
+        HOST.with(|h| {
+            let mut h = h.borrow_mut();
+            if !http_live(&h, id) {
+                return -3;
+            }
+            let blob = match h.http_results.get(&id) {
+                None => return -1,
+                Some(None) => {
+                    h.http_finished.push(id);
+                    return -7;
+                }
+                Some(Some((status, body))) => {
+                    let mut blob = u32::from(*status).to_le_bytes().to_vec();
+                    blob.extend_from_slice(body);
+                    blob
+                }
+            };
+            let n = copy_out(&blob, out);
+            if n >= 0 && !out.is_empty() {
+                h.http_finished.push(id);
+            }
+            n
+        })
+    }
+
+    pub(super) fn http_cancel(id: u32) {
+        HOST.with(|h| {
+            let mut h = h.borrow_mut();
+            if http_live(&h, id) {
+                h.http_cancelled.push(id);
+            }
+        })
     }
 
     thread_local! {
