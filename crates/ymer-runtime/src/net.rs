@@ -14,8 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub use ymer_net::http::{HttpRequest, HttpResponse};
 use ymer_script::{
     HttpCall, MAX_HTTP_REQUESTS, MAX_HTTP_RESPONSE_BYTES, MAX_NET_FRAME_BYTES, MAX_NET_HANDLES,
-    MAX_NET_QUEUE_FRAMES, NET_CLOSED, NET_CONNECTING, NET_ERROR, NET_OPEN, NET_UNKNOWN,
-    url_scheme,
+    MAX_NET_QUEUE_FRAMES, NET_CLOSED, NET_CONNECTING, NET_ERROR, NET_OPEN, NET_UNKNOWN, url_scheme,
 };
 
 /// What a connection reports.
@@ -322,7 +321,11 @@ impl NetHub {
             return false;
         };
         if !kinds.contains(&scheme.as_str()) {
-            log::warn!("net: {url:?}: the scheme must be {} or {}", kinds[0], kinds[1]);
+            log::warn!(
+                "net: {url:?}: the scheme must be {} or {}",
+                kinds[0],
+                kinds[1]
+            );
             return false;
         }
         if !self.schemes.iter().any(|s| s.eq_ignore_ascii_case(&scheme)) {

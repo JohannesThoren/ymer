@@ -148,7 +148,10 @@ fn net_schemes_default_to_none_and_are_not_written_back() {
 
 #[test]
 fn net_schemes_parse_and_round_trip() {
-    let text = SAMPLE.replace("start_scene", "net: [\"ws\", \"wss\", \"https\"],\n    start_scene");
+    let text = SAMPLE.replace(
+        "start_scene",
+        "net: [\"ws\", \"wss\", \"https\"],\n    start_scene",
+    );
     let m = GameManifest::from_ron(&text).unwrap();
     assert_eq!(m.net, ["ws", "wss", "https"]);
     assert!(m.allows_scheme("ws") && m.allows_scheme("WSS") && m.allows_scheme("https"));

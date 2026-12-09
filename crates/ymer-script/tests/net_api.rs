@@ -126,10 +126,7 @@ impl HostApi for Fake {
         if handle == 7 { 1 } else { 2 }
     }
     fn net_send(&mut self, handle: u32, frame: &[u8]) -> i32 {
-        self.log(format!(
-            "send {handle} {}",
-            String::from_utf8_lossy(frame)
-        ));
+        self.log(format!("send {handle} {}", String::from_utf8_lossy(frame)));
         if handle == 7 { 0 } else { -3 }
     }
     fn net_peek(&mut self, handle: u32) -> Result<Option<usize>, i32> {
@@ -320,5 +317,9 @@ fn url_scheme_rules() {
     assert_eq!(url_scheme("://h"), None);
     assert_eq!(url_scheme("ws://h x"), None, "whitespace");
     assert_eq!(url_scheme("w s://h"), None);
-    assert_eq!(url_scheme(&format!("ws://{}", "a".repeat(2048))), None, "too long");
+    assert_eq!(
+        url_scheme(&format!("ws://{}", "a".repeat(2048))),
+        None,
+        "too long"
+    );
 }

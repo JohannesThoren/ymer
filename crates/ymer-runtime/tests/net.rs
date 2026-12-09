@@ -7,8 +7,7 @@ use std::time::{Duration, Instant};
 
 use ymer_runtime::net::{HttpResponse, LoopbackNet, NativeNet, NetHub};
 use ymer_script::{
-    HttpCall, MAX_NET_FRAME_BYTES, MAX_NET_HANDLES, NET_CLOSED, NET_CONNECTING, NET_ERROR,
-    NET_OPEN,
+    HttpCall, MAX_NET_FRAME_BYTES, MAX_NET_HANDLES, NET_CLOSED, NET_CONNECTING, NET_ERROR, NET_OPEN,
 };
 
 const URL: &str = "ws://relay.test/room";
@@ -28,13 +27,21 @@ fn frames_flow_both_ways_over_the_loopback() {
     let h = hub.connect(URL);
     assert_ne!(h, 0);
     assert_eq!(hub.state(h), NET_CONNECTING);
-    assert_eq!(hub.send(h, b"early"), 0, "frames sent while connecting are queued");
+    assert_eq!(
+        hub.send(h, b"early"),
+        0,
+        "frames sent while connecting are queued"
+    );
     hub.pump();
     assert_eq!(hub.state(h), NET_OPEN);
     let peer = net.accept(URL).expect("the server side of the connection");
     assert_eq!(peer.recv().as_deref(), Some(&b"early"[..]));
     peer.send(b"pong");
-    assert_eq!(hub.peek(h), Ok(None), "frames arrive when the hub is pumped");
+    assert_eq!(
+        hub.peek(h),
+        Ok(None),
+        "frames arrive when the hub is pumped"
+    );
     hub.pump();
     assert_eq!(hub.peek(h), Ok(Some(4)));
     assert_eq!(hub.pop(h).as_deref(), Some(&b"pong"[..]));
@@ -48,9 +55,16 @@ fn frames_flow_both_ways_over_the_loopback() {
 fn only_listed_websocket_schemes_connect() {
     let net = LoopbackNet::new();
     net.listen(URL);
-    assert_eq!(hub(&net, &[]).connect(URL), 0, "no net in game.ron: no network");
+    assert_eq!(
+        hub(&net, &[]).connect(URL),
+        0,
+        "no net in game.ron: no network"
+    );
     assert_eq!(hub(&net, &["wss"]).connect(URL), 0);
-    assert_eq!(hub(&net, &["http", "https"]).connect("http://relay.test/x"), 0);
+    assert_eq!(
+        hub(&net, &["http", "https"]).connect("http://relay.test/x"),
+        0
+    );
     assert_ne!(hub(&net, &["ws"]).connect("WS://relay.test/room"), 0);
     assert_eq!(hub(&net, &["ws"]).connect("not a url"), 0);
 }
@@ -190,13 +204,25 @@ fn http_round_trip_over_the_loopback() {
 fn http_limits_failures_and_schemes() {
     let net = LoopbackNet::new();
     let mut hub = hub(&net, &["https"]);
-    assert_eq!(hub.http_start(call("GET", "http://api.test/", b"")), 0, "http not listed");
-    assert_eq!(hub.http_start(call("GET", "wss://api.test/", b"")), 0, "not an http scheme");
+    assert_eq!(
+        hub.http_start(call("GET", "http://api.test/", b"")),
+        0,
+        "http not listed"
+    );
+    assert_eq!(
+        hub.http_start(call("GET", "wss://api.test/", b"")),
+        0,
+        "not an http scheme"
+    );
     let ids: Vec<u32> = (0..4)
         .map(|_| hub.http_start(call("GET", "https://api.test/", b"")))
         .collect();
     assert!(ids.iter().all(|i| *i != 0));
-    assert_eq!(hub.http_start(call("GET", "https://api.test/", b"")), 0, "a fifth request");
+    assert_eq!(
+        hub.http_start(call("GET", "https://api.test/", b"")),
+        0,
+        "a fifth request"
+    );
     hub.http_cancel(ids[0]);
     assert_eq!(hub.http_peek(ids[0]), Err(-3));
     // No handler on the loopback: every request fails, once.
@@ -260,7 +286,10 @@ fn native_http_round_trip_against_a_local_server() {
     assert_eq!((status, body.as_slice()), (202, &b"pong"[..]));
     let request = server.join().unwrap();
     assert!(request.starts_with("PUT /score HTTP/1.1"), "{request}");
-    assert!(request.to_ascii_lowercase().contains("x-test: 1"), "{request}");
+    assert!(
+        request.to_ascii_lowercase().contains("x-test: 1"),
+        "{request}"
+    );
 }
 
 #[test]
