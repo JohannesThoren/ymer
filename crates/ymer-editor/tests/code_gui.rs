@@ -956,3 +956,35 @@ fn the_mono_font_advances_exactly_one_grid_column() {
         );
     }
 }
+
+#[test]
+fn a_project_without_a_game_module_offers_to_create_one() {
+    let fx = Fixture::new();
+    std::fs::remove_file(fx.root().join("Cargo.toml")).unwrap();
+    std::fs::remove_dir_all(fx.root().join("src")).unwrap();
+    let mut gui = fx.gui();
+    gui.set_mode(Mode::Code);
+    assert!(
+        has(&gui, "create_module"),
+        "button when Cargo.toml is missing"
+    );
+    clicked(&mut gui, "create_module");
+    assert!(fx.root().join("Cargo.toml").is_file());
+    assert!(fx.root().join("src/lib.rs").is_file());
+    assert!(
+        !has(&gui, "create_module"),
+        "button is gone once the module exists"
+    );
+    assert_eq!(
+        gui.code().active().map(|f| f.path().to_string()),
+        Some("src/lib.rs".to_string())
+    );
+}
+
+#[test]
+fn a_project_with_a_game_module_has_no_create_button() {
+    let fx = Fixture::new();
+    let mut gui = fx.gui();
+    gui.set_mode(Mode::Code);
+    assert!(!has(&gui, "create_module"));
+}

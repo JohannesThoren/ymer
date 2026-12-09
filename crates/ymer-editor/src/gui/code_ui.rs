@@ -314,7 +314,15 @@ fn file_list(code: &CodeEditor) -> Node {
             .with_clip(true)
             .with_padding(Edges::symmetric(0.0, 4.0)),
     );
-    if code.files().is_empty() {
+    if !code.root().join("Cargo.toml").is_file() {
+        body = body
+            .with_child(
+                Node::label("This project has no game module yet.")
+                    .with_id("module_missing")
+                    .with_style(text(12.0, theme::FAINT).with_padding(Edges::all(12.0))),
+            )
+            .with_child(small_button("create_module", "Create game module", 150.0));
+    } else if code.files().is_empty() {
         body = body.with_child(
             Node::label("No Rust files in src/")
                 .with_id("files_empty")

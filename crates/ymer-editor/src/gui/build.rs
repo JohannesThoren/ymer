@@ -95,7 +95,7 @@ impl BuildRunner for CargoRunner {
         let root = project.root();
         if !root.join("Cargo.toml").is_file() {
             return failure(format!(
-                "{} has no Cargo.toml; the game module must be a cargo package in the project root",
+                "{} has no Cargo.toml; open Code and press \"Create game module\" (or add a cargo package to the project root)",
                 root.display()
             ));
         }

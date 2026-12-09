@@ -91,6 +91,7 @@ impl Project {
         ymer_scene::Scene::default()
             .save(&scene_path)
             .with_context(|| format!("cannot write {}", scene_path.display()))?;
+        scaffold_module(root, name.trim())?;
         project.save()?;
         Ok(project)
     }
@@ -254,3 +255,103 @@ fn check_relative(field: &str, value: &str) -> Result<()> {
     );
     Ok(())
 }
+
+/// Where a new game module finds `ymer-core`: the engine checkout this editor
+/// was built from when it still exists, otherwise the public repository.
+fn ymer_core_dependency() -> String {
+    let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ymer-core");
+    if local.join("Cargo.toml").is_file()
+        && let Ok(path) = local.canonicalize()
+    {
+        return format!(
+            "{{ path = '{}', default-features = false, features = [\"guest\"] }}",
+            path.display()
+        );
+    }
+    "{ git = \"https://github.com/JohannesThoren/ymer\", branch = \"ymer-2\", default-features = false, features = [\"guest\"] }"
+        .to_string()
+}
+
+/// A cargo package name for a project name (`My Game` becomes `my-game`).
+fn package_name(name: &str) -> String {
+    let slug: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches('-').to_string();
+    match slug.chars().next() {
+        None => "game".to_string(),
+        Some(c) if c.is_ascii_digit() => format!("game-{slug}"),
+        Some(_) => slug,
+    }
+}
+
+/// Writes a standalone game module (`Cargo.toml`, `src/lib.rs`, `.gitignore`)
+/// into `root`. Refuses when `Cargo.toml` exists and never overwrites a file;
+/// returns the files it wrote.
+pub fn scaffold_module(root: &Path, name: &str) -> Result<Vec<PathBuf>> {
+    let manifest = root.join("Cargo.toml");
+    ensure!(
+        !manifest.exists(),
+        "{} already exists; this project already has a game module",
+        manifest.display()
+    );
+    let files = [
+        (
+            "Cargo.toml",
+            format!(
+                "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n\
+                 # Standalone package: built for wasm32 by itself, not part of a parent workspace.\n[workspace]\n\n\
+                 [lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nymer-core = {}\n\n\
+                 [profile.release]\nopt-level = \"s\"\nlto = true\ncodegen-units = 1\npanic = \"abort\"\nstrip = true\n",
+                package_name(name),
+                ymer_core_dependency()
+            ),
+        ),
+        ("src/lib.rs", MODULE_LIB.to_string()),
+        (".gitignore", "/target\n/build\n".to_string()),
+    ];
+    let mut written = Vec::new();
+    for (rel, text) in files {
+        let path = root.join(rel);
+        if path.exists() {
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+        std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+        written.push(path);
+    }
+    Ok(written)
+}
+
+const MODULE_LIB: &str = r##"//! The game module: components and systems, written as ordinary Rust.
+//! Build it in the editor (Code, then Build), then add the component to
+//! entities in the Scene view.
+
+use ymer_core::guest::{FieldType, ModuleBuilder};
+
+ymer_core::declare_module!(init);
+
+fn init(m: &mut ModuleBuilder) {
+    m.component("Counter", &[("value", FieldType::F32)], r#"{"value":0.0}"#);
+
+    // Adds the elapsed time to every Counter each frame.
+    m.system(0, "count", &["Counter"], &["Counter"], |dt, rows| {
+        let value = rows.field("Counter", "value");
+        for r in 0..rows.len() {
+            let v = rows.get_f32(r, value);
+            rows.set_f32(r, value, v + dt);
+        }
+    });
+}
+"##;

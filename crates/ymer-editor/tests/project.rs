@@ -190,3 +190,52 @@ fn cli_help_unknown_and_missing_args() {
         .to_string();
     assert!(err.contains("invalid project name"), "{err}");
 }
+
+#[test]
+fn scaffold_module_writes_a_buildable_cargo_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("my game");
+    std::fs::create_dir_all(&root).unwrap();
+    let written = ymer_editor::project::scaffold_module(&root, "my game").unwrap();
+    assert!(!written.is_empty());
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("name = \"my-game\""), "{manifest}");
+    assert!(manifest.contains("cdylib"));
+    assert!(
+        manifest.contains("[workspace]"),
+        "must not join a parent workspace"
+    );
+    assert!(manifest.contains("ymer-core"));
+    let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
+    assert!(lib.contains("declare_module!"));
+    assert!(root.join(".gitignore").is_file());
+}
+
+#[test]
+fn scaffold_module_never_overwrites_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("Cargo.toml"), "# mine").unwrap();
+    let err = ymer_editor::project::scaffold_module(dir.path(), "x").unwrap_err();
+    assert!(err.to_string().contains("Cargo.toml"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("Cargo.toml")).unwrap(),
+        "# mine"
+    );
+    let dir2 = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir2.path().join("src")).unwrap();
+    std::fs::write(dir2.path().join("src/lib.rs"), "// mine").unwrap();
+    ymer_editor::project::scaffold_module(dir2.path(), "x").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir2.path().join("src/lib.rs")).unwrap(),
+        "// mine"
+    );
+}
+
+#[test]
+fn new_project_has_a_game_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("fresh");
+    ymer_editor::project::Project::create(&root, "fresh").unwrap();
+    assert!(root.join("Cargo.toml").is_file());
+    assert!(root.join("src/lib.rs").is_file());
+}

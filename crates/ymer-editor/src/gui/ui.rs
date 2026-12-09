@@ -1364,6 +1364,23 @@ impl EditorGui {
         }
     }
 
+    /// Writes a game module (`Cargo.toml`, `src/lib.rs`) into a project that has none.
+    fn create_module(&mut self) {
+        let name = self.state.project().name.clone();
+        match crate::project::scaffold_module(self.code.root(), &name) {
+            Ok(_) => {
+                self.code.refresh_files();
+                if let Err(err) = self.code.open_file("src/lib.rs") {
+                    self.state.set_status(err);
+                } else {
+                    self.state
+                        .set_status("Created the game module; press Build to compile it");
+                }
+            }
+            Err(err) => self.state.set_status(err.to_string()),
+        }
+    }
+
     /// Inserts a new component or system declaration at the cursor.
     fn scaffold(&mut self, component: bool) {
         let schema = self.state.module_schema().cloned();
@@ -1395,6 +1412,8 @@ impl EditorGui {
             self.set_mode(Mode::Code);
         } else if id == "build" {
             self.build();
+        } else if id == "create_module" {
+            self.create_module();
         } else if id == "new_component" {
             self.scaffold(true);
         } else if id == "new_system" {
