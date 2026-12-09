@@ -14,12 +14,14 @@ fn entity_is_a_four_byte_field_type() {
 }
 
 #[test]
-fn parent_is_the_last_engine_component() {
+fn parent_is_engine_component_2() {
     let table = engine_components();
     assert_eq!(engine_component_index("Transform"), Some(0));
     assert_eq!(engine_component_index("Sprite"), Some(1));
     assert_eq!(engine_component_index("Parent"), Some(2));
-    assert_eq!(table.len(), 3);
+    // Index 3 is Camera (E-3); new engine components are added after it.
+    assert_eq!(engine_component_index("Camera"), Some(3));
+    assert_eq!(table[3].name, "Camera");
     let parent = &table[2];
     assert_eq!(parent.fields.len(), 1);
     assert_eq!(parent.fields[0].name, "entity");
