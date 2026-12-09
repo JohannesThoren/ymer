@@ -29,7 +29,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::app::EditorApp;
@@ -96,6 +96,16 @@ pub fn run_with(path: Option<PathBuf>, scale: Option<ScaleSetting>) -> Result<()
     match handler.error.take() {
         Some(err) => Err(err),
         None => Ok(()),
+    }
+}
+
+/// The name a playing game knows a physical key by: winit's `KeyCode` debug
+/// name, which is the web's `KeyboardEvent.code` (`KeyD`, `ArrowLeft`), as
+/// `ymer-runner` names it. `None` for keys winit cannot identify.
+pub fn game_key_code(key: &PhysicalKey) -> Option<String> {
+    match key {
+        PhysicalKey::Code(code) => Some(format!("{code:?}")),
+        PhysicalKey::Unidentified(_) => None,
     }
 }
 
@@ -322,7 +332,21 @@ impl ApplicationHandler for WindowApp {
                     MouseScrollDelta::PixelDelta(p) => InputEvent::Wheel(-(p.y as f32)),
                 });
             }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                if let Some(code) = game_key_code(&event.physical_key) {
+                    self.send(InputEvent::GameKey {
+                        code,
+                        pressed: false,
+                    });
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if let Some(code) = game_key_code(&event.physical_key) {
+                    self.send(InputEvent::GameKey {
+                        code,
+                        pressed: true,
+                    });
+                }
                 let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
                 let shift = self.modifiers.shift_key();
                 for input in key_events(&event.logical_key, event.text.as_deref(), ctrl, shift) {

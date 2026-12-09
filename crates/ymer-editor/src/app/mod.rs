@@ -703,6 +703,15 @@ impl EditorApp {
         }
     }
 
+    /// Passes a key going down or up to the running game; ignored when no game plays.
+    pub fn game_key(&mut self, code: &str, pressed: bool) {
+        if let Some(gui) = self.gui_mut()
+            && gui.state().play_state() == PlayState::Playing
+        {
+            gui.state_mut().game_key(code, pressed);
+        }
+    }
+
     /// Advances a running game by `dt` seconds. Returns whether the picture
     /// needs redrawing (a game is playing).
     pub fn tick(&mut self, dt: f32) -> bool {

@@ -1,0 +1,58 @@
+Scene(
+  entities: [
+    SceneEntity(
+      id: 1,
+      components: {
+        "Name": ("Camera2D"),
+        "Transform": (
+          translation: (0.0, 0.0, 10.0),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "Camera": (
+          orthographic: true,
+          ortho_height: 11.25,
+          fov_y_radians: 1.0,
+          z_near: 0.1,
+          z_far: 100.0,
+        ),
+      },
+    ),
+    SceneEntity(
+      id: 2,
+      components: {
+        "Name": ("Player"),
+        "Transform": (
+          translation: (0.0, 0.0, 0.4),
+          rotation: (0.0, 0.0, 0.0, 1.0),
+          scale: (1.0, 1.0, 1.0),
+        ),
+        "Sprite": (
+          texture: "assets/art/player.png",
+          size: (1.0, 1.0),
+          color: (r: 1.0, g: 1.0, b: 1.0, a: 1.0),
+        ),
+      },
+      dynamic: {
+        "Player": {},
+        "PlayerInput": {"dir":[0,0]},
+        "Health": {"current":5,"max":5},
+        "AttackCooldown": {"seconds":0.0},
+        "Invulnerable": {"seconds":0.0},
+      },
+    ),
+    SceneEntity(
+      id: 3,
+      components: {
+        "Name": ("Run"),
+      },
+      dynamic: {
+        "Run": {"seed":[0,0],"level":0,"library_hash":[0,0]},
+        "Explored": {"here":[0,0],"cells":[0,0,0,0]},
+        "AbiStats": {"rows":0},
+        "RunState": {"over":false},
+        "RunStats": {"kills":0,"gold":0,"bosses":0,"keys":0,"materials":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"elapsed":0.0},
+      },
+    ),
+  ],
+)

@@ -121,6 +121,8 @@ fn export_game_rejects_missing_runner() {
 #[test]
 fn build_module_without_cargo_toml_fails_clearly() {
     let (_dir, project, _) = setup();
+    // `Project::create` scaffolds a module; take it away.
+    fs::remove_file(project.root().join("Cargo.toml")).unwrap();
     let err = build_module(&project).unwrap_err().to_string();
     assert!(err.contains("Cargo.toml"), "{err}");
 }
@@ -170,7 +172,8 @@ fn cli_export_errors() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("--bogus"), "{err}");
-    // Build step fails without Cargo.toml.
+    // Build step fails without Cargo.toml (`Project::create` scaffolded one).
+    fs::remove_file(root.join("Cargo.toml")).unwrap();
     let runner = dir.path().join("r");
     fs::write(&runner, b"r").unwrap();
     let err = cli::run(
@@ -201,4 +204,94 @@ fn cli_export_errors() {
     .unwrap();
     assert!(out.contains("dist"), "{out}");
     assert!(Path::new(&root.join("dist/game.pak")).is_file());
+}
+
+// ---- The module crate beside a `build/` directory (Askr's `module/`).
+
+fn fake_cargo_output(manifest: &Path, wasm: &Path) -> std::process::Output {
+    use std::os::unix::process::ExitStatusExt;
+    let line = serde_json::json!({
+        "reason": "compiler-artifact",
+        "manifest_path": manifest,
+        "target": {"kind": ["cdylib"]},
+        "filenames": [wasm],
+    });
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(0),
+        stdout: format!("{line}\n").into_bytes(),
+        stderr: Vec::new(),
+    }
+}
+
+fn askr_like() -> (tempfile::TempDir, Project) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("askr");
+    let mut project = Project::create(&root, "Askr").unwrap();
+    project.game = Some(ymer_editor::project::Game {
+        module: "module/build/askr_module.wasm".into(),
+    });
+    project.save().unwrap();
+    fs::create_dir_all(root.join("module/src")).unwrap();
+    fs::write(
+        root.join("module/Cargo.toml"),
+        "[package]\nname = \"askr-module\"\n",
+    )
+    .unwrap();
+    (dir, project)
+}
+
+#[test]
+fn build_module_runs_cargo_in_the_module_crate_and_copies_the_wasm_to_the_module_path() {
+    let (dir, project) = askr_like();
+    let crate_dir = project.root().join("module");
+    let built = dir
+        .path()
+        .join("target/wasm32-unknown-unknown/release/askr_module.wasm");
+    fs::create_dir_all(built.parent().unwrap()).unwrap();
+    fs::write(&built, WASM).unwrap();
+    let seen = std::cell::RefCell::new(None);
+    let run = |at: &Path| {
+        *seen.borrow_mut() = Some(at.to_path_buf());
+        Ok(fake_cargo_output(&at.join("Cargo.toml"), &built))
+    };
+    let module = ymer_editor::export::build_module_with(&project, &run).unwrap();
+    assert_eq!(seen.borrow().as_deref(), Some(crate_dir.as_path()));
+    let expected = project.root().join("module/build/askr_module.wasm");
+    assert_eq!(module, expected);
+    assert_eq!(fs::read(&expected).unwrap(), WASM);
+}
+
+#[test]
+fn build_module_names_the_module_crate_when_its_cargo_toml_is_missing() {
+    let (_dir, project) = askr_like();
+    fs::remove_file(project.root().join("module/Cargo.toml")).unwrap();
+    let run = |_: &Path| -> std::io::Result<std::process::Output> { panic!("cargo must not run") };
+    let err = format!(
+        "{:#}",
+        ymer_editor::export::build_module_with(&project, &run).unwrap_err()
+    );
+    assert!(
+        err.contains("module") && err.contains("Cargo.toml"),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_pak_uses_the_root_game_ron_as_its_manifest_template() {
+    let (dir, project, module) = setup();
+    fs::write(
+        project.root().join("game.ron"),
+        "GameManifest(format: 1, name: \"x\", module: \"x.wasm\", start_scene: \"x\", texture_filter: Nearest)",
+    )
+    .unwrap();
+    let pak = dir.path().join("out.pak");
+    export_pak(&project, &module, &pak).unwrap();
+    let archive = PakArchive::open(&pak).unwrap();
+    let manifest = GameManifest::from_ron(&archive.read_to_string("game.ron").unwrap()).unwrap();
+    assert_eq!(manifest.name, "Demo");
+    assert_eq!(manifest.module, "game.wasm");
+    assert_eq!(
+        manifest.texture_filter,
+        ymer_runtime::manifest::TextureFilter::Nearest
+    );
 }

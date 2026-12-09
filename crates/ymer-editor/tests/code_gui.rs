@@ -988,3 +988,96 @@ fn a_project_with_a_game_module_has_no_create_button() {
     gui.set_mode(Mode::Code);
     assert!(!has(&gui, "create_module"));
 }
+
+// ------------------------------------- a module crate beside `build/` (Askr)
+
+/// The sandbox with its crate moved to `module/` and `game.module` set to
+/// `module/build/sandbox.wasm`, as Askr lays it out.
+fn module_dir_fixture() -> Fixture {
+    let fx = Fixture::new();
+    let root = fx.root();
+    std::fs::create_dir_all(root.join("module")).unwrap();
+    std::fs::rename(root.join("Cargo.toml"), root.join("module/Cargo.toml")).unwrap();
+    std::fs::rename(root.join("src"), root.join("module/src")).unwrap();
+    let mut project = Project::open(root).unwrap();
+    project.game = Some(ymer_editor::project::Game {
+        module: "module/build/sandbox.wasm".into(),
+    });
+    project.save().unwrap();
+    fx
+}
+
+#[test]
+fn the_code_section_shows_the_module_crate_beside_build() {
+    let fx = module_dir_fixture();
+    let mut gui = fx.gui();
+    gui.set_mode(Mode::Code);
+    assert_eq!(gui.code().root(), fx.root().join("module"));
+    assert!(
+        gui.code().files().contains(&"src/lib.rs".to_string()),
+        "{:?}",
+        gui.code().files()
+    );
+    assert!(!has(&gui, "create_module"));
+}
+
+#[test]
+fn create_module_writes_into_the_module_crate_directory() {
+    let fx = module_dir_fixture();
+    std::fs::remove_dir_all(fx.root().join("module")).unwrap();
+    let mut gui = fx.gui();
+    gui.set_mode(Mode::Code);
+    assert!(has(&gui, "create_module"));
+    clicked(&mut gui, "create_module");
+    assert!(fx.root().join("module/Cargo.toml").is_file());
+    assert!(fx.root().join("module/src/lib.rs").is_file());
+    assert!(!fx.root().join("Cargo.toml").exists());
+}
+
+#[test]
+fn cargo_runner_builds_in_the_module_crate_and_installs_the_wasm() {
+    use std::os::unix::process::ExitStatusExt;
+    let fx = module_dir_fixture();
+    let built = fx
+        .root()
+        .join("target/wasm32-unknown-unknown/release/sandbox.wasm");
+    std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+    std::fs::write(&built, b"\0asm\x01\0\0\0").unwrap();
+    let seen = Arc::new(Mutex::new(None));
+    let (seen2, built2) = (Arc::clone(&seen), built.clone());
+    let mut runner = CargoRunner::with_command(move |dir: &Path| {
+        *seen2.lock().unwrap() = Some(dir.to_path_buf());
+        let line = serde_json::json!({
+            "reason": "compiler-artifact",
+            "manifest_path": dir.join("Cargo.toml"),
+            "target": {"kind": ["cdylib"]},
+            "filenames": [built2],
+        });
+        Ok(std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: format!("{line}\n").into_bytes(),
+            stderr: Vec::new(),
+        })
+    });
+    let project = Project::open(fx.root()).unwrap();
+    let outcome = runner.build(&project);
+    assert!(outcome.success, "{outcome:?}");
+    assert_eq!(seen.lock().unwrap().clone(), Some(fx.root().join("module")));
+    let installed = fx.root().join("module/build/sandbox.wasm");
+    assert_eq!(runner.artifact(), Some(installed.clone()));
+    assert_eq!(std::fs::read(installed).unwrap(), b"\0asm\x01\0\0\0");
+}
+
+#[test]
+fn cargo_runner_names_the_module_crate_when_it_has_no_cargo_toml() {
+    let fx = module_dir_fixture();
+    std::fs::remove_file(fx.root().join("module/Cargo.toml")).unwrap();
+    let mut runner = CargoRunner::with_command(|_: &Path| panic!("cargo must not run"));
+    let outcome = runner.build(&Project::open(fx.root()).unwrap());
+    assert!(!outcome.success);
+    let message = &outcome.diagnostics[0].message;
+    assert!(
+        message.contains("module") && message.contains("Cargo.toml"),
+        "{message}"
+    );
+}

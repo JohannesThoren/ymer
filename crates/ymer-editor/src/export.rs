@@ -32,7 +32,7 @@ pub fn export_pak_with_scene(
     scene: Option<(&str, Vec<u8>)>,
 ) -> Result<()> {
     check_start_scene(project)?;
-    let manifest = project.game_manifest();
+    let manifest = project.export_manifest()?;
     let module = std::fs::read(module_wasm)
         .with_context(|| format!("cannot read the game module {}", module_wasm.display()))?;
     let mut pak = PakWriter::new();
@@ -168,25 +168,29 @@ pub fn build_module(project: &Project) -> Result<PathBuf> {
     build_module_with(project, &run_cargo_build)
 }
 
-/// [`build_module`] with the cargo invocation injected (`run` gets the project
-/// root and returns the command's output). The `.wasm` is the path cargo
-/// reports in its JSON messages. Only when cargo cannot be started at all does
-/// this fall back to [`find_module`], for an already built module.
+/// [`build_module`] with the cargo invocation injected (`run` gets the
+/// module's crate directory, [`Project::module_crate_dir`], and returns the
+/// command's output). The `.wasm` is the path cargo reports in its JSON
+/// messages; it is copied to `game.module` (see [`install_module`]) and that
+/// copy is returned. Only when cargo cannot be started at all does this fall
+/// back to [`find_module`], for an already built module.
 pub fn build_module_with(
     project: &Project,
     run: &dyn Fn(&Path) -> std::io::Result<Output>,
 ) -> Result<PathBuf> {
-    let root = project.root();
+    let crate_dir = project.module_crate_dir();
+    let manifest = crate_dir.join("Cargo.toml");
     ensure!(
-        root.join("Cargo.toml").is_file(),
-        "{} has no Cargo.toml; the game module must be a cargo package (cdylib) in the project root",
-        root.display()
+        manifest.is_file(),
+        "{} not found; the game module must be a cargo package (cdylib) in {}",
+        manifest.display(),
+        module_crate_note(project)
     );
-    let output = match run(root) {
+    let output = match run(&crate_dir) {
         Ok(output) => output,
         Err(err) => {
-            if let Ok(found) = find_module(root) {
-                return Ok(found);
+            if let Ok(found) = find_module(&crate_dir) {
+                return install_module(project, &found);
             }
             return Err(err).context("cannot run cargo");
         }
@@ -201,9 +205,48 @@ pub fn build_module_with(
         );
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_wasm_artifact(&stdout, &root.join("Cargo.toml")).with_context(
+    let built = parse_wasm_artifact(&stdout, &manifest).with_context(
         || "cargo built no .wasm module for this package; is its crate-type \"cdylib\"?",
-    )
+    )?;
+    install_module(project, &built)
+}
+
+/// Where the module crate is expected, for messages: the project root, or
+/// the directory `game.module`'s `build/` lies in.
+pub fn module_crate_note(project: &Project) -> String {
+    let dir = project.module_crate_dir();
+    if dir == project.root() {
+        "the project root".to_string()
+    } else {
+        format!(
+            "{} (the directory that holds game.module's build/)",
+            dir.display()
+        )
+    }
+}
+
+/// Copies a freshly built `.wasm` to the project's `game.module` path
+/// (creating its directory) and returns that path, so the file the project
+/// names always holds the last build. Without a game module, returns `built`.
+pub fn install_module(project: &Project, built: &Path) -> Result<PathBuf> {
+    let Some(target) = project.module_file() else {
+        return Ok(built.to_path_buf());
+    };
+    if target == built {
+        return Ok(target);
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    std::fs::copy(built, &target).with_context(|| {
+        format!(
+            "cannot copy the built module {} to {}",
+            built.display(),
+            target.display()
+        )
+    })?;
+    Ok(target)
 }
 
 /// Finds the single `.wasm` directly in `<root>/target/wasm32-unknown-unknown/release`.

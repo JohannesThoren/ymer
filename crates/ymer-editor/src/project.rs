@@ -199,6 +199,54 @@ impl Project {
             .with_context(|| format!("cannot write {}", file.display()))
     }
 
+    /// Where `game.module` lives on disk; `None` without a game module.
+    pub fn module_file(&self) -> Option<PathBuf> {
+        self.game.as_ref().map(|game| self.root.join(&game.module))
+    }
+
+    /// The directory of the module's cargo package, where Build runs cargo.
+    ///
+    /// When `game.module` lies directly in a directory named `build`, the
+    /// package is that directory's parent (`module/build/askr_module.wasm`
+    /// is built from `module/`, `build/game.wasm` from the project root).
+    /// Otherwise, and without a game module, it is the project root.
+    pub fn module_crate_dir(&self) -> PathBuf {
+        let Some(game) = &self.game else {
+            return self.root.clone();
+        };
+        let parts: Vec<&str> = game
+            .module
+            .split('/')
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect();
+        match parts.as_slice() {
+            [crate_dir @ .., "build", _file] => crate_dir
+                .iter()
+                .fold(self.root.clone(), |dir, part| dir.join(part)),
+            _ => self.root.clone(),
+        }
+    }
+
+    /// The manifest export and Play write as `game.ron`: a `game.ron` in the
+    /// project root is the template (window, texture filter, clear colour, UI
+    /// font, net), with `name`, `module` and `start_scene` taken from
+    /// `project.ymer`. Without one it is [`game_manifest`](Self::game_manifest).
+    pub fn export_manifest(&self) -> Result<GameManifest> {
+        let plain = self.game_manifest();
+        let file = self.root.join(ymer_runtime::manifest::MANIFEST_FILE);
+        if !file.is_file() {
+            return Ok(plain);
+        }
+        let text = std::fs::read_to_string(&file)
+            .with_context(|| format!("cannot read {}", file.display()))?;
+        let mut manifest = GameManifest::from_ron(&text)
+            .with_context(|| format!("{} (the game.ron template)", file.display()))?;
+        manifest.name = plain.name;
+        manifest.module = plain.module;
+        manifest.start_scene = plain.start_scene;
+        Ok(manifest)
+    }
+
     /// The `game.ron` manifest for export. The module is referenced by its
     /// file name, since that is where it ends up inside the pak.
     pub fn game_manifest(&self) -> GameManifest {

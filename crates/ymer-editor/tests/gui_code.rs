@@ -743,3 +743,75 @@ fn the_inspector_while_playing_has_no_edit_controls() {
         "the Code section stays visible while playing"
     );
 }
+
+// ---------------------------------------- systems with several queries (E-6, E-7)
+
+/// Askr's shape: a `player` query on the marker `Player`, a `hunters` query
+/// that skips `Dead`, and a query of components only one entity has.
+const QUERIES_SCHEMA: &str = r#"{
+  "components": [
+    {"name":"Player","fields":[],"default":{}},
+    {"name":"Target","fields":[{"name":"who","type":"entity"}],"default":{"who":null}},
+    {"name":"Dead","fields":[],"default":{}},
+    {"name":"Run","fields":[{"name":"level","type":"u32"}],"default":{"level":0}},
+    {"name":"Unused","fields":[],"default":{}}
+  ],
+  "systems": [
+    {"id":0,"name":"chase","queries":[
+      {"name":"player","with":["Player"],"reads":["Transform"]},
+      {"name":"hunters","reads":["Target"],"writes":["Transform"],"without":["Dead"]}
+    ]},
+    {"id":1,"name":"levels","queries":[{"name":"run","writes":["Run"]}]}
+  ]
+}"#;
+
+#[test]
+fn a_system_with_queries_runs_on_entities_one_of_its_queries_matches() {
+    let schema = schema(QUERIES_SCHEMA);
+    let found = systems_for_entity(&schema, &["Transform", "Player"]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].name, "chase");
+    assert_eq!(found[0].query.as_deref(), Some("player"));
+    assert_eq!(
+        describe_system(&found[0]),
+        "chase (player) - reads Transform, with Player"
+    );
+    let hunter = systems_for_entity(&schema, &["Transform", "Target"]);
+    assert_eq!(hunter.len(), 1);
+    assert_eq!(hunter[0].query.as_deref(), Some("hunters"));
+    assert_eq!(
+        describe_system(&hunter[0]),
+        "chase (hunters) - reads Target, writes Transform"
+    );
+    let names = |comps: &[&str]| -> Vec<String> {
+        systems_for_entity(&schema, comps)
+            .into_iter()
+            .map(|m| m.name)
+            .collect()
+    };
+    // `without` keeps the dead out; a module component alone is no query's match.
+    assert!(names(&["Transform", "Target", "Dead"]).is_empty());
+    assert!(names(&["Transform", "Dead"]).is_empty());
+    assert_eq!(names(&["Run"]), ["levels"]);
+}
+
+#[test]
+fn a_system_with_queries_is_near_when_one_query_lacks_one_component() {
+    let schema = schema(QUERIES_SCHEMA);
+    let near = systems_needing_one(&schema, &["Player"]);
+    assert_eq!(near.len(), 2, "{near:?}");
+    assert_eq!(near[0].name, "chase");
+    assert_eq!(near[0].query.as_deref(), Some("player"));
+    assert_eq!(near[0].missing, ["Transform"]);
+    assert_eq!(near[1].name, "levels");
+    assert_eq!(near[1].missing, ["Run"]);
+}
+
+#[test]
+fn components_named_only_in_queries_are_used() {
+    let schema = schema(QUERIES_SCHEMA);
+    for used in ["Player", "Target", "Run", "Dead"] {
+        assert!(component_is_used(&schema, used), "{used}");
+    }
+    assert!(!component_is_used(&schema, "Unused"));
+}

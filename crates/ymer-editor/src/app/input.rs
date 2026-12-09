@@ -65,6 +65,13 @@ pub enum InputEvent {
         ctrl: bool,
         shift: bool,
     },
+    /// A physical key went down or up, named like `KeyboardEvent.code`
+    /// (`KeyD`, `ArrowLeft`). Only a playing game uses it; the window sends
+    /// it besides the editor's own `Key`/`Text` events.
+    GameKey {
+        code: String,
+        pressed: bool,
+    },
 }
 
 /// Physical pixels to logical ones.
@@ -175,6 +182,11 @@ impl InputTranslator {
             InputEvent::Text(text) => {
                 app.type_text(&text, size, measure);
                 true
+            }
+            InputEvent::GameKey { code, pressed } => {
+                // The next tick redraws a playing game anyway.
+                app.game_key(&code, pressed);
+                false
             }
             InputEvent::Key { key, ctrl, shift } => {
                 match key {

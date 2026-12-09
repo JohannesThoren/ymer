@@ -239,3 +239,112 @@ fn new_project_has_a_game_module() {
     assert!(root.join("Cargo.toml").is_file());
     assert!(root.join("src/lib.rs").is_file());
 }
+
+// ---- Where the game module's crate lives (Askr: `module/build/<name>.wasm`).
+
+fn project_with_module(module: &str) -> (tempfile::TempDir, Project) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("p");
+    let mut project = Project::create(&root, "P").unwrap();
+    project.game = Some(Game {
+        module: module.into(),
+    });
+    project.save().unwrap();
+    let project = Project::open(&root).unwrap();
+    (dir, project)
+}
+
+#[test]
+fn a_new_project_builds_its_module_in_the_project_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::create(&dir.path().join("p"), "P").unwrap();
+    assert_eq!(project.module_crate_dir(), project.root());
+    assert_eq!(
+        project.module_file(),
+        Some(project.root().join("build/game.wasm"))
+    );
+}
+
+#[test]
+fn a_module_under_a_build_directory_is_built_from_the_crate_beside_it() {
+    let (_dir, project) = project_with_module("module/build/askr_module.wasm");
+    assert_eq!(project.module_crate_dir(), project.root().join("module"));
+    assert_eq!(
+        project.module_file(),
+        Some(project.root().join("module/build/askr_module.wasm"))
+    );
+}
+
+#[test]
+fn a_module_outside_a_build_directory_is_built_in_the_project_root() {
+    for module in ["game.wasm", "out/game.wasm", "module/out/game.wasm"] {
+        let (_dir, project) = project_with_module(module);
+        assert_eq!(project.module_crate_dir(), project.root(), "{module}");
+    }
+}
+
+#[test]
+fn a_project_without_a_game_builds_nothing_and_uses_the_root() {
+    let (_dir, mut project) = project_with_module("build/game.wasm");
+    project.game = None;
+    assert_eq!(project.module_crate_dir(), project.root());
+    assert_eq!(project.module_file(), None);
+}
+
+#[test]
+fn the_project_file_format_is_unchanged_by_the_crate_rule() {
+    let (_dir, project) = project_with_module("module/build/askr_module.wasm");
+    let text = fs::read_to_string(project.root().join(PROJECT_FILE)).unwrap();
+    assert!(text.contains("format: 1"), "{text}");
+    assert!(!text.contains("crate"), "{text}");
+}
+
+// ---- A `game.ron` in the project root is the manifest template.
+
+#[test]
+fn without_a_game_ron_the_export_manifest_is_the_plain_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::create(&dir.path().join("p"), "Demo").unwrap();
+    assert_eq!(project.export_manifest().unwrap(), project.game_manifest());
+}
+
+#[test]
+fn a_game_ron_in_the_root_keeps_its_presentation_fields() {
+    let (_dir, mut project) = project_with_module("module/build/askr_module.wasm");
+    project.start_scene = "scenes/main.scene".into();
+    fs::write(
+        project.root().join("game.ron"),
+        r#"GameManifest(
+    format: 1,
+    name: "Old name",
+    module: "stale.wasm",
+    start_scene: "scenes/stale.scene",
+    window: (title: "Askr", width: 960, height: 540, resizable: true),
+    texture_filter: Nearest,
+    clear_color: (r: 0.01, g: 0.02, b: 0.03, a: 1.0),
+)"#,
+    )
+    .unwrap();
+    let manifest = project.export_manifest().unwrap();
+    // project.ymer decides name, module and start scene ...
+    assert_eq!(manifest.name, "P");
+    assert_eq!(manifest.module, "askr_module.wasm");
+    assert_eq!(manifest.start_scene, "scenes/main.scene");
+    // ... the template everything else.
+    assert_eq!(manifest.window.width, 960);
+    assert_eq!(manifest.window.title, "Askr");
+    assert_eq!(
+        manifest.texture_filter,
+        ymer_runtime::manifest::TextureFilter::Nearest
+    );
+    assert!((manifest.clear_color.g - 0.02).abs() < 1e-6);
+}
+
+#[test]
+fn a_broken_game_ron_is_an_error_that_names_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::create(&dir.path().join("p"), "Demo").unwrap();
+    fs::write(project.root().join("game.ron"), "GameManifest(").unwrap();
+    let err = format!("{:#}", project.export_manifest().unwrap_err());
+    assert!(err.contains("game.ron"), "{err}");
+}

@@ -1,0 +1,12 @@
+Project(
+    format: 1,
+    name: "Askr",
+    ymer_version: "0.1.0",
+    start_scene: "scenes/run.scene",
+    scenes_dir: "scenes",
+    textures_dir: "assets",
+    prefabs_dir: "prefabs",
+    game: Some(Game(
+        module: "module/build/askr_module.wasm",
+    )),
+)

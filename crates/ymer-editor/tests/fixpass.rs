@@ -285,7 +285,10 @@ mod f7 {
             Ok(ok_output(line.clone()))
         };
         assert!(find_module(project.root()).is_err());
-        assert_eq!(build_module_with(&project, &run).unwrap(), wasm);
+        // The build is copied to `game.module`, which is what comes back.
+        let installed = build_module_with(&project, &run).unwrap();
+        assert_eq!(Some(installed.clone()), project.module_file());
+        assert_eq!(std::fs::read(installed).unwrap(), b"\0asm");
         assert_eq!(seen.borrow().len(), 1, "cargo runs once");
     }
 
@@ -295,8 +298,8 @@ mod f7 {
         let project = project(dir.path());
         let release = project.root().join("target/wasm32-unknown-unknown/release");
         std::fs::create_dir_all(&release).unwrap();
-        std::fs::write(release.join("old_name.wasm"), b"\0asm").unwrap();
-        std::fs::write(release.join("toy.wasm"), b"\0asm").unwrap();
+        std::fs::write(release.join("old_name.wasm"), b"\0asm old").unwrap();
+        std::fs::write(release.join("toy.wasm"), b"\0asm toy").unwrap();
         let manifest = project.root().join("Cargo.toml");
         let line = artifact(
             manifest.to_str().unwrap(),
@@ -304,10 +307,8 @@ mod f7 {
             &[release.join("toy.wasm").to_str().unwrap()],
         );
         let run = |_: &Path| Ok(ok_output(line.clone()));
-        assert_eq!(
-            build_module_with(&project, &run).unwrap(),
-            release.join("toy.wasm")
-        );
+        let installed = build_module_with(&project, &run).unwrap();
+        assert_eq!(std::fs::read(installed).unwrap(), b"\0asm toy");
     }
 
     #[test]
@@ -325,7 +326,8 @@ mod f7 {
         };
         assert_eq!(
             build_module_with(&project, &run).unwrap(),
-            release.join("toy.wasm")
+            project.module_file().unwrap(),
+            "the found module is copied to game.module"
         );
         std::fs::remove_dir_all(project.root().join("target")).unwrap();
         let err = build_module_with(&project, &run).unwrap_err();

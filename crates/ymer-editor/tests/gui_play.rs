@@ -206,6 +206,8 @@ fn a_broken_module_is_reported_and_stays_stopped() {
 #[test]
 fn without_a_module_override_a_project_without_cargo_toml_fails_clearly() {
     let fx = Fixture::new();
+    // `Project::create` scaffolds a module; take it away.
+    std::fs::remove_file(fx.root().join("Cargo.toml")).unwrap();
     let mut state = EditorState::open(Project::open(&fx.root()).unwrap()).unwrap();
     state.play();
     assert_eq!(state.play_state(), PlayState::Stopped);
@@ -313,4 +315,107 @@ fn an_empty_scene_leaves_the_viewport_empty() {
     std::fs::write(fx.root().join("scenes/main.scene"), "Scene(entities: [])").unwrap();
     let (other, _, _) = viewport_stats(fx.state());
     assert_eq!(other, 0);
+}
+
+// ---- Play runs the game the way `ymer-runner` does.
+
+fn game_input(state: &EditorState) -> ymer_core::Input {
+    state
+        .runtime()
+        .expect("a runtime while playing")
+        .world()
+        .resource::<ymer_core::Input>()
+        .clone()
+}
+
+#[test]
+fn keys_reach_the_playing_game_and_one_shot_presses_end_with_the_frame() {
+    let fx = Fixture::new();
+    let mut state = fx.state();
+    // Stopped: nothing to send to, and nothing breaks.
+    state.game_key("KeyD", true);
+    state.play();
+    state.game_key("KeyD", true);
+    let input = game_input(&state);
+    assert!(input.is_down("KeyD") && input.just_pressed("KeyD"));
+    state.step(1.0 / 60.0);
+    let input = game_input(&state);
+    assert!(input.is_down("KeyD"), "held across frames");
+    assert!(
+        !input.just_pressed("KeyD"),
+        "a press is reported for one frame"
+    );
+    state.game_key("KeyD", false);
+    assert!(!game_input(&state).is_down("KeyD"));
+    // A new run starts with no keys held.
+    state.game_key("KeyW", true);
+    state.stop();
+    state.play();
+    assert!(!game_input(&state).is_down("KeyW"));
+}
+
+#[test]
+fn play_reads_the_presentation_fields_of_the_root_game_ron() {
+    let fx = Fixture::new();
+    std::fs::write(
+        fx.root().join("game.ron"),
+        "GameManifest(format: 1, name: \"x\", module: \"x.wasm\", start_scene: \"x\", texture_filter: Nearest)",
+    )
+    .unwrap();
+    let mut state = fx.state();
+    state.play();
+    let manifest = state.runtime().expect("playing").manifest().clone();
+    assert_eq!(
+        manifest.texture_filter,
+        ymer_runtime::manifest::TextureFilter::Nearest
+    );
+    assert_eq!(manifest.name, "toy");
+}
+
+#[test]
+fn play_layers_the_projects_mods_over_the_game_like_the_runner() {
+    let fx = Fixture::new();
+    std::fs::write(fx.root().join("textures/hero.txt"), b"base").unwrap();
+    let data = fx.root().join("mods/data");
+    std::fs::create_dir_all(data.join("textures")).unwrap();
+    std::fs::write(
+        data.join("mod.json"),
+        r#"{"id":"data","version":"1","api":1,"name":"Data"}"#,
+    )
+    .unwrap();
+    std::fs::write(data.join("textures/hero.txt"), b"modded").unwrap();
+    std::fs::write(data.join("textures/extra.txt"), b"new").unwrap();
+    let mut state = fx.state();
+    state.play();
+    let runtime = state.runtime().expect("playing");
+    let source = runtime.source();
+    assert_eq!(source.read("textures/hero.txt").unwrap(), b"modded");
+    assert_eq!(source.read("textures/extra.txt").unwrap(), b"new");
+    assert!(
+        runtime.mod_catalog().iter().any(|m| m.id == "data"),
+        "the game sees the mod in its catalogue"
+    );
+}
+
+#[test]
+fn a_playing_world_with_a_camera_is_shown_through_that_camera() {
+    // The scene's camera looks far to the right of the red block: through it the
+    // view shows nothing red, while the editor's own view (stopped) does.
+    let fx = Fixture::new();
+    let scene = SCENE.replace(
+        "])",
+        r#"  SceneEntity(id: 2, components: {
+    "Transform": (translation: (100.0, 0.0, 10.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)),
+    "Camera": (orthographic: true, ortho_height: 5.0, fov_y_radians: 1.0, z_near: 0.1, z_far: 100.0),
+  }),
+])"#,
+    );
+    std::fs::write(fx.root().join("scenes/main.scene"), scene).unwrap();
+    let (_, stopped_red, _) = viewport_stats(fx.state());
+    assert!(stopped_red > 1000, "the editor view fits the block");
+    let mut state = fx.state();
+    state.play();
+    state.step(1.0 / 60.0);
+    let (_, playing_red, _) = viewport_stats(state);
+    assert_eq!(playing_red, 0, "the game camera looks away from the block");
 }

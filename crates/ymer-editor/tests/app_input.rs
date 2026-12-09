@@ -2,6 +2,8 @@
 //! Everything the real window does goes through `InputTranslator::translate`,
 //! so this is the window's behaviour without a window.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use winit::keyboard::{Key as WKey, NamedKey};
@@ -664,4 +666,62 @@ fn a_missing_display_is_an_error_on_linux_only() {
     assert!(check_display_with("linux", empty).is_err());
     assert!(check_display_with("windows", none).is_ok());
     assert!(check_display_with("macos", none).is_ok());
+}
+
+// ---- Keys reach a playing game (`KeyboardEvent.code` names, down and up).
+
+#[test]
+fn physical_keys_are_named_like_the_runner_names_them() {
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    use ymer_editor::window::game_key_code;
+    assert_eq!(
+        game_key_code(&PhysicalKey::Code(KeyCode::KeyD)).as_deref(),
+        Some("KeyD")
+    );
+    assert_eq!(
+        game_key_code(&PhysicalKey::Code(KeyCode::ArrowLeft)).as_deref(),
+        Some("ArrowLeft")
+    );
+    assert_eq!(
+        game_key_code(&PhysicalKey::Unidentified(
+            winit::keyboard::NativeKeyCode::Unidentified
+        )),
+        None
+    );
+}
+
+#[test]
+fn game_key_events_reach_the_playing_game_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = sandbox(dir.path());
+    let start = Project::open(&root).unwrap().start_scene;
+    std::fs::write(root.join(start), "Scene(entities: [])").unwrap();
+    let module = dir.path().join("game.wat");
+    std::fs::write(&module, common::counter_module()).unwrap();
+    let mut rig = Rig::project(&root);
+    let key = |code: &str, pressed: bool| InputEvent::GameKey {
+        code: code.to_string(),
+        pressed,
+    };
+    // Stopped: ignored, and nothing to redraw.
+    assert!(!rig.send(key("KeyD", true)));
+    let gui = rig.app.gui_mut().unwrap();
+    gui.state_mut().set_module_override(&module);
+    gui.state_mut().play();
+    assert!(gui.state().runtime().is_some(), "{}", gui.state().status());
+    rig.send(key("KeyD", true));
+    let down = |rig: &Rig| {
+        rig.app
+            .gui()
+            .unwrap()
+            .state()
+            .runtime()
+            .unwrap()
+            .world()
+            .resource::<ymer_core::Input>()
+            .is_down("KeyD")
+    };
+    assert!(down(&rig));
+    rig.send(key("KeyD", false));
+    assert!(!down(&rig));
 }

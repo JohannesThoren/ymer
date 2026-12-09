@@ -6,6 +6,10 @@
 //! (`Transform`, `Sprite`) included. A system that names no component runs on
 //! the entities that have at least one module component (the runtime feeds it
 //! only entities with a `DynamicComponent`), not on plain entities.
+//!
+//! A system with several queries (E-6, E-7) runs on an entity when one of its
+//! queries matches it: every component the query reads, writes or lists in
+//! `with`, and none of its `without`. `optional` components are never needed.
 
 use ymer_script::Description;
 
@@ -19,17 +23,25 @@ pub struct SystemMatch {
     pub module: Option<String>,
     pub id: u32,
     pub name: String,
+    /// The query this match is about, for a system declared with named
+    /// queries: the one that matches, or else the one closest to matching.
+    /// `None` for a system of the plain reads/writes form.
+    pub query: Option<String>,
     pub reads: Vec<String>,
     pub writes: Vec<String>,
-    /// The components of the system the entity lacks. Empty when the system
+    /// Components the query needs but does not pass (`with`, markers).
+    pub with: Vec<String>,
+    /// The components of the query the entity lacks. Empty when the system
     /// runs on the entity.
     pub missing: Vec<String>,
+    /// The query's `without` components the entity has, which keep it out.
+    pub excluded_by: Vec<String>,
 }
 
 impl SystemMatch {
     /// True when the system runs on the entity.
     pub fn applies(&self) -> bool {
-        self.missing.is_empty()
+        self.missing.is_empty() && self.excluded_by.is_empty()
     }
 }
 
@@ -51,10 +63,17 @@ fn describe_body(system: &SystemMatch) -> String {
     if !system.writes.is_empty() {
         parts.push(format!("writes {}", system.writes.join(", ")));
     }
+    if !system.with.is_empty() {
+        parts.push(format!("with {}", system.with.join(", ")));
+    }
+    let name = match &system.query {
+        Some(query) => format!("{} ({query})", system.name),
+        None => system.name.clone(),
+    };
     if parts.is_empty() {
-        format!("{} - no components", system.name)
+        format!("{name} - no components")
     } else {
-        format!("{} - {}", system.name, parts.join(", "))
+        format!("{name} - {}", parts.join(", "))
     }
 }
 
@@ -111,31 +130,73 @@ fn matches(naming: &Naming, entity_components: &[&str]) -> Vec<SystemMatch> {
         .systems
         .iter()
         .map(|system| {
-            let mut missing: Vec<String> = Vec::new();
-            if system.reads.is_empty()
-                && system.writes.is_empty()
-                && !entity_components
-                    .iter()
-                    .any(|n| naming.is_module_component(n))
-            {
-                missing.push(ANY_MODULE_COMPONENT.to_string());
-            }
-            for name in system.reads.iter().chain(system.writes.iter()) {
-                let shown = naming.display(name);
-                if !entity_components.contains(&naming.entity_name(name).as_str())
-                    && !missing.contains(&shown)
-                {
-                    missing.push(shown);
-                }
-            }
-            SystemMatch {
-                module: naming.module.map(String::from),
-                id: system.id,
-                name: system.name.clone(),
-                reads: system.reads.iter().map(|n| naming.display(n)).collect(),
-                writes: system.writes.iter().map(|n| naming.display(n)).collect(),
-                missing,
-            }
+            let named = system.queries.is_some();
+            let candidates: Vec<SystemMatch> = system
+                .queries()
+                .iter()
+                .map(|query| {
+                    let mut missing: Vec<String> = Vec::new();
+                    if query.reads.is_empty()
+                        && query.writes.is_empty()
+                        && query.with.is_empty()
+                        && !entity_components
+                            .iter()
+                            .any(|n| naming.is_module_component(n))
+                    {
+                        missing.push(ANY_MODULE_COMPONENT.to_string());
+                    }
+                    let needed = query
+                        .reads
+                        .iter()
+                        .chain(query.writes.iter())
+                        .chain(query.with.iter())
+                        .filter(|n| !query.optional.contains(n));
+                    for name in needed {
+                        let shown = naming.display(name);
+                        if !entity_components.contains(&naming.entity_name(name).as_str())
+                            && !missing.contains(&shown)
+                        {
+                            missing.push(shown);
+                        }
+                    }
+                    let excluded_by = query
+                        .without
+                        .iter()
+                        .filter(|n| entity_components.contains(&naming.entity_name(n).as_str()))
+                        .map(|n| naming.display(n))
+                        .collect();
+                    let shown =
+                        |names: &[String]| names.iter().map(|n| naming.display(n)).collect();
+                    SystemMatch {
+                        module: naming.module.map(String::from),
+                        id: system.id,
+                        name: system.name.clone(),
+                        query: named.then(|| query.name.clone()),
+                        reads: shown(&query.reads),
+                        writes: shown(&query.writes),
+                        with: shown(&query.with),
+                        missing,
+                        excluded_by,
+                    }
+                })
+                .collect();
+            // The query that matches, else the open one closest to matching.
+            let best = candidates
+                .iter()
+                .position(SystemMatch::applies)
+                .or_else(|| {
+                    candidates
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| c.excluded_by.is_empty())
+                        .min_by_key(|(i, c)| (c.missing.len(), *i))
+                        .map(|(i, _)| i)
+                })
+                .unwrap_or(0);
+            candidates
+                .into_iter()
+                .nth(best)
+                .expect("a system has a query")
         })
         .collect()
 }
@@ -203,16 +264,21 @@ fn applying(naming: &Naming, entity_components: &[&str]) -> Vec<SystemMatch> {
 fn nearly(naming: &Naming, entity_components: &[&str]) -> Vec<SystemMatch> {
     matches(naming, entity_components)
         .into_iter()
-        .filter(|m| m.missing.len() == 1)
+        .filter(|m| m.missing.len() == 1 && m.excluded_by.is_empty())
         .collect()
 }
 
-/// True when some system reads or writes the component.
+/// True when some system names the component (in any of its queries).
 pub fn component_is_used(schema: &Description, component: &str) -> bool {
     schema.systems.iter().any(|s| {
-        s.reads
-            .iter()
-            .chain(s.writes.iter())
-            .any(|n| n == component)
+        s.queries().iter().any(|q| {
+            q.reads
+                .iter()
+                .chain(q.writes.iter())
+                .chain(q.with.iter())
+                .chain(q.without.iter())
+                .chain(q.optional.iter())
+                .any(|n| n == component)
+        })
     })
 }

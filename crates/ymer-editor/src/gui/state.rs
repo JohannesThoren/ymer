@@ -12,6 +12,7 @@ use ymer_core::{AssetSource, EntityName, GlobalTransform, Sprite, Transform, Vec
 use ymer_mod::ModPack;
 use ymer_pak::{LooseFiles, PakArchive};
 use ymer_runtime::game_runtime::GameRuntime;
+use ymer_runtime::runner::apply_mods_packs;
 use ymer_scene::{Scene, SceneEntity, TypeRegistry, register_builtin_types};
 use ymer_script::{ComponentDesc, Description, FieldType, GameModule, Scalar};
 
@@ -345,6 +346,11 @@ impl EditorState {
         self
     }
 
+    /// Like [`with_module_override`](Self::with_module_override), on an open state.
+    pub fn set_module_override(&mut self, module: impl AsRef<Path>) {
+        self.module_override = Some(module.as_ref().to_path_buf());
+    }
+
     /// Export uses this runner instead of `ymer-runner` next to the editor.
     pub fn with_runner(mut self, runner: impl AsRef<Path>) -> Self {
         self.runner_override = Some(runner.as_ref().to_path_buf());
@@ -424,8 +430,12 @@ impl EditorState {
             &pak,
             Some((&scene_path, scene_text.into_bytes())),
         )?;
-        let source: Arc<dyn AssetSource> = Arc::new(PakArchive::open(&pak)?);
-        let runtime = GameRuntime::load(source)?;
+        let base: Arc<dyn AssetSource> = Arc::new(PakArchive::open(&pak)?);
+        // As `ymer-runner` does next to its executable: the project's `mods/`
+        // (folders and `.pak`) over the game's files, their modules loaded too.
+        // Saves and mod choices stay in memory; Play never writes the project.
+        let (source, packs) = apply_mods_packs(base, self.project.root(), false)?;
+        let runtime = GameRuntime::load_with_mods(source, &packs)?;
         let entities = match_runtime_entities(&runtime, self.scene.entities.len());
         Ok(Playing {
             runtime,
@@ -449,12 +459,36 @@ impl EditorState {
         let Some(playing) = self.playing.as_mut() else {
             return;
         };
-        match playing.runtime.step(dt) {
+        let result = playing.runtime.step(dt);
+        // As in the runner's frame: one-shot presses and releases last one frame.
+        playing
+            .runtime
+            .world_mut()
+            .resource_mut::<ymer_core::Input>()
+            .end_frame();
+        match result {
             Ok(()) => playing.steps += 1,
             Err(err) => {
                 self.stop();
                 self.status = format!("Play stopped: {err:#}");
             }
+        }
+    }
+
+    /// A key went down (`pressed`) or up, named like `KeyboardEvent.code`
+    /// (`KeyD`, `ArrowLeft`). Reaches the running game's `Input`; ignored when stopped.
+    pub fn game_key(&mut self, code: &str, pressed: bool) {
+        let Some(playing) = self.playing.as_mut() else {
+            return;
+        };
+        let mut input = playing
+            .runtime
+            .world_mut()
+            .resource_mut::<ymer_core::Input>();
+        if pressed {
+            input.press(code);
+        } else {
+            input.release(code);
         }
     }
 
@@ -504,19 +538,20 @@ impl EditorState {
         };
     }
 
-    /// Renders what the viewport shows: the running game while playing, else
-    /// the edited scene.
+    /// Renders what the viewport shows: the running game while playing (through
+    /// its camera when it has one), else the edited scene.
     pub fn render_viewport(&mut self, width: u32, height: u32) -> Result<RgbaImage> {
         let prefix = self.project.textures_dir.clone();
         let bounds = self.view_bounds();
         match self.playing.as_mut() {
             Some(playing) => {
                 let source = Arc::clone(playing.runtime.source());
-                viewport::render_world(
+                // Through the game's own camera, as the runner shows it.
+                viewport::render_world_with(
                     playing.runtime.world_mut(),
                     source.as_ref(),
                     &prefix,
-                    bounds,
+                    viewport::ViewMode::GameCamera(bounds),
                     width,
                     height,
                 )

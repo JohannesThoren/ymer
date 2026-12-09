@@ -602,7 +602,7 @@ fn status_bar(state: &EditorState) -> Node {
 
 /// Builds the whole editor UI for the current state.
 pub fn build_document(state: &EditorState) -> Document {
-    let code = CodeEditor::open(state.project().root());
+    let code = CodeEditor::open(&state.project().module_crate_dir());
     build_document_with(state, &Drafts::new(), Mode::Scene, &code, CodeGrid::BASE)
 }
 
@@ -669,7 +669,7 @@ pub struct EditorGui {
 
 impl EditorGui {
     pub fn new(state: EditorState) -> Self {
-        let code = CodeEditor::open(state.project().root());
+        let code = CodeEditor::open(&state.project().module_crate_dir());
         let document =
             build_document_with(&state, &Drafts::new(), Mode::Scene, &code, CodeGrid::BASE);
         Self {
@@ -788,7 +788,9 @@ impl EditorGui {
         self.wheel_over_code(&input, size, text);
         let laid_out = self.layout(size, text);
         let before = self.ui.focused.clone();
-        let events = self.ui.update_measured(&mut self.document, &laid_out, &input, text);
+        let events = self
+            .ui
+            .update_measured(&mut self.document, &laid_out, &input, text);
         self.apply_events(&events, before);
         self.rebuild();
         events

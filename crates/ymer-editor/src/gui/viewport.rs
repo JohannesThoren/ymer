@@ -136,6 +136,16 @@ pub fn sprite_corners(size: Vec2, world: Mat4) -> [Vec2; 4] {
     })
 }
 
+/// How the viewport looks at the world.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ViewMode {
+    /// The editor's own camera, fitted to these bounds.
+    Fit(Option<Bounds>),
+    /// The world's active camera (the game's view while playing); the editor's
+    /// fitted view when the world has none.
+    GameCamera(Option<Bounds>),
+}
+
 /// Renders `world` at `width` x `height`. `source` supplies the textures
 /// (every `.png` under `texture_prefix`, named by path as in scene files).
 /// Updates `GlobalTransform` first, so the world may have changed since.
@@ -144,6 +154,25 @@ pub fn render_world(
     source: &dyn AssetSource,
     texture_prefix: &str,
     bounds: Option<Bounds>,
+    width: u32,
+    height: u32,
+) -> Result<RgbaImage> {
+    render_world_with(
+        world,
+        source,
+        texture_prefix,
+        ViewMode::Fit(bounds),
+        width,
+        height,
+    )
+}
+
+/// [`render_world`] with a choice of camera.
+pub fn render_world_with(
+    world: &mut World,
+    source: &dyn AssetSource,
+    texture_prefix: &str,
+    mode: ViewMode,
     width: u32,
     height: u32,
 ) -> Result<RgbaImage> {
@@ -172,8 +201,11 @@ pub fn render_world(
     }
 
     let aspect = width as f32 / height as f32;
-    let mut list =
-        build_render_list_with_view(world, aspect, &assets, Some(view_for(bounds, aspect)));
+    let view = match mode {
+        ViewMode::GameCamera(_) if ymer_runtime::active_camera(world).is_some() => None,
+        ViewMode::Fit(bounds) | ViewMode::GameCamera(bounds) => Some(view_for(bounds, aspect)),
+    };
+    let mut list = build_render_list_with_view(world, aspect, &assets, view);
     list.clear_color = CLEAR;
     renderer.render(&list)?;
     RgbaImage::from_raw(width, height, renderer.rgba8()).context("bad viewport image size")

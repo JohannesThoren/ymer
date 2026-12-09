@@ -1,11 +1,15 @@
 //! Building the game module from the editor: a runner trait (so tests need no
 //! cargo) and the parser for cargo's `--message-format=json` output.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::export::{WASM_TARGET, parse_wasm_artifact, run_cargo_build};
+use crate::export::{
+    WASM_TARGET, install_module, module_crate_note, parse_wasm_artifact, run_cargo_build,
+};
 use crate::project::Project;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,24 +86,57 @@ pub trait BuildRunner {
     }
 }
 
+/// How [`CargoRunner`] starts cargo in a crate directory.
+type CargoCommand = Arc<dyn Fn(&Path) -> std::io::Result<Output> + Send + Sync>;
+
 /// Runs `cargo build --release --target wasm32-unknown-unknown --message-format=json`
-/// in the project directory (blocking, like Play).
-#[derive(Debug, Default, Clone)]
+/// in the module's crate directory ([`Project::module_crate_dir`]; blocking, like
+/// Play) and copies the `.wasm` to `game.module`.
+#[derive(Default, Clone)]
 pub struct CargoRunner {
     artifact: Option<PathBuf>,
+    command: Option<CargoCommand>,
+}
+
+impl std::fmt::Debug for CargoRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CargoRunner")
+            .field("artifact", &self.artifact)
+            .field("command", &self.command.as_ref().map(|_| "custom"))
+            .finish()
+    }
+}
+
+impl CargoRunner {
+    /// A runner that starts `command` (given the crate directory) instead of
+    /// cargo; it must answer like `cargo build --message-format=json` (tests).
+    pub fn with_command(
+        command: impl Fn(&Path) -> std::io::Result<Output> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            artifact: None,
+            command: Some(Arc::new(command)),
+        }
+    }
 }
 
 impl BuildRunner for CargoRunner {
     fn build(&mut self, project: &Project) -> BuildOutcome {
         self.artifact = None;
-        let root = project.root();
-        if !root.join("Cargo.toml").is_file() {
+        let crate_dir = project.module_crate_dir();
+        let manifest = crate_dir.join("Cargo.toml");
+        if !manifest.is_file() {
             return failure(format!(
-                "{} has no Cargo.toml; open Code and press \"Create game module\" (or add a cargo package to the project root)",
-                root.display()
+                "{} not found; the game module is a cargo package in {}. Open Code and press \"Create game module\"",
+                manifest.display(),
+                module_crate_note(project)
             ));
         }
-        let output = match run_cargo_build(root) {
+        let output = match &self.command {
+            Some(command) => command(&crate_dir),
+            None => run_cargo_build(&crate_dir),
+        };
+        let output = match output {
             Ok(output) => output,
             Err(err) => return failure(format!("cannot run cargo: {err}")),
         };
@@ -121,11 +158,24 @@ impl BuildRunner for CargoRunner {
                 column: 0,
             });
         }
-        if output.status.success() {
-            self.artifact = parse_wasm_artifact(&stdout, &root.join("Cargo.toml"));
+        let mut success = output.status.success();
+        if success && let Some(built) = parse_wasm_artifact(&stdout, &manifest) {
+            match install_module(project, &built) {
+                Ok(installed) => self.artifact = Some(installed),
+                Err(err) => {
+                    success = false;
+                    diagnostics.push(Diagnostic {
+                        level: Level::Error,
+                        message: format!("{err:#}"),
+                        file: None,
+                        line: 0,
+                        column: 0,
+                    });
+                }
+            }
         }
         BuildOutcome {
-            success: output.status.success(),
+            success,
             diagnostics,
         }
     }
