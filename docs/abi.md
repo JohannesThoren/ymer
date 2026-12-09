@@ -1,4 +1,4 @@
-# Module ABI v1 (host imports v2, storage, game files, scenes, launch arguments)
+# Module ABI v1 (host imports v2, storage, game files, scenes, launch arguments, network)
 
 How the runtime (`GameRuntime`) talks to a game module: Rust compiled to
 `wasm32-unknown-unknown`. The runtime owns the world; the module owns the rules.
@@ -362,6 +362,14 @@ Guest side: `UiNode::text_field(id, value).placeholder(..).password(true)`. Head
 | `launch_arg` | `(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32` | A launch argument's value. See "Launch arguments, wall clock and platform". |
 | `unix_seconds` | `() -> u64` | Wall clock: whole seconds since 1970-01-01 UTC, unlike `time_seconds` (game time). |
 | `platform` | `() -> u32` | 0 unknown, 1 native (window or headless), 2 web. |
+| `net_connect` | `(url_ptr: u32, url_len: u32) -> u32` | Open a WebSocket; a handle, 0 if refused. See "Network". |
+| `net_state` | `(handle: u32) -> u32` | 0 connecting, 1 open, 2 closed, 3 error. See "Network". |
+| `net_send` | `(handle: u32, ptr: u32, len: u32) -> i32` | Queue one binary frame. See "Network". |
+| `net_recv` | `(handle: u32, out_ptr: u32, out_cap: u32) -> i32` | Take the next received frame. See "Network". |
+| `net_close` | `(handle: u32)` | Close the connection and free the handle. See "Network". |
+| `http_start` | `(method_ptr, method_len, url_ptr, url_len, headers_ptr, headers_len, body_ptr, body_len: u32) -> u32` | Start an HTTP request; an id, 0 if refused. See "Network". |
+| `http_poll` | `(id: u32, out_ptr: u32, out_cap: u32) -> i32` | The response (status and body) once it has arrived. See "Network". |
+| `http_cancel` | `(id: u32)` | Forget a request. See "Network". |
 
 `GameRuntime::step(dt)` advances the `Time` resource by `dt` itself, then takes the snapshot, so
 `time_seconds` includes the current frame's `dt`. A host that ticks `Time` from the wall clock
@@ -493,6 +501,70 @@ know answers `0` to both.
 A module may declare one linear memory, at most 4 tables of at most 100000 elements in total
 each, and is instantiated once; more is refused at load.
 
+### Network
+
+E-11 and E-12, additive. A game module talks to servers with WebSockets (binary frames) and
+HTTP. Nothing is allowed unless `game.ron` lists the scheme: `net: ["ws", "wss", "http",
+"https"]` (any subset; `ws`/`wss` for `net_connect`, `http`/`https` for `http_start`). Without
+`net` every `net_connect` and `http_start` returns 0. Mod modules have no network: the calls
+answer as for an unknown handle. Host side: `ymer_runtime::net` (`NetHub`, `NetBackend`,
+`NativeNet`, `LoopbackNet`), `GameRuntime::set_net_backend`.
+
+Nothing blocks. The runtime moves data between the network and the module's queues at the start
+and at the end of every frame (after the UI): a frame sent during frame N leaves at the end of
+N, a frame that arrived before frame N starts can be read during N.
+
+URLs are UTF-8, 1 to 2048 bytes, `scheme://rest` with a non-empty rest that does not start
+with `/`, and no whitespace or control characters; the scheme is matched without regard to
+case. A URL that breaks these rules is refused (0) like a scheme that is not listed.
+
+Limits: at most 4 open handles and 4 HTTP requests at a time per game; a frame and a request
+body at most 64 KiB (65 536 bytes); at most 256 frames waiting in each direction per handle; a
+headers JSON at most 16 KiB; a method at most 16 bytes; a response body at most 1 MiB. Lengths
+are checked before anything is copied, and the bytes copied in either direction cost fuel (1 per
+byte). A pointer range outside the module's memory traps.
+
+**WebSocket.** `net_connect` returns a new handle (from 1, never reused in a run) and starts
+connecting; failures (refused, TLS, lost connection) show up later as state 3. It returns 0 if
+the URL or scheme is refused or all 4 handles are in use. `net_state`: 0 connecting, 1 open, 2
+closed (also a handle that was never handed out or was closed with `net_close`), 3 error.
+`net_close` closes the connection and frees the handle at once; frames still queued are dropped.
+A connection that ended (state 2 or 3) keeps its handle until `net_close`, and the frames that
+arrived before the end can still be read.
+
+| `net_send` | Meaning |
+|---|---|
+| `0` | Queued. Frames sent while connecting are kept and sent once the connection opens. |
+| `-3` | Unknown handle. |
+| `-4` | The frame is larger than 64 KiB (checked before the copy). |
+| `-5` | 256 frames are already waiting to be sent. |
+| `-6` | The connection is closed or failed. |
+
+`net_recv` returns the length of the next received frame and removes it from the queue (`0` is
+a valid empty frame), `-1` if none is waiting, `-2` if it is larger than `out_cap` (the frame
+stays; `out_cap = 0` is a size query as for `storage_read`), `-3` for an unknown handle. A
+server frame over 64 KiB, or a frame arriving when 256 are already waiting unread, puts the
+connection in state 3 and closes it; the frames already queued stay readable. Text frames from
+the server are ignored.
+
+**HTTP.** `http_start` takes the method (1 to 16 upper-case ASCII letters: `GET`, `POST`, ...),
+the URL, the headers as a UTF-8 JSON object of strings (`{"Content-Type": "application/json"}`;
+length 0 means none; names are HTTP tokens, values have no control characters but tab) and the
+body (length 0 means none). It returns a new id (from 1, never reused), or 0 if anything is
+invalid, the scheme is refused or 4 requests are pending. A status such as 404 or 500 is a
+response, not a failure.
+
+| `http_poll` | Meaning |
+|---|---|
+| `>= 4` | Done: the blob's length. The blob is `u32` status (little-endian) followed by the body; it was written to `out_ptr` and the id is freed. |
+| `-1` | Still pending. |
+| `-2` | The blob is larger than `out_cap`; nothing was written and the response stays (`out_cap = 0` is a size query). |
+| `-3` | Unknown id (never handed out, already taken, cancelled or failed earlier). |
+| `-7` | The request failed: no connection, timeout (10 s on native), or a body over 1 MiB. The id is freed. |
+
+`http_cancel` forgets the request at once; its response is dropped when it arrives. Unknown ids
+are ignored.
+
 ### Key codes
 
 Stable: a code is never reused or changed; new keys get new codes. 0 is never a key.
@@ -519,7 +591,7 @@ Guest side: `ymer_core::guest::Key`, host side: `ymer_core::keys`. The host matc
 ## Versioning
 
 Engine components in system lists and spawn commands are additive in the same way: a v1 module
-that does not name them loads and runs unchanged. Host imports are additive, the storage imports
+that does not name them loads and runs unchanged. Host imports are additive, the storage and network imports
 included. `ymer_abi_version` is still `1`: a module built against v1 (only
 `log`) loads and runs unchanged, and a module that uses the v2 imports above also reports
 `1`. There is no feature export; the runtime always provides every import listed here.

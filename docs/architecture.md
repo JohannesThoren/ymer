@@ -126,6 +126,26 @@ Two separate mechanisms, both owned by the game:
   `FileStorage` in `saves/` next to the executable with `GameRuntime::set_storage`; the
   directory is created by the first write.
 
+## Network
+
+A game module talks to servers through the `net_*` (WebSocket, binary frames) and `http_*`
+imports ([abi.md](abi.md#network)). `game.ron` lists the schemes it may use; without the field
+the module has no network:
+
+```ron
+net: ["wss", "https"],   // any of "ws", "wss", "http", "https"
+```
+
+The host side is `ymer_runtime::net`. `NetHub` holds the game module's handles, queues and
+limits (4 sockets, 4 HTTP requests, 64 KiB frames, 256 frames per queue, 1 MiB responses) and
+checks the scheme list; `GameRuntime` pumps it at the start and end of every frame. The
+connections come from a `NetBackend`: `NativeNet` (the default, over `ymer-net`: a thread per
+WebSocket and per request; `wss`/`https` need `ymer-net`'s `tls` feature) or `LoopbackNet`, an
+in-memory network for tests where the test is the server (`listen`, `accept` gives a
+`LoopbackPeer` to send and receive frames, `serve_http` answers requests). Clones of one
+`LoopbackNet` share it, so several `GameRuntime`s can play together headless with the test as
+the relay. Set it with `GameRuntime::set_net_backend`. Mod modules have no network.
+
 ## Mods
 
 `ymer-runner` layers the packs in `mods/` over the game's `AssetSource` (`OverlayAssets`,
