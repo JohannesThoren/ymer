@@ -75,6 +75,10 @@ has `velocity`, `gravity_scale` (default 1; 0 floats) and `grounded` (set by the
 physics step each frame; writing it does nothing). Collision is AABB without
 rotation. The `Gravity` resource defaults to `(0, -20, 0)`; `ymer-runner` inserts
 it if the game world has none.
+The move is continuous (a fast body stops at a thin wall instead of passing
+through) and stops flush; `ymer_core::physics::move_box` is the move itself, and a
+game module reaches the same move through `move_aabb` (`abi.md`, "Collision").
+Modules read and write both components as engine components 5 and 6.
 
 ### Hierarchy
 

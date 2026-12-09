@@ -125,6 +125,8 @@ the position below and never changes; new engine components are added last.
 | 2 | `Parent` | 0: `entity` `entity` (the parent's id) | 4 |
 | 3 | `Camera` | 0: `orthographic` `bool`, 4: `ortho_height` `f32`, 8: `fov_y_radians` `f32`, 12: `z_near` `f32`, 16: `z_far` `f32`, 20: `priority` `i32` | 24 |
 | 4 | `SpriteTexture` | 0: `texture_id` `u32` (handle from `texture_id`, 0 = white) | 4 |
+| 5 | `Collider` | 0: `half_extents` `f32x3`, 12: `offset` `f32x3` (box around the entity's origin) | 24 |
+| 6 | `RigidBody` | 0: `velocity` `f32x3`, 12: `gravity_scale` `f32`, 16: `grounded` `bool` | 20 |
 
 `Sprite.texture` is a string and is not part of the `Sprite` layout: a `Sprite` write leaves it
 unchanged, and a spawn without `SpriteTexture` leaves it empty. Use `SpriteTexture` (below). The sprite has no layer field.
@@ -191,6 +193,21 @@ cameras as before; `priority` is optional there and defaults to `0`.
 - A spawn command may carry `Camera` (index `0x8000_0003`), usually with a `Transform`.
 - Values are not validated (as for `Sprite`): a zero `ortho_height` or `z_near >= z_far` gives
   an empty picture, not an error.
+
+### Physics (`Collider`, `RigidBody`)
+
+E-15. The runtime's own physics (`docs/components.md`): a `Collider` is an axis-aligned box
+(`half_extents`, `offset`, no rotation); an entity with a `Collider` and no `RigidBody` is static
+geometry. In the window, `step_physics` moves every `RigidBody` after the module's systems each
+frame (velocity, gravity times `gravity_scale`, then the swept move of "Collision" against static
+colliders); it sets `grounded` and zeroes the velocity along an axis where the body was stopped.
+`GameRuntime::step` alone (headless) does not run physics.
+
+- Both are columns a module can read and write, filters and spawn components (`0x8000_0005`,
+  `0x8000_0006`). A `Collider` write with a negative or non-finite half extent fails the system;
+  nothing else is validated. Writing `grounded` does nothing lasting (physics sets it).
+- A module that wants its own movement leaves `RigidBody` out and moves the entity's `Transform`
+  with `move_aabb`.
 
 ### Entity references
 
@@ -370,6 +387,9 @@ Guest side: `UiNode::text_field(id, value).placeholder(..).password(true)`. Head
 | `http_start` | `(method_ptr, method_len, url_ptr, url_len, headers_ptr, headers_len, body_ptr, body_len: u32) -> u32` | Start an HTTP request; an id, 0 if refused. See "Network". |
 | `http_poll` | `(id: u32, out_ptr: u32, out_cap: u32) -> i32` | The response (status and body) once it has arrived. See "Network". |
 | `http_cancel` | `(id: u32)` | Forget a request. See "Network". |
+| `overlap_aabb` | `(x: f32, y: f32, hx: f32, hy: f32, out_ptr: u32, out_cap: u32) -> i32` | Colliders overlapping a box. See "Collision". |
+| `raycast` | `(ox: f32, oy: f32, dx: f32, dy: f32, max_dist: f32, out_ptr: u32) -> u32` | The nearest collider along a ray. See "Collision". |
+| `move_aabb` | `(x: f32, y: f32, hx: f32, hy: f32, dx: f32, dy: f32, out_ptr: u32) -> i32` | Swept move of a box against static colliders. See "Collision". |
 | `mods_list` | `(out_ptr: u32, out_cap: u32) -> i32` | Every mod the runner found, as JSON. See "Mods". |
 | `mods_digest` | `(out_ptr: u32) -> u32` | SHA-256 over the active mods (32 bytes at `out_ptr`); returns how many are active. See "Mods". |
 | `mods_set_enabled` | `(id_ptr: u32, id_len: u32, on: u32) -> i32` | Turn a mod on or off from the next start. See "Mods". |
@@ -573,6 +593,36 @@ Guest side: `guest::net::{connect, state, send, recv, close}` (`NetState`, `Send
 given as name/value pairs and sent as the JSON object). On native, `guest::test_host` answers
 (`net_schemes`, `net_sockets`, `http_requests`, `http_results`).
 
+### Collision
+
+E-15, additive. Three queries over the colliders (every entity with a `Collider`, engine
+component 5) in the x/y plane; z is ignored. A box is placed at the entity's position from its
+`Transform` and its parents' (as physics sees `GlobalTransform`) plus `offset`, ± `half_extents`
+(x, y). Host side: `ymer_runtime::collision::CollisionWorld`, `GameRuntime::collision_world`,
+`GameRuntime::entity_id`. Guest side: `guest::physics::{overlap_aabb, raycast, move_aabb}`.
+
+**Determinism.** The queries see a snapshot of the colliders taken once at the start of every
+frame (like input and time): every system in a frame, game and mods, sees the same colliders, and a
+collider spawned, moved or removed during the frame counts from the next frame. The queries
+change nothing. They are pure functions of the snapshot and the arguments: within a frame the same
+call gives the same answer bit for bit, however often it is made, and the answer does not depend on
+the order in which the colliders were created or stored (they are sorted by entity id and ties are
+broken by the lowest id). So a module can call `move_aabb` again and again from its own positions to
+predict or replay movement in a network game, without touching the world. All arithmetic is
+IEEE `f32` in a fixed order; two machines running the same wasm module on the same snapshot get the
+same bits.
+
+Invalid arguments (any value not finite, a negative half size, a zero direction, a negative
+`max_dist`) never reach the host: `overlap_aabb` and `move_aabb` return `-3`, `raycast` returns 0.
+Each query costs fuel per collider in the snapshot, and the bytes written cost fuel. A pointer range
+outside memory traps.
+
+| Import | Answer |
+|---|---|
+| `overlap_aabb` | The entity ids, ascending, of the colliders whose box overlaps the box `(x, y)` ± `(hx, hy)`; touching edges do not count. As many ids (`u32` each) as fit in `out_cap` bytes are written at `out_ptr`; the return value is the number of hits, also when not all were written (call again with `4 * n` bytes; `out_cap = 0` asks for the count). |
+| `raycast` | The nearest collider hit by the ray from `(ox, oy)` in the direction `(dx, dy)` (normalized by the host) within `max_dist`. Boxes that contain the origin (edges included) are skipped, so a figure can cast from its own centre; grazing an edge counts as a hit. Equal distances: the lowest id. Returns the entity id and writes 24 bytes: `u32` entity, `f32` distance, `f32` x, y of the point, `f32` x, y of the normal (out of the side that was hit; x at a corner). Returns 0 and writes nothing on a miss. |
+| `move_aabb` | Moves the box `(x, y)` ± `(hx, hy)` by `(dx, dy)` against static colliders (no `RigidBody`), x first and then y, and stops flush against the nearest one in the way. The move is swept: a box that would pass through a thin wall in one step stops at it. A collider the box already overlaps does not stop it (it can move out). Writes the new centre (two `f32`) at `out_ptr` and returns the contact bits: 1 stopped towards -x, 2 towards +x, 4 towards -y (standing on something), 8 towards +y. This is the same code (`ymer_core::physics::move_box`) that `step_physics` uses for bodies. |
+
 ### Mods
 
 E-17, additive. A game module can show the player's mods, compare the active set with another
@@ -636,7 +686,7 @@ Guest side: `ymer_core::guest::Key`, host side: `ymer_core::keys`. The host matc
 ## Versioning
 
 Engine components in system lists and spawn commands are additive in the same way: a v1 module
-that does not name them loads and runs unchanged. Host imports are additive, the storage, network and mods imports
+that does not name them loads and runs unchanged. Host imports are additive, the storage, network, collision and mods imports
 included. `ymer_abi_version` is still `1`: a module built against v1 (only
 `log`) loads and runs unchanged, and a module that uses the v2 imports above also reports
 `1`. There is no feature export; the runtime always provides every import listed here.
