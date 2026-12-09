@@ -282,3 +282,84 @@ fn launch_arg_key_outside_memory_traps() {
     let err = m.run_system(0, 0.0, &b.finish()).unwrap_err();
     assert!(format!("{err:#}").contains("launch_arg"), "{err:#}");
 }
+
+// ------------------------------------------------------------ E-14: mouse and pointer
+
+const E14_IMPORTS: &str = r#"
+  (import "ymer" "mouse_pressed" (func $mp (param i32) (result i32)))
+  (import "ymer" "mouse_wheel" (func $wheel (param i32)))
+  (import "ymer" "ui_has_pointer" (func $uip (result i32)))
+  (import "ymer" "screen_to_world" (func $s2w (param f32 f32 i32) (result i32)))"#;
+
+/// Slots: 0 mouse_pressed(0), 1 mouse_pressed(1), 2-3 mouse_wheel, 4 ui_has_pointer,
+/// 5 screen_to_world(10, 20) result, 6-8 the point, 9 screen_to_world(-1, -1) result.
+const E14_BODY: &str = r#"
+    (i32.store (local.get $a) (call $mp (i32.const 0)))
+    (i32.store (i32.add (local.get $a) (i32.const 4)) (call $mp (i32.const 1)))
+    (call $wheel (i32.add (local.get $a) (i32.const 8)))
+    (i32.store (i32.add (local.get $a) (i32.const 16)) (call $uip))
+    (i32.store (i32.add (local.get $a) (i32.const 20))
+      (call $s2w (f32.const 10) (f32.const 20) (i32.add (local.get $a) (i32.const 24))))
+    (i32.store (i32.add (local.get $a) (i32.const 36))
+      (call $s2w (f32.const -1) (f32.const -1) (i32.add (local.get $a) (i32.const 40))))"#;
+
+struct Pointer;
+
+impl HostApi for Pointer {
+    fn mouse_pressed(&self, button: u32) -> bool {
+        button == 1
+    }
+    fn mouse_wheel(&self) -> [f32; 2] {
+        [0.5, -2.0]
+    }
+    fn ui_has_pointer(&self) -> bool {
+        true
+    }
+    fn screen_to_world(&self, x: f32, y: f32) -> Option<[f32; 3]> {
+        (x >= 0.0).then_some([x * 2.0, y * 2.0, 0.0])
+    }
+}
+
+#[test]
+fn mouse_and_pointer_imports_forward_to_the_host() {
+    let mut m = GameModule::load(&probe(E14_IMPORTS, E14_BODY)).unwrap();
+    m.set_host(Box::new(Pointer));
+    let p = run(&mut m);
+    assert_eq!((u32_at(&p, 0), u32_at(&p, 1)), (0, 1), "mouse_pressed");
+    assert_eq!((f32_at(&p, 2), f32_at(&p, 3)), (0.5, -2.0), "mouse_wheel");
+    assert_eq!(u32_at(&p, 4), 1, "ui_has_pointer");
+    assert_eq!(u32_at(&p, 5), 1, "screen_to_world answered");
+    assert_eq!(
+        (f32_at(&p, 6), f32_at(&p, 7), f32_at(&p, 8)),
+        (20.0, 40.0, 0.0)
+    );
+    assert_eq!(u32_at(&p, 9), 0, "no answer: nothing written");
+    assert_eq!(u32_at(&p, 10), 0);
+}
+
+#[test]
+fn mouse_and_pointer_imports_without_a_host_are_neutral() {
+    let mut m = GameModule::load(&probe(E14_IMPORTS, E14_BODY)).unwrap();
+    let p = run(&mut m);
+    assert!(p.iter().all(|&b| b == 0), "expected all zero, got {p:?}");
+}
+
+#[test]
+fn mouse_wheel_and_screen_to_world_outside_memory_trap() {
+    for body in [
+        "(call $wheel (i32.const 0xFFFFFFF0))",
+        "(drop (call $s2w (f32.const 1) (f32.const 1) (i32.const 0xFFFFFFF0)))",
+    ] {
+        let mut m = GameModule::load(&probe(E14_IMPORTS, body)).unwrap();
+        m.set_host(Box::new(Pointer));
+        let mut b = RowsBuilder::new();
+        b.push(0, &[0u8; 48]).unwrap();
+        let err = m.run_system(0, 0.0, &b.finish()).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("mouse_wheel") || err.contains("screen_to_world"),
+            "{err}"
+        );
+    }
+}
+

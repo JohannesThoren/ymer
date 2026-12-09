@@ -59,6 +59,24 @@ pub trait HostApi: Send {
     fn mouse_down(&self, _button: u32) -> bool {
         false
     }
+    /// E-14: trycktes musknappen ned den här bildrutan? Samma koder som `mouse_down`.
+    fn mouse_pressed(&self, _button: u32) -> bool {
+        false
+    }
+    /// E-14: mushjulet sedan förra bildrutan, `[x, y]` i rader (ett hack = 1); positivt y är
+    /// hjulet uppåt (bort från användaren), positivt x åt höger.
+    fn mouse_wheel(&self) -> [f32; 2] {
+        [0.0, 0.0]
+    }
+    /// E-14: är pekaren över en UI-nod som tar klick (modulens UI eller motorns)?
+    fn ui_has_pointer(&self) -> bool {
+        false
+    }
+    /// E-14: punkten i världen under fönsterpixeln `(x, y)` genom den aktiva kameran, där
+    /// linjen genom pixeln möter planet z = 0. `None` utan kamera eller fönsterstorlek.
+    fn screen_to_world(&self, _x: f32, _y: f32) -> Option<[f32; 3]> {
+        None
+    }
     /// Läser värdet under `key`; `Ok(None)` om det saknas. Standard: ingen lagring finns.
     fn storage_read(&self, _key: &str) -> Result<Option<Vec<u8>>, StorageFault> {
         Err(StorageFault::Io)

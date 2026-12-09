@@ -25,3 +25,24 @@ fn launch_args_unix_seconds_and_platform() {
     assert_eq!(guest::unix_seconds(), 1_765_000_000);
     assert_eq!(guest::platform(), Platform::Web);
 }
+
+#[test]
+fn mouse_pressed_wheel_ui_pointer_and_screen_to_world() {
+    use ymer_core::guest::MouseButton;
+    test_host::reset();
+    assert!(!guest::mouse_pressed(MouseButton::Left));
+    assert_eq!(guest::mouse_wheel(), (0.0, 0.0));
+    assert!(!guest::ui_has_pointer());
+    assert_eq!(guest::screen_to_world(1.0, 2.0), None);
+    test_host::set(|h| {
+        h.mouse_pressed = vec![MouseButton::Left];
+        h.wheel = (0.0, -1.5);
+        h.ui_pointer = true;
+        h.screen_to_world = Some(|x, y| (x / 10.0, -y / 10.0, 0.0));
+    });
+    assert!(guest::mouse_pressed(MouseButton::Left));
+    assert!(!guest::mouse_pressed(MouseButton::Right));
+    assert_eq!(guest::mouse_wheel(), (0.0, -1.5));
+    assert!(guest::ui_has_pointer());
+    assert_eq!(guest::screen_to_world(20.0, 30.0), Some((2.0, -3.0, 0.0)));
+}

@@ -65,6 +65,10 @@ fn module(body: &str) -> Vec<u8> {
   (import "ymer" "launch_arg" (func $arg (param i32 i32 i32 i32) (result i32)))
   (import "ymer" "unix_seconds" (func $unix (result i64)))
   (import "ymer" "platform" (func $platform (result i32)))
+  (import "ymer" "mouse_pressed" (func $mp (param i32) (result i32)))
+  (import "ymer" "mouse_wheel" (func $wheel (param i32)))
+  (import "ymer" "ui_has_pointer" (func $uip (result i32)))
+  (import "ymer" "screen_to_world" (func $s2w (param f32 f32 i32) (result i32)))
   (memory (export "memory") 2)
   (global $heap (mut i32) (i32.const 4096))
   (data (i32.const 1024) "{json_esc}")
@@ -285,4 +289,120 @@ fn launch_args_unix_seconds_and_platform_reach_the_module() {
         p[2]
     );
     assert_eq!(p[3], ymer_script::PLATFORM_NATIVE);
+}
+
+#[test]
+fn mouse_pressed_wheel_and_ui_pointer_come_from_the_frame() {
+    // a = mouse_pressed(Right), b = ui_has_pointer, c and d = mouse_wheel x and y.
+    let body = [
+        store(0, "(call $mp (i32.const 1))"),
+        store(1, "(call $uip)"),
+        "(call $wheel (i32.add (local.get $a) (i32.const 8)))".to_string(),
+    ]
+    .join("\n");
+    let mut rt = runtime(module(&body));
+    rt.step(0.016).unwrap();
+    assert_eq!(
+        probe(&mut rt),
+        [0, 0, 0, 0],
+        "headless: nothing pressed, no UI"
+    );
+
+    {
+        let mut input = rt.world_mut().resource_mut::<Input>();
+        input.press_mouse("Right");
+        input.add_wheel(ymer_core::Vec2::new(0.5, -1.0));
+        input.add_wheel(ymer_core::Vec2::new(0.0, -2.0));
+    }
+    rt.world_mut()
+        .insert_resource(ymer_runtime::doc_host::DocumentFocus {
+            pointer_over: true,
+            keyboard_captured: false,
+        });
+    rt.step(0.016).unwrap();
+    let p = probe(&mut rt);
+    assert_eq!((p[0], p[1]), (1, 1));
+    assert_eq!(
+        (f32::from_bits(p[2]), f32::from_bits(p[3])),
+        (0.5, -3.0),
+        "summed"
+    );
+
+    rt.world_mut().resource_mut::<Input>().end_frame();
+    rt.step(0.016).unwrap();
+    let p = probe(&mut rt);
+    assert_eq!(p[0], 0, "only the frame it went down");
+    assert_eq!(
+        (f32::from_bits(p[2]), f32::from_bits(p[3])),
+        (0.0, 0.0),
+        "wheel cleared"
+    );
+}
+
+/// a = screen_to_world(150, 25) result, b, c, d = the point.
+fn screen_to_world_body() -> String {
+    [store(
+        0,
+        "(call $s2w (f32.const 150) (f32.const 25) (i32.add (local.get $a) (i32.const 4)))",
+    )]
+    .join("\n")
+}
+
+fn point(p: [u32; 4]) -> [f32; 3] {
+    [
+        f32::from_bits(p[1]),
+        f32::from_bits(p[2]),
+        f32::from_bits(p[3]),
+    ]
+}
+
+fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
+}
+
+#[test]
+fn screen_to_world_goes_through_the_active_camera() {
+    use ymer_core::{Camera, GlobalTransform, Screen, Transform};
+    let mut rt = runtime(module(&screen_to_world_body()));
+    rt.step(0.016).unwrap();
+    assert_eq!(probe(&mut rt)[0], 0, "no camera and no screen");
+
+    rt.world_mut().insert_resource(Screen {
+        size: ymer_core::Vec2::new(200.0, 100.0),
+    });
+    // An orthographic camera 10 units high at (10, 5, 10) under a parent at (1, 0, 0); the
+    // GlobalTransform is stale on purpose: the Transform chain counts.
+    let parent = rt
+        .world_mut()
+        .spawn((
+            Transform::from_xyz(1.0, 0.0, 0.0),
+            GlobalTransform::default(),
+        ))
+        .id();
+    rt.world_mut().spawn((
+        Transform::from_xyz(9.0, 5.0, 10.0),
+        GlobalTransform::default(),
+        Camera::orthographic_2d(10.0),
+        bevy_ecs::prelude::ChildOf(parent),
+    ));
+    rt.step(0.016).unwrap();
+    let p = probe(&mut rt);
+    assert_eq!(p[0], 1);
+    // Pixel (150, 25) of 200 x 100 is NDC (0.5, 0.5); half height 5, half width 10.
+    assert!(close(point(p), [15.0, 7.5, 0.0]), "{:?}", point(p));
+
+    // A perspective camera with higher priority wins: 90 degrees at z = 10, aspect 2.
+    rt.world_mut().spawn((
+        Transform::from_xyz(0.0, 0.0, 10.0),
+        GlobalTransform::default(),
+        Camera {
+            fov_y_radians: std::f32::consts::FRAC_PI_2,
+            priority: 1,
+            ..Camera::default()
+        },
+    ));
+    rt.step(0.016).unwrap();
+    let p = probe(&mut rt);
+    assert_eq!(p[0], 1);
+    assert!(close(point(p), [10.0, 5.0, 0.0]), "{:?}", point(p));
 }

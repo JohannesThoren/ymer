@@ -1140,6 +1140,14 @@ mod host {
         pub fn ymer_unix_seconds() -> u64;
         #[link_name = "platform"]
         pub fn ymer_platform() -> u32;
+        #[link_name = "mouse_pressed"]
+        pub fn ymer_mouse_pressed(button: u32) -> u32;
+        #[link_name = "mouse_wheel"]
+        pub fn ymer_mouse_wheel(out_ptr: u32);
+        #[link_name = "ui_has_pointer"]
+        pub fn ymer_ui_has_pointer() -> u32;
+        #[link_name = "screen_to_world"]
+        pub fn ymer_screen_to_world(x: f32, y: f32, out_ptr: u32) -> u32;
     }
 }
 
@@ -1242,6 +1250,50 @@ pub fn mouse_down(button: MouseButton) -> bool {
     return test_host::with(|h| h.mouse_buttons.contains(&button));
 }
 
+/// E-14: trycktes musknappen ned den här bildrutan?
+pub fn mouse_pressed(button: MouseButton) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { host::ymer_mouse_pressed(button as u32) } != 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::with(|h| h.mouse_pressed.contains(&button));
+}
+
+/// E-14: mushjulet sedan förra bildrutan, `(x, y)` i rader (ett hack = 1); positivt y är hjulet
+/// uppåt (bort från användaren).
+pub fn mouse_wheel() -> (f32, f32) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut out = [0.0f32; 2];
+        unsafe { host::ymer_mouse_wheel(out.as_mut_ptr() as usize as u32) };
+        return (out[0], out[1]);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::with(|h| h.wheel);
+}
+
+/// E-14: är pekaren över en UI-nod som tar klick? Ett spel som reagerar på klick i världen
+/// frågar först, så att ett klick på en knapp inte också går till spelet bakom.
+pub fn ui_has_pointer() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { host::ymer_ui_has_pointer() } != 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::with(|h| h.ui_pointer);
+}
+
+/// E-14: punkten i världen under fönsterpixeln `(x, y)` (samma enhet som [`mouse_position`])
+/// genom den aktiva kameran, där linjen genom pixeln möter planet z = 0. `None` utan kamera
+/// eller innan fönstret har en storlek.
+pub fn screen_to_world(x: f32, y: f32) -> Option<(f32, f32, f32)> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut out = [0.0f32; 3];
+        let ok = unsafe { host::ymer_screen_to_world(x, y, out.as_mut_ptr() as usize as u32) };
+        return (ok != 0).then_some((out[0], out[1], out[2]));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    return test_host::with(|h| h.screen_to_world.map(|f| f(x, y)));
+}
+
 /// E-18: startargumentet `key` (runnerns `--key värde`, webbens `?key=värde`); `Some("")` för
 /// en flagga utan värde, `None` om det saknas eller nyckeln är ogiltig.
 pub fn launch_arg(key: &str) -> Option<String> {
@@ -1301,6 +1353,9 @@ pub mod test_host {
     use super::{Key, MouseButton};
     use std::cell::RefCell;
 
+    /// Testvärdens svar på `screen_to_world`.
+    pub type ScreenToWorld = fn(f32, f32) -> (f32, f32, f32);
+
     #[derive(Clone, Debug, Default)]
     pub struct TestHost {
         pub time: f64,
@@ -1317,6 +1372,14 @@ pub mod test_host {
         pub assets: std::collections::BTreeMap<String, Vec<u8>>,
         /// Texturnamn i den ordning `texture_id` gav ut dem (handtag = position + 1).
         pub textures: Vec<String>,
+        /// E-14: musknappar som trycktes ned den här bildrutan.
+        pub mouse_pressed: Vec<MouseButton>,
+        /// E-14: `mouse_wheel`.
+        pub wheel: (f32, f32),
+        /// E-14: `ui_has_pointer`.
+        pub ui_pointer: bool,
+        /// E-14: svaret på `screen_to_world`; `None` som utan kamera.
+        pub screen_to_world: Option<ScreenToWorld>,
         /// E-18: startargumenten (`launch_arg`).
         pub launch_args: std::collections::BTreeMap<String, String>,
         /// E-18: `unix_seconds`.

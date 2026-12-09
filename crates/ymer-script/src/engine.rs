@@ -222,6 +222,7 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
                 }
             },
         )?;
+        link_pointer(linker)?;
         link_storage(linker)?;
         link_assets(linker)?;
         link_textures(linker)?;
@@ -229,6 +230,64 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
         Ok(())
     })();
     r.map_err(|e| wt(e, "linker"))
+}
+
+/// Skriver `bytes` till modulens minne vid `out`. En pekare utanför minnet ger en trap.
+fn put_guest(c: &mut Caller<'_, Host>, out: u32, bytes: &[u8], what: &str) -> wasmtime::Result<()> {
+    let Some(Extern::Memory(m)) = c.get_export("memory") else {
+        return Err(wasmtime::Error::msg(format!(
+            "{what}: modulen saknar memory"
+        )));
+    };
+    let start = out as usize;
+    match m
+        .data_mut(&mut *c)
+        .get_mut(start..start.saturating_add(bytes.len()))
+    {
+        Some(dst) => {
+            dst.copy_from_slice(bytes);
+            Ok(())
+        }
+        None => Err(wasmtime::Error::msg(format!(
+            "{what}: pekaren {out} ligger utanför modulens minne"
+        ))),
+    }
+}
+
+fn f32s_le(values: &[f32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// ABI-tillägg E-14: `mouse_pressed`, `mouse_wheel`, `ui_has_pointer`, `screen_to_world`.
+fn link_pointer(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    linker.func_wrap(
+        "ymer",
+        "mouse_pressed",
+        |c: Caller<'_, Host>, b: u32| -> u32 { u32::from(c.data().api.mouse_pressed(b)) },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "mouse_wheel",
+        |mut c: Caller<'_, Host>, out: u32| -> wasmtime::Result<()> {
+            let wheel = c.data().api.mouse_wheel();
+            put_guest(&mut c, out, &f32s_le(&wheel), "mouse_wheel")
+        },
+    )?;
+    linker.func_wrap("ymer", "ui_has_pointer", |c: Caller<'_, Host>| -> u32 {
+        u32::from(c.data().api.ui_has_pointer())
+    })?;
+    linker.func_wrap(
+        "ymer",
+        "screen_to_world",
+        |mut c: Caller<'_, Host>, x: f32, y: f32, out: u32| -> wasmtime::Result<u32> {
+            let Some(point) = c.data().api.screen_to_world(x, y) else {
+                return Ok(0);
+            };
+            put_guest(&mut c, out, &f32s_le(&point), "screen_to_world")?;
+            Ok(1)
+        },
+    )?;
+    Ok(())
 }
 
 /// Kopierar `len` bytes från modulens minne. En pekare utanför minnet ger en trap.

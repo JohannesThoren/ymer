@@ -467,6 +467,17 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
 
+            WindowEvent::MouseWheel { delta, .. } => {
+                // winit: positivt y är hjulet uppåt (bort från användaren), som i ABI:t.
+                let lines = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(x, y) => Vec2::new(x, y),
+                    winit::event::MouseScrollDelta::PixelDelta(p) => {
+                        Vec2::new(p.x as f32, p.y as f32) / WHEEL_PIXELS_PER_LINE
+                    }
+                };
+                world!(self).resource_mut::<Input>().add_wheel(lines);
+            }
+
             WindowEvent::Resized(size) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.resize(size.width, size.height);
@@ -539,6 +550,22 @@ impl ApplicationHandler<AppEvent> for App {
     }
 }
 
+/// Kameran som ritas: högst `priority` vinner; vid lika den första frågan ger, som innan
+/// prioriteten fanns (E-3). `screen_to_world` (E-14) går genom samma kamera.
+pub fn active_camera(world: &mut World) -> Option<(Entity, Camera, GlobalTransform)> {
+    let mut query = world.query::<(Entity, &Camera, &GlobalTransform)>();
+    query.iter(world).fold(
+        None,
+        |best: Option<(Entity, Camera, GlobalTransform)>, (entity, camera, global)| match best {
+            Some((_, b, _)) if b.priority >= camera.priority => best,
+            _ => Some((entity, *camera, *global)),
+        },
+    )
+}
+
+/// Rader per pixel när fönstersystemet ger mushjulet i pixlar (pekplattor).
+const WHEEL_PIXELS_PER_LINE: f32 = 40.0;
+
 /// Plockar ut allt ritbart ur världen. Det här är gränssnittet mellan ECS
 /// och GPU – renderaren ser aldrig en `World`.
 pub fn build_render_list(world: &mut World, aspect: f32, assets: &Assets) -> RenderList {
@@ -556,18 +583,7 @@ pub fn build_render_list_with_view(
 ) -> RenderList {
     let mut list = RenderList::default();
 
-    // Högst `priority` vinner; vid lika den första frågan ger, som innan prioriteten fanns.
-    let camera = {
-        let mut query = world.query::<(&Camera, &GlobalTransform)>();
-        query
-            .iter(world)
-            .fold(None, |best: Option<(Camera, GlobalTransform)>, (camera, global)| {
-                match best {
-                    Some((b, _)) if b.priority >= camera.priority => best,
-                    _ => Some((*camera, *global)),
-                }
-            })
-    };
+    let camera = active_camera(world).map(|(_, camera, global)| (camera, global));
 
     match (view_override, camera) {
         (Some((view_proj, _)), _) => list.view_proj = view_proj,

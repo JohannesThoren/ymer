@@ -328,6 +328,10 @@ size `[120, 10]`, background `#00000080`, radius 2.
 | `key_pressed` | `(code: u32) -> u32` | 1 if the key went down this frame (no auto-repeat), else 0. |
 | `mouse_position` | `(out_ptr: u32)` | Writes two little-endian `f32` (x, y in window pixels) at `out_ptr`. A pointer outside the module's memory traps. |
 | `mouse_down` | `(button: u32) -> u32` | 1 if the button is held down. 0 left, 1 right, 2 middle, 3 back, 4 forward. |
+| `mouse_pressed` | `(button: u32) -> u32` | 1 if the button went down this frame, else 0. Same codes as `mouse_down`. |
+| `mouse_wheel` | `(out_ptr: u32)` | Writes two `f32` (x, y): the wheel since the previous frame in lines (one notch = 1; pixel deltas from touchpads count 40 px per line). Positive y is the wheel turned up (away from the user), positive x is right. |
+| `ui_has_pointer` | `() -> u32` | 1 if the pointer is over a UI node that takes clicks (the module's UI or the engine's console), else 0. Check it before reacting to clicks in the world. Headless: 0. |
+| `screen_to_world` | `(x: f32, y: f32, out_ptr: u32) -> u32` | The world point under window pixel `(x, y)` (the unit of `mouse_position`). See "Pointer in the world". |
 | `storage_read` | `(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32` | Reads the value stored under a key. See "Storage". |
 | `storage_write` | `(key_ptr: u32, key_len: u32, val_ptr: u32, val_len: u32) -> i32` | Stores a value under a key, replacing any earlier one. See "Storage". |
 | `storage_remove` | `(key_ptr: u32, key_len: u32) -> i32` | Removes a key. See "Storage". |
@@ -403,6 +407,22 @@ lists `levels/lava.json` too).
 `out_cap = 0` is a size query, as for `storage_read`. Bytes copied in either direction cost fuel
 (1 per byte); a pointer range outside the module's memory traps. A host without files (a
 `GameModule` with no host set) answers `-1`, `0` and an empty list.
+
+### Pointer in the world
+
+E-14, additive. `screen_to_world` goes through the active camera, the one that is drawn (highest
+`priority`, see "Camera"), with the camera's transform taken from its `Transform` and its
+parents' at the start of the frame (so a camera moved since the last drawn frame counts where it
+is now). It writes three `f32` (x, y, z) at `out_ptr` and returns 1: the point where the line
+through the pixel meets the plane z = 0, which for a 2D game (an orthographic camera looking
+along -z) is the world x, y under the pixel. If that line is parallel to the plane, the point on
+the near plane is written. It returns 0 and writes nothing when there is no camera, the window
+has no size yet (headless runs without `ymer_core::Screen`), or `x`/`y` is not finite. The
+aspect ratio is the window's (`Screen`). Like the other input imports the answer is part of the
+frame snapshot. A pointer range outside the module's memory traps.
+
+Guest side: `guest::mouse_pressed`, `guest::mouse_wheel`, `guest::ui_has_pointer`,
+`guest::screen_to_world`.
 
 ### Launch arguments, wall clock and platform
 

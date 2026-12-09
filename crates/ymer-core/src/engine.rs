@@ -118,6 +118,8 @@ pub struct Input {
     mouse_released: BTreeSet<String>,
     /// Tecken som skrevs den här framen, färdigtolkade av fönstersystemet (en svensk å är en å).
     typed: String,
+    /// Mushjulet den här framen i rader (ett hack = 1); positivt y är hjulet uppåt.
+    wheel: Vec2,
 }
 
 impl Input {
@@ -208,8 +210,20 @@ impl Input {
         self.mouse_position = position;
     }
 
+    /// Lägger till en hjulrörelse (i rader; positivt y är hjulet uppåt, bort från
+    /// användaren). Anropas av fönstersystemet; summeras tills `end_frame`.
+    pub fn add_wheel(&mut self, lines: Vec2) {
+        self.wheel += lines;
+    }
+
+    /// Mushjulet sedan förra framen, i rader.
+    pub fn wheel(&self) -> Vec2 {
+        self.wheel
+    }
+
     /// Körs sist varje frame: engångshändelserna gäller bara en frame.
     pub fn end_frame(&mut self) {
+        self.wheel = Vec2::ZERO;
         self.pressed.clear();
         self.released.clear();
         self.mouse_pressed.clear();

@@ -322,6 +322,61 @@ struct FrameHost {
     launch: Arc<LaunchArgs>,
     /// E-18: väggklockan vid bildrutans början.
     unix_seconds: u64,
+    /// E-14: pekaren var över en UI-nod som tar klick (`DocumentFocus`).
+    ui_pointer: bool,
+    /// E-14: den aktiva kamerans vy, om det finns en kamera och en fönsterstorlek.
+    view: Option<ScreenView>,
+}
+
+/// E-14: det `screen_to_world` behöver: inversen av kamerans vy-projektion och fönstrets
+/// storlek i pixlar.
+#[derive(Clone, Copy)]
+struct ScreenView {
+    inverse: ymer_core::Mat4,
+    size: ymer_core::Vec2,
+}
+
+impl ScreenView {
+    /// Den aktiva kameran (samma val som ritningen) med transformen räknad ur `Transform`-
+    /// kedjan, så att en kamera som flyttats sedan förra ritningen räknas där den är nu.
+    fn of(world: &mut World) -> Option<ScreenView> {
+        let size = world.get_resource::<ymer_core::Screen>()?.size;
+        if !(size.x > 0.0 && size.y > 0.0) {
+            return None;
+        }
+        let (entity, camera, _) = crate::active_camera(world)?;
+        let mut camera_world = ymer_core::Mat4::IDENTITY;
+        let mut cursor = Some(entity);
+        // Föräldrakedjan är cykelfri (E-9), gränsen är bara ett skydd.
+        for _ in 0..4096 {
+            let Some(e) = cursor else { break };
+            let Some(t) = world.get::<Transform>(e) else {
+                break;
+            };
+            camera_world = t.matrix() * camera_world;
+            cursor = world.get::<ChildOf>(e).map(|c| c.0);
+        }
+        let view_proj = camera.projection(size.x / size.y) * camera_world.inverse();
+        let inverse = view_proj.inverse();
+        inverse.is_finite().then_some(ScreenView { inverse, size })
+    }
+
+    /// Där linjen genom pixeln möter planet z = 0; punkten på närplanet om linjen är
+    /// parallell med planet.
+    fn to_world(&self, x: f32, y: f32) -> Option<[f32; 3]> {
+        use ymer_core::Vec3;
+        let ndc_x = 2.0 * x / self.size.x - 1.0;
+        let ndc_y = 1.0 - 2.0 * y / self.size.y;
+        let near = self.inverse.project_point3(Vec3::new(ndc_x, ndc_y, 0.0));
+        let far = self.inverse.project_point3(Vec3::new(ndc_x, ndc_y, 1.0));
+        let dir = far - near;
+        let point = if dir.z.abs() > 1e-6 * dir.length() {
+            near + dir * (-near.z / dir.z)
+        } else {
+            near
+        };
+        point.is_finite().then(|| point.to_array())
+    }
 }
 
 impl FrameHost {
@@ -416,6 +471,21 @@ impl HostApi for FrameHost {
     }
     fn mouse_down(&self, button: u32) -> bool {
         keys::mouse_button_name(button).is_some_and(|b| self.input.mouse_is_down(b))
+    }
+    fn mouse_pressed(&self, button: u32) -> bool {
+        keys::mouse_button_name(button).is_some_and(|b| self.input.mouse_just_pressed(b))
+    }
+    fn mouse_wheel(&self) -> [f32; 2] {
+        self.input.wheel().to_array()
+    }
+    fn ui_has_pointer(&self) -> bool {
+        self.ui_pointer
+    }
+    fn screen_to_world(&self, x: f32, y: f32) -> Option<[f32; 3]> {
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        self.view.as_ref()?.to_world(x, y)
     }
 }
 
@@ -884,6 +954,11 @@ impl GameRuntime {
         let unix_seconds = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
+        let ui_pointer = self
+            .world
+            .get_resource::<crate::doc_host::DocumentFocus>()
+            .is_some_and(|f| f.pointer_over);
+        let view = ScreenView::of(&mut self.world);
         let host = |key_prefix: Option<String>| FrameHost {
             time,
             delta: dt,
@@ -895,6 +970,8 @@ impl GameRuntime {
             textures: Arc::clone(&textures),
             launch: Arc::clone(&self.launch),
             unix_seconds,
+            ui_pointer,
+            view,
         };
         self.ids.prune(&self.world);
         self.module.set_host(Box::new(host(None)));
