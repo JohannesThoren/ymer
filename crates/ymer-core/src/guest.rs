@@ -21,6 +21,7 @@ use std::cell::RefCell;
 
 pub mod ui;
 pub use ui::{Anchor, Ui, UiCtx, UiNode};
+pub mod assets;
 pub mod storage;
 
 // ------------------------------------------------------------------ typer
@@ -1122,6 +1123,13 @@ mod host {
         pub fn ymer_storage_write(key_ptr: u32, key_len: u32, val_ptr: u32, val_len: u32) -> i32;
         #[link_name = "storage_remove"]
         pub fn ymer_storage_remove(key_ptr: u32, key_len: u32) -> i32;
+        #[link_name = "asset_read"]
+        pub fn ymer_asset_read(path_ptr: u32, path_len: u32, out_ptr: u32, out_cap: u32) -> i32;
+        #[link_name = "asset_exists"]
+        pub fn ymer_asset_exists(path_ptr: u32, path_len: u32) -> i32;
+        #[link_name = "asset_list"]
+        pub fn ymer_asset_list(prefix_ptr: u32, prefix_len: u32, out_ptr: u32, out_cap: u32)
+        -> i32;
     }
 }
 
@@ -1233,6 +1241,8 @@ pub mod test_host {
         pub mouse_buttons: Vec<MouseButton>,
         /// Värdens lagring (`guest::storage`), nyckel till värde.
         pub storage: std::collections::BTreeMap<String, Vec<u8>>,
+        /// Spelets filer (`guest::assets`), sökväg till innehåll.
+        pub assets: std::collections::BTreeMap<String, Vec<u8>>,
         next_random: usize,
     }
 
@@ -1290,6 +1300,72 @@ pub mod test_host {
             return -3;
         }
         HOST.with(|h| i32::from(h.borrow_mut().storage.remove(key).is_some()))
+    }
+
+    /// Som värdens `asset_read`: längd, -1 saknas, -2 för litet, -3 ogiltig sökväg.
+    pub(super) fn asset_read(path: &str, out: &mut [u8]) -> i32 {
+        if !valid_path(path, false) {
+            return -3;
+        }
+        with(|h| match h.assets.get(path) {
+            None => -1,
+            Some(v) => copy_out(v, out),
+        })
+    }
+
+    pub(super) fn asset_exists(path: &str) -> i32 {
+        if !valid_path(path, false) {
+            return -3;
+        }
+        with(|h| i32::from(h.assets.contains_key(path)))
+    }
+
+    /// Nollavslutade namn, sorterade (som värdens `asset_list`).
+    pub(super) fn asset_list(prefix: &str, out: &mut [u8]) -> i32 {
+        if !valid_path(prefix, true) {
+            return -3;
+        }
+        let blob: Vec<u8> = with(|h| {
+            h.assets
+                .keys()
+                .filter(|k| k.starts_with(prefix))
+                .flat_map(|k| k.bytes().chain([0]))
+                .collect()
+        });
+        copy_out(&blob, out)
+    }
+
+    fn copy_out(v: &[u8], out: &mut [u8]) -> i32 {
+        if out.is_empty() {
+            v.len() as i32
+        } else if v.len() > out.len() {
+            -2
+        } else {
+            out[..v.len()].copy_from_slice(v);
+            v.len() as i32
+        }
+    }
+
+    /// Samma regler som `ymer_script::valid_asset_path`.
+    fn valid_path(path: &str, prefix: bool) -> bool {
+        if path.len() > 256 {
+            return false;
+        }
+        let body = if prefix {
+            if path.is_empty() {
+                return true;
+            }
+            path.strip_suffix('/').unwrap_or(path)
+        } else {
+            path
+        };
+        !body.is_empty()
+            && !body
+                .chars()
+                .any(|c| c == '\\' || c == ':' || c.is_control())
+            && body
+                .split('/')
+                .all(|p| !p.is_empty() && p != "." && p != "..")
     }
 
     fn valid_key(key: &str) -> bool {

@@ -1,4 +1,4 @@
-# Module ABI v1 (host imports v2, storage)
+# Module ABI v1 (host imports v2, storage, game files)
 
 How the runtime (`GameRuntime`) talks to a game module: Rust compiled to
 `wasm32-unknown-unknown`. The runtime owns the world; the module owns the rules.
@@ -311,6 +311,9 @@ size `[120, 10]`, background `#00000080`, radius 2.
 | `storage_read` | `(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32` | Reads the value stored under a key. See "Storage". |
 | `storage_write` | `(key_ptr: u32, key_len: u32, val_ptr: u32, val_len: u32) -> i32` | Stores a value under a key, replacing any earlier one. See "Storage". |
 | `storage_remove` | `(key_ptr: u32, key_len: u32) -> i32` | Removes a key. See "Storage". |
+| `asset_read` | `(path_ptr: u32, path_len: u32, out_ptr: u32, out_cap: u32) -> i32` | Reads a file of the game (mods on top). See "Game files". |
+| `asset_exists` | `(path_ptr: u32, path_len: u32) -> i32` | 1 if the file exists, 0 if not. See "Game files". |
+| `asset_list` | `(prefix_ptr: u32, prefix_len: u32, out_ptr: u32, out_cap: u32) -> i32` | The files whose path starts with a prefix. See "Game files". |
 
 `GameRuntime::step(dt)` advances the `Time` resource by `dt` itself, then takes the snapshot, so
 `time_seconds` includes the current frame's `dt`. A host that ticks `Time` from the wall clock
@@ -349,6 +352,33 @@ allocate that many bytes and read again. The value can change between the two ca
 module itself wrote in between; calls within one system run are not interleaved with the host.
 Lengths are checked before any byte is copied (a key over 128 bytes gives `-3`, a value over 1 MiB gives `-4`), and the bytes copied cost fuel (1 per byte). A pointer range outside the module's memory traps, as for `mouse_position`. Writes take effect
 at once; the host does not buffer them until the end of the frame.
+
+### Game files
+
+Read-only access to the game's own files (E-2), for data a module loads itself: levels,
+tables, dialogue. Additive: `ymer_abi_version` stays `1`. The files are the game's
+`AssetSource` (the `.pak` or the game directory) with active mods on top, so a mod that
+replaces a file is what the module reads. Host side: `HostApi::asset_read`/`asset_exists`/
+`asset_list`, answered by `GameRuntime` from `GameRuntime::source()`; mod modules see the same
+files. Guest side: `ymer_core::guest::assets::{read, read_to_string, exists, list}`.
+
+Paths are relative, use `/`, and are 1 to 256 bytes of UTF-8 with no empty part, no `.` or
+`..` part, and no `\`, `:` or control characters (`levels/1.json`, not `./levels/1.json`,
+`/levels/1.json` or `levels//1.json`). The `asset_list` prefix is a plain string prefix: it may
+be empty (every file) and may end with `/` (`levels/` lists that folder and below; `levels/l`
+lists `levels/lava.json` too).
+
+| Code | Meaning |
+|---|---|
+| `>= 0` | `asset_read`: the file's size, written to `out_ptr`. `asset_exists`: 1 or 0. `asset_list`: the number of bytes written: the matching paths, sorted and without duplicates, each followed by a NUL byte. |
+| `-1` | `asset_read` only: no such file. |
+| `-2` | `asset_read`, `asset_list`: larger than `out_cap`; nothing was written. |
+| `-3` | Invalid path or prefix (also one that is not UTF-8 or longer than 256 bytes; checked before any copy). |
+| `-4` | `asset_read` only: the file is larger than 64 MiB. |
+
+`out_cap = 0` is a size query, as for `storage_read`. Bytes copied in either direction cost fuel
+(1 per byte); a pointer range outside the module's memory traps. A host without files (a
+`GameModule` with no host set) answers `-1`, `0` and an empty list.
 
 A module may declare one linear memory, at most 4 tables of at most 100000 elements in total
 each, and is instantiated once; more is refused at load.

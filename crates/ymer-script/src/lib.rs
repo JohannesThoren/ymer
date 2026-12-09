@@ -15,5 +15,5 @@ pub use description::{
     ComponentDesc, Description, FieldDesc, FieldType, QueryDesc, Scalar, SystemDesc,
 };
 pub use engine_components::{ENGINE_COMPONENT_FLAG, engine_component_index, engine_components};
-pub use host::{HostApi, StorageFault};
+pub use host::{HostApi, MAX_ASSET_PATH_BYTES, StorageFault, valid_asset_path};
 pub use module::{Command, GameModule, Limits, LogMessage, SystemOutput, UiInput, encode_ui_input};

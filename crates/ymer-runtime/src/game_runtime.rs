@@ -313,6 +313,8 @@ struct FrameHost {
     storage: SharedStorage,
     /// Prepended to every storage key: a mod module's keys live under `mod.<id>.`.
     key_prefix: Option<String>,
+    /// E-2: spelets filer (mods ovanpå), skrivskyddat.
+    source: Arc<dyn AssetSource>,
 }
 
 impl FrameHost {
@@ -334,6 +336,18 @@ fn storage_lock(storage: &SharedStorage) -> std::sync::MutexGuard<'_, Box<dyn St
 }
 
 impl HostApi for FrameHost {
+    fn asset_read(&self, path: &str) -> Option<Vec<u8>> {
+        self.source.read(path).ok()
+    }
+    fn asset_exists(&self, path: &str) -> bool {
+        self.source.exists(path)
+    }
+    fn asset_list(&self, prefix: &str) -> Vec<String> {
+        // `AssetSource::list` tar en katalog för lösa filer; listan filtreras på hela
+        // strängprefixet av importen.
+        let dir = prefix.rfind('/').map_or("", |i| &prefix[..=i]);
+        self.source.list(dir, "")
+    }
     fn storage_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageFault> {
         storage_lock(&self.storage)
             .read(&self.key(key))
@@ -830,6 +844,7 @@ impl GameRuntime {
             rng: Arc::clone(&self.rng),
             storage: Arc::clone(&self.storage),
             key_prefix,
+            source: Arc::clone(&self.source),
         };
         self.ids.prune(&self.world);
         self.module.set_host(Box::new(host(None)));

@@ -71,6 +71,50 @@ pub trait HostApi: Send {
     fn storage_remove(&mut self, _key: &str) -> Result<bool, StorageFault> {
         Err(StorageFault::Io)
     }
+    /// E-2: filen `path` ur spelets filer (mods ovanpå); `None` om den saknas. Sökvägen är
+    /// redan kontrollerad med [`valid_asset_path`]. Standard: inga filer.
+    fn asset_read(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+    /// Finns filen `path`?
+    fn asset_exists(&self, _path: &str) -> bool {
+        false
+    }
+    /// Alla filer vars sökväg börjar med `prefix` (en strängprefix, tom = alla). Ordningen
+    /// spelar ingen roll; importen sorterar och tar bort dubbletter.
+    fn asset_list(&self, _prefix: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// Längsta sökväg som `asset_*`-importerna tar emot, i bytes.
+pub const MAX_ASSET_PATH_BYTES: usize = 256;
+
+/// Sökvägsreglerna för `asset_read`, `asset_exists` och `asset_list` (se `docs/abi.md`):
+/// relativ, `/` som separator, 1 till 256 bytes UTF-8, inga tomma delar, inga `.` eller `..`,
+/// inga `\`, `:` eller styrtecken. Med `prefix` (för `asset_list`) får den vara tom eller
+/// sluta med `/`.
+pub fn valid_asset_path(path: &str, prefix: bool) -> bool {
+    if path.len() > MAX_ASSET_PATH_BYTES {
+        return false;
+    }
+    let body = if prefix {
+        if path.is_empty() {
+            return true;
+        }
+        path.strip_suffix('/').unwrap_or(path)
+    } else {
+        path
+    };
+    if body.is_empty()
+        || body
+            .chars()
+            .any(|c| c == '\\' || c == ':' || c.is_control())
+    {
+        return false;
+    }
+    body.split('/')
+        .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 /// Värden en modul får innan någon har satt en egen.

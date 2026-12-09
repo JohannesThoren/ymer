@@ -223,6 +223,7 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
             },
         )?;
         link_storage(linker)?;
+        link_assets(linker)?;
         Ok(())
     })();
     r.map_err(|e| wt(e, "linker"))
@@ -340,6 +341,120 @@ fn link_storage(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
                 Ok(existed) => i32::from(existed),
                 Err(fault) => fault.code(),
             })
+        },
+    )?;
+    Ok(())
+}
+
+/// Största fil som `asset_read` lämnar ut (-4 över det).
+const MAX_ASSET_BYTES: usize = 64 * 1024 * 1024;
+
+/// Sökvägen från modulen, eller `None` om den bryter mot reglerna (-3, ingen trap).
+fn guest_asset_path(
+    c: &mut Caller<'_, Host>,
+    ptr: u32,
+    len: u32,
+    prefix: bool,
+    what: &str,
+) -> wasmtime::Result<Option<String>> {
+    // Längden kontrolleras före kopieringen.
+    if len as usize > crate::host::MAX_ASSET_PATH_BYTES {
+        return Ok(None);
+    }
+    let Ok(path) = String::from_utf8(guest_bytes(c, ptr, len, what)?) else {
+        return Ok(None);
+    };
+    Ok(crate::host::valid_asset_path(&path, prefix).then_some(path))
+}
+
+/// Skriver `bytes` till `out` med samma konvention som `storage_read`: `cap == 0` är en
+/// storleksfråga, för litet ger -2 och inget skrivs, annars antalet bytes.
+fn write_out(
+    c: &mut Caller<'_, Host>,
+    bytes: &[u8],
+    out: u32,
+    cap: u32,
+    what: &str,
+) -> wasmtime::Result<i32> {
+    const TOO_SMALL: i32 = -2;
+    let Ok(len) = i32::try_from(bytes.len()) else {
+        return Ok(-4);
+    };
+    if cap == 0 {
+        return Ok(len);
+    }
+    if bytes.len() > cap as usize {
+        return Ok(TOO_SMALL);
+    }
+    let Some(Extern::Memory(m)) = c.get_export("memory") else {
+        return Err(wasmtime::Error::msg(format!(
+            "{what}: modulen saknar memory"
+        )));
+    };
+    charge_copy(c, bytes.len())?;
+    let start = out as usize;
+    match m
+        .data_mut(&mut *c)
+        .get_mut(start..start.saturating_add(bytes.len()))
+    {
+        Some(dst) => {
+            dst.copy_from_slice(bytes);
+            Ok(len)
+        }
+        None => Err(wasmtime::Error::msg(format!(
+            "{what}: pekaren {out} ligger utanför modulens minne"
+        ))),
+    }
+}
+
+/// ABI-tillägg E-2: `asset_read`, `asset_exists`, `asset_list` (se `docs/abi.md`).
+fn link_assets(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    const MISSING: i32 = -1;
+    const INVALID: i32 = -3;
+    const TOO_LARGE: i32 = -4;
+    linker.func_wrap(
+        "ymer",
+        "asset_read",
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+            let Some(path) = guest_asset_path(&mut c, pp, pl, false, "asset_read")? else {
+                return Ok(INVALID);
+            };
+            let Some(bytes) = c.data().api.asset_read(&path) else {
+                return Ok(MISSING);
+            };
+            if bytes.len() > MAX_ASSET_BYTES {
+                return Ok(TOO_LARGE);
+            }
+            write_out(&mut c, &bytes, out, cap, "asset_read")
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "asset_exists",
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32| -> wasmtime::Result<i32> {
+            let Some(path) = guest_asset_path(&mut c, pp, pl, false, "asset_exists")? else {
+                return Ok(INVALID);
+            };
+            Ok(i32::from(c.data().api.asset_exists(&path)))
+        },
+    )?;
+    linker.func_wrap(
+        "ymer",
+        "asset_list",
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+            let Some(prefix) = guest_asset_path(&mut c, pp, pl, true, "asset_list")? else {
+                return Ok(INVALID);
+            };
+            let mut names = c.data().api.asset_list(&prefix);
+            names.retain(|n| n.starts_with(&prefix));
+            names.sort();
+            names.dedup();
+            let mut blob = Vec::new();
+            for name in names {
+                blob.extend_from_slice(name.as_bytes());
+                blob.push(0);
+            }
+            write_out(&mut c, &blob, out, cap, "asset_list")
         },
     )?;
     Ok(())
