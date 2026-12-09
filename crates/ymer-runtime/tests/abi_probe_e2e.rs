@@ -307,3 +307,42 @@ fn the_mod_list_digest_and_choice_work_in_real_wasm() {
     let b_now = rt.mod_catalog().into_iter().find(|m| m.id == "b").unwrap();
     assert!(!b_now.enabled);
 }
+
+#[test]
+fn collision_queries_work_in_real_wasm() {
+    let mut files = HashMap::new();
+    files.insert(
+        "game.ron".to_string(),
+        br#"GameManifest(format: 1, name: "probe", module: "game.wasm", start_scene: "main.scene")"#.to_vec(),
+    );
+    files.insert("main.scene".to_string(), b"(entities: [])".to_vec());
+    files.insert("game.wasm".to_string(), probe_wasm());
+    let mut rt = GameRuntime::load(Arc::new(MemSource(files))).unwrap();
+    rt.step(0.1).unwrap(); // the wall and the Phys entity are spawned
+    rt.step(0.1).unwrap(); // this frame's snapshot holds the wall
+    let mut q = rt.world_mut().query::<&DynamicComponent>();
+    let v = match q
+        .iter(rt.world())
+        .find_map(|dc| dc.get("Phys"))
+        .and_then(|c| c.get("v"))
+    {
+        Some(DynamicValue::I32s(v)) => v.clone(),
+        other => panic!("{other:?}"),
+    };
+    let mut walls = rt
+        .world_mut()
+        .query_filtered::<Entity, With<ymer_core::Collider>>();
+    let wall = walls.single(rt.world()).unwrap();
+    let wall_id = rt.entity_id(wall) as i32;
+    assert_eq!((v[0], v[1]), (1, wall_id), "overlap");
+    assert_eq!(
+        (v[2], v[3]),
+        (wall_id, 900),
+        "raycast to the wall's face at x = 9"
+    );
+    assert_eq!(
+        (v[4], v[5]),
+        (850, ymer_script::CONTACT_RIGHT as i32),
+        "move_aabb stops flush"
+    );
+}

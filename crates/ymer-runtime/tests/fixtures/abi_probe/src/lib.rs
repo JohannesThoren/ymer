@@ -20,6 +20,7 @@ thread_local! {
     static NET: Cell<[i32; 8]> = const { Cell::new([0; 8]) };
     static PINGED: Cell<bool> = const { Cell::new(false) };
     static MODS_SPAWNED: Cell<bool> = const { Cell::new(false) };
+    static PHYS_SPAWNED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn init(m: &mut ModuleBuilder) {
@@ -198,6 +199,49 @@ fn init(m: &mut ModuleBuilder) {
             },
         ];
         let f = rows.field("Mods", "v");
+        for (i, v) in slots.into_iter().enumerate() {
+            rows.set_i32_at(0, f, i, v);
+        }
+    });
+
+    // E-15: a wall (static collider at x = 10, half 1) and a `Phys` entity whose slots hold
+    // overlap count, its first id, raycast id and distance x 100, move_aabb x x 100 and contacts.
+    m.component("Phys", &[("v", FieldType::I32s(6))], "{}");
+    m.system(6, "phys", &["Phys"], &["Phys"], |_, rows| {
+        if rows.is_empty() {
+            if !PHYS_SPAWNED.with(|s| s.replace(true)) {
+                rows.spawn(&[("Phys", &[])]).unwrap();
+                rows.spawn(&[
+                    (
+                        "Transform",
+                        &[
+                            ("translation", Value::F32s(vec![10.0, 0.0, 0.0])),
+                            ("rotation", Value::F32s(vec![0.0, 0.0, 0.0, 1.0])),
+                            ("scale", Value::F32s(vec![1.0, 1.0, 1.0])),
+                        ],
+                    ),
+                    (
+                        "Collider",
+                        &[("half_extents", Value::F32s(vec![1.0, 1.0, 1.0]))],
+                    ),
+                ])
+                .unwrap();
+            }
+            return;
+        }
+        use guest::physics;
+        let hits = physics::overlap_aabb((10.0, 0.0), (0.5, 0.5));
+        let ray = physics::raycast((0.0, 0.0), (1.0, 0.0), 100.0);
+        let moved = physics::move_aabb((0.0, 0.0), (0.5, 0.5), (20.0, 0.0));
+        let slots = [
+            hits.len() as i32,
+            hits.first().map_or(-1, |id| *id as i32),
+            ray.map_or(-1, |h| h.entity as i32),
+            ray.map_or(-1, |h| (h.distance * 100.0) as i32),
+            moved.map_or(-1, |((x, _), _)| (x * 100.0) as i32),
+            moved.map_or(-1, |(_, c)| c as i32),
+        ];
+        let f = rows.field("Phys", "v");
         for (i, v) in slots.into_iter().enumerate() {
             rows.set_i32_at(0, f, i, v);
         }
