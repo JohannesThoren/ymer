@@ -1,0 +1,20 @@
+[package]
+name = "abi_probe"
+version = "0.1.0"
+edition = "2024"
+description = "Test module for the E-6 to E-9 ABI features, built to wasm32 by tests/abi_probe_e2e.rs."
+publish = false
+
+# Standalone package: built for wasm32 by itself, not part of the engine workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ymer-core = { path = "../../../../ymer-core", default-features = false, features = ["guest"] }
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+strip = true
