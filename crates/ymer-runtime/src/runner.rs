@@ -11,7 +11,9 @@ use ymer_pak::{LooseFiles, PakArchive};
 use ymer_render::{Assets, Renderer};
 
 use crate::manifest::{GameManifest, MANIFEST_FILE};
-use crate::mods::{OverlayAssets, load_mods, protected_paths};
+use crate::mods::{
+    FileModChoices, ModInfo, ModSettings, OverlayAssets, load_mods, protected_paths,
+};
 
 /// Arkivet som letas upp bredvid exe:n när inget argument ges.
 pub const DEFAULT_ARCHIVE: &str = "game.pak";
@@ -96,6 +98,80 @@ pub fn apply_mods_packs(
     log::info!("{} mod(s) loaded: {}", ids.len(), ids.join(", "));
     let overlay = OverlayAssets::new(base, packs.clone(), &protected_paths(&manifest));
     Ok((Arc::new(overlay), packs))
+}
+
+/// E-17: mods som runnern förbereder för ett spel. `packs` är de som laddas (skicka dem till
+/// `GameRuntime::load_with_mods`), `catalog` är alla som hittades i `mods/` (även avstängda;
+/// ge den till `GameRuntime::set_mod_catalog`) och `choices` sparar modulens
+/// `mods_set_enabled` (ge den till `GameRuntime::set_mod_choices`).
+pub struct ModSetup {
+    pub source: Arc<dyn AssetSource>,
+    pub packs: Vec<ModPack>,
+    pub catalog: Vec<ModInfo>,
+    /// `None` med `--no-mods`.
+    pub choices: Option<FileModChoices>,
+}
+
+/// E-17: filen där spelarens val av mods för spelet `game_name` sparas: `saves/<spelets namn>.mods.json`
+/// bredvid runnern (samma namnregel som lagringsmappen `saves/<spelets namn>/`).
+pub fn mod_settings_path(exe_dir: &Path, game_name: &str) -> PathBuf {
+    let storage = crate::storage::FileStorage::for_game(exe_dir.join(SAVES_DIR), game_name)
+        .expect("for_game never fails");
+    let dir = storage
+        .root()
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    exe_dir.join(SAVES_DIR).join(format!("{dir}.mods.json"))
+}
+
+/// Som [`apply_mods_packs`], men hoppar över mods som spelaren har stängt av (E-17,
+/// [`mod_settings_path`]) och listar alla mods i `catalog`. Med `no_mods` laddas, listas och
+/// sparas inget.
+pub fn prepare_mods(base: Arc<dyn AssetSource>, exe_dir: &Path, no_mods: bool) -> Result<ModSetup> {
+    if no_mods {
+        log::info!("mods disabled (--no-mods)");
+        return Ok(ModSetup {
+            source: base,
+            packs: Vec::new(),
+            catalog: Vec::new(),
+            choices: None,
+        });
+    }
+    let text = base
+        .read_to_string(MANIFEST_FILE)
+        .with_context(|| format!("could not read {MANIFEST_FILE}"))?;
+    let manifest = GameManifest::from_ron(&text)?;
+    let choices = FileModChoices::open(mod_settings_path(exe_dir, &manifest.name));
+    let settings: &ModSettings = choices.settings();
+    let mut catalog = Vec::new();
+    let mut packs = Vec::new();
+    for pack in load_mods(exe_dir, &manifest.name) {
+        let on = settings.is_enabled(&pack.manifest.id);
+        catalog.push(ModInfo::of(&pack, on));
+        if on {
+            packs.push(pack);
+        } else {
+            log::info!("mod {} is turned off", pack.manifest.id);
+        }
+    }
+    let source: Arc<dyn AssetSource> = if packs.is_empty() {
+        base
+    } else {
+        let ids: Vec<&str> = packs.iter().map(|p| p.manifest.id.as_str()).collect();
+        log::info!("{} mod(s) loaded: {}", ids.len(), ids.join(", "));
+        Arc::new(OverlayAssets::new(
+            base,
+            packs.clone(),
+            &protected_paths(&manifest),
+        ))
+    };
+    Ok(ModSetup {
+        source,
+        packs,
+        catalog,
+        choices: Some(choices),
+    })
 }
 
 /// Läser alla PNG-texturer och `.glb`-modeller i `source` in i renderaren. Mesh- och

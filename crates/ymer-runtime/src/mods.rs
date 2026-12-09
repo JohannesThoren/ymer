@@ -86,6 +86,188 @@ impl AssetSource for OverlayAssets {
     }
 }
 
+/// E-17: ett mod som modulen ser genom `mods_list`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModInfo {
+    pub id: String,
+    pub version: String,
+    /// [`ModPack::digest`].
+    pub digest: [u8; 32],
+    /// Laddat i den här körningen (filerna ligger ovanpå spelets, modulen körs).
+    pub active: bool,
+    /// Valet för nästa laddning (`mods_set_enabled`); från början lika med `active`.
+    pub enabled: bool,
+}
+
+impl ModInfo {
+    /// Ett mod ur paketet; `enabled` blir `active`.
+    pub fn of(pack: &ModPack, active: bool) -> ModInfo {
+        ModInfo {
+            id: pack.manifest.id.clone(),
+            version: pack.manifest.version.clone(),
+            digest: pack.digest(),
+            active,
+            enabled: active,
+        }
+    }
+}
+
+/// E-17: antalet aktiva mods och SHA-256 över dem i id-ordning: för varje mod id:ts längd
+/// (`u64` little-endian), id:t och modets [`ModPack::digest`]. Ordningen i `mods` (och därmed
+/// filsystemets) spelar ingen roll; inaktiva mods räknas inte. Inga aktiva mods ger SHA-256
+/// av ingenting.
+pub fn mods_digest(mods: &[ModInfo]) -> (u32, [u8; 32]) {
+    use sha2::{Digest, Sha256};
+    let mut active: Vec<&ModInfo> = mods.iter().filter(|m| m.active).collect();
+    active.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut h = Sha256::new();
+    for m in &active {
+        h.update((m.id.len() as u64).to_le_bytes());
+        h.update(m.id.as_bytes());
+        h.update(m.digest);
+    }
+    (active.len() as u32, h.finalize().into())
+}
+
+/// E-17: svaret på `mods_list`: en JSON-lista sorterad efter id med `id`, `version`,
+/// `digest` (64 hexsiffror, gemener), `active` och `enabled`.
+pub fn mods_list_json(mods: &[ModInfo]) -> String {
+    let mut sorted: Vec<&ModInfo> = mods.iter().collect();
+    sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    let list: Vec<serde_json::Value> = sorted
+        .into_iter()
+        .map(|m| {
+            let digest: String = m.digest.iter().map(|b| format!("{b:02x}")).collect();
+            serde_json::json!({
+                "id": m.id,
+                "version": m.version,
+                "digest": digest,
+                "active": m.active,
+                "enabled": m.enabled,
+            })
+        })
+        .collect();
+    serde_json::Value::Array(list).to_string()
+}
+
+/// E-17: var valet från `mods_set_enabled` sparas. Runnern använder [`FileModChoices`];
+/// `GameRuntime` har [`MemoryModChoices`] tills värden sätter en annan.
+pub trait ModChoices: Send {
+    /// Sparar att modet `id` ska (eller inte ska) laddas nästa gång.
+    fn set_enabled(&mut self, id: &str, on: bool) -> Result<(), String>;
+}
+
+/// Val som bara hålls i minnet (inget överlever processen).
+#[derive(Clone, Debug, Default)]
+pub struct MemoryModChoices {
+    pub settings: ModSettings,
+}
+
+impl ModChoices for MemoryModChoices {
+    fn set_enabled(&mut self, id: &str, on: bool) -> Result<(), String> {
+        self.settings.set_enabled(id, on);
+        Ok(())
+    }
+}
+
+/// E-17: vilka mods spelaren har stängt av. Ett mod som inte nämns är på, så ett nytt mod i
+/// `mods/` laddas utan att någon behöver slå på det.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModSettings {
+    #[serde(default)]
+    pub disabled: BTreeSet<String>,
+}
+
+impl ModSettings {
+    pub fn is_enabled(&self, id: &str) -> bool {
+        !self.disabled.contains(id)
+    }
+
+    pub fn set_enabled(&mut self, id: &str, on: bool) {
+        if on {
+            self.disabled.remove(id);
+        } else {
+            self.disabled.insert(id.to_string());
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod settings_file {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    impl ModSettings {
+        /// Läser inställningarna; en fil som saknas ger standard (allt på), en trasig fil
+        /// loggas och ger också standard.
+        pub fn load(path: &Path) -> ModSettings {
+            match std::fs::read(path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+                    log::error!("{}: ignored, not mod settings: {err}", path.display());
+                    ModSettings::default()
+                }),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => ModSettings::default(),
+                Err(err) => {
+                    log::error!("{}: ignored: {err}", path.display());
+                    ModSettings::default()
+                }
+            }
+        }
+
+        /// Skriver inställningarna atomiskt (temporär fil, sedan namnbyte); mappen skapas.
+        pub fn save(&self, path: &Path) -> std::io::Result<()> {
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir)?;
+            }
+            let json = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, path))
+        }
+    }
+
+    /// E-17: runnerns val, sparat i en fil (`saves/<spel>.mods.json`) vid varje ändring.
+    #[derive(Debug)]
+    pub struct FileModChoices {
+        path: PathBuf,
+        settings: ModSettings,
+    }
+
+    impl FileModChoices {
+        /// Valen i `path` (en fil som saknas betyder att allt är på).
+        pub fn open(path: impl Into<PathBuf>) -> FileModChoices {
+            let path = path.into();
+            let settings = ModSettings::load(&path);
+            FileModChoices { path, settings }
+        }
+
+        pub fn settings(&self) -> &ModSettings {
+            &self.settings
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl ModChoices for FileModChoices {
+        fn set_enabled(&mut self, id: &str, on: bool) -> Result<(), String> {
+            let mut next = self.settings.clone();
+            next.set_enabled(id, on);
+            if next == self.settings {
+                return Ok(());
+            }
+            next.save(&self.path)
+                .map_err(|err| format!("{}: {err}", self.path.display()))?;
+            self.settings = next;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use settings_file::FileModChoices;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod scan {
     use super::*;

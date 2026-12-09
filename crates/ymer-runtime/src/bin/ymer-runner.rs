@@ -9,7 +9,7 @@ mod native {
     use anyhow::Context;
     use ymer_runtime::game_runtime::{GameRuntime, ModState};
     use ymer_runtime::launch::{RunnerArgs, parse_runner_args};
-    use ymer_runtime::runner::{DEFAULT_ARCHIVE, apply_mods_packs, exe_dir, resolve_source};
+    use ymer_runtime::runner::{DEFAULT_ARCHIVE, exe_dir, prepare_mods, resolve_source};
     use ymer_runtime::{App, AppConfig};
 
     const HELP: &str = "\
@@ -23,7 +23,8 @@ ARGS:
             Without PATH, game.pak next to the executable is used.
 
             Mods in mods/ next to the executable (*.pak, or folders with
-            mod.json) are layered over the game's files.
+            mod.json) are layered over the game's files. Mods the game turned
+            off are listed in saves/<game>.mods.json and skipped.
 
 OPTIONS:
     --no-mods     do not load mods
@@ -58,11 +59,16 @@ GAME ARGUMENTS:
 
         let exe = exe_dir();
         let (source, label) = resolve_source(args.path.as_deref(), &exe)?;
-        let (source, mods) = apply_mods_packs(source, &exe, args.no_mods)?;
+        // E-17: mods turned off by the game (`mods_set_enabled`) are listed but not loaded.
+        let mods = prepare_mods(source, &exe, args.no_mods)?;
         log::info!("loading from {label} (default archive name: {DEFAULT_ARCHIVE})");
 
-        let mut game =
-            GameRuntime::load_with_mods(source, &mods).context("could not load the game")?;
+        let mut game = GameRuntime::load_with_mods(mods.source, &mods.packs)
+            .context("could not load the game")?;
+        game.set_mod_catalog(mods.catalog);
+        if let Some(choices) = mods.choices {
+            game.set_mod_choices(Box::new(choices));
+        }
         for report in game.mod_status() {
             match &report.state {
                 ModState::Loaded => log::info!("mod {}: module running", report.id),

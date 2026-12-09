@@ -335,13 +335,30 @@ struct FrameHost {
     next_id: Arc<AtomicU32>,
     /// E-11, E-12: spelmodulens nät; `None` för modmoduler (de har inget nät).
     net: Option<SharedNet>,
+    /// E-17: modlistan och var valen sparas.
+    mods: SharedMods,
+    /// E-17: bara spelmodulen får välja mods (`mods_set_enabled`).
+    may_choose_mods: bool,
+}
+
+/// E-17: alla mods som värden känner till och var spelarens val sparas.
+pub(crate) struct ModCatalog {
+    infos: Vec<crate::mods::ModInfo>,
+    choices: Box<dyn crate::mods::ModChoices>,
+}
+
+type SharedMods = Arc<Mutex<ModCatalog>>;
+
+fn mods_lock(m: &SharedMods) -> std::sync::MutexGuard<'_, ModCatalog> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// E-11, E-12: spelmodulens nät, delat med värdens ögonblicksbild.
 type SharedNet = Arc<Mutex<NetHub>>;
 
 fn net_lock(net: &SharedNet) -> std::sync::MutexGuard<'_, NetHub> {
-    net.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    net.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// E-10: det modulen bett om med `scene_*`. Byte och sparning görs i slutet av bildrutan,
@@ -475,9 +492,9 @@ impl HostApi for FrameHost {
             .map_or(ymer_script::NET_CLOSED, |n| net_lock(n).state(handle))
     }
     fn net_send(&mut self, handle: u32, frame: &[u8]) -> i32 {
-        self.net
-            .as_ref()
-            .map_or(ymer_script::NET_UNKNOWN, |n| net_lock(n).send(handle, frame))
+        self.net.as_ref().map_or(ymer_script::NET_UNKNOWN, |n| {
+            net_lock(n).send(handle, frame)
+        })
     }
     fn net_peek(&mut self, handle: u32) -> Result<Option<usize>, i32> {
         self.net
@@ -493,7 +510,9 @@ impl HostApi for FrameHost {
         }
     }
     fn http_start(&mut self, call: ymer_script::HttpCall) -> u32 {
-        self.net.as_ref().map_or(0, |n| net_lock(n).http_start(call))
+        self.net
+            .as_ref()
+            .map_or(0, |n| net_lock(n).http_start(call))
     }
     fn http_peek(&mut self, id: u32) -> Result<Option<usize>, i32> {
         self.net
@@ -637,6 +656,31 @@ impl HostApi for FrameHost {
         }
         self.input.typed_text().to_string()
     }
+    fn mods_list(&self) -> String {
+        crate::mods::mods_list_json(&mods_lock(&self.mods).infos)
+    }
+    fn mods_digest(&self) -> (u32, [u8; 32]) {
+        crate::mods::mods_digest(&mods_lock(&self.mods).infos)
+    }
+    fn mods_set_enabled(&mut self, id: &str, on: bool) -> i32 {
+        if !self.may_choose_mods {
+            return -6;
+        }
+        let mut catalog = mods_lock(&self.mods);
+        let Some(index) = catalog.infos.iter().position(|m| m.id == id) else {
+            return -1;
+        };
+        match catalog.choices.set_enabled(id, on) {
+            Ok(()) => {
+                catalog.infos[index].enabled = on;
+                0
+            }
+            Err(err) => {
+                log::error!("mod {id}: could not store the choice: {err}");
+                -6
+            }
+        }
+    }
     fn screen_to_world(&self, x: f32, y: f32) -> Option<[f32; 3]> {
         if !(x.is_finite() && y.is_finite()) {
             return None;
@@ -758,6 +802,8 @@ pub struct GameRuntime {
     scenes: SharedScenes,
     /// E-11, E-12: spelmodulens nät (handtag, köer, gränser, tillåtna scheman).
     net: SharedNet,
+    /// E-17: modlistan (`mods_list`, `mods_digest`) och var valen sparas.
+    mod_catalog: SharedMods,
 }
 
 /// Läget för en modmodul.
@@ -842,6 +888,13 @@ impl GameRuntime {
             launch: Arc::new(LaunchArgs::default()),
             scenes: SharedScenes::default(),
             net,
+            mod_catalog: Arc::new(Mutex::new(ModCatalog {
+                infos: mods
+                    .iter()
+                    .map(|p| crate::mods::ModInfo::of(p, true))
+                    .collect(),
+                choices: Box::new(crate::mods::MemoryModChoices::default()),
+            })),
         };
         runtime.load_mods(mods);
 
@@ -1001,6 +1054,25 @@ impl GameRuntime {
         if let Some(report) = self.mod_reports.iter_mut().find(|r| r.id == instance.id) {
             report.state = ModState::Disabled(why);
         }
+    }
+
+    /// E-17: alla mods som modulen ser i `mods_list` (även avstängda) och som `mods_digest`
+    /// räknar över (de aktiva). Från början de mods som runtimen laddades med, alla aktiva;
+    /// runnern sätter sin lista ur `mods/` (`runner::prepare_mods`).
+    pub fn set_mod_catalog(&mut self, mods: Vec<crate::mods::ModInfo>) {
+        mods_lock(&self.mod_catalog).infos = mods;
+    }
+
+    /// E-17: listan med modulens val (`enabled`) inräknade, i den ordning den sattes.
+    pub fn mod_catalog(&self) -> Vec<crate::mods::ModInfo> {
+        let mut infos = mods_lock(&self.mod_catalog).infos.clone();
+        infos.sort_by(|a, b| a.id.cmp(&b.id));
+        infos
+    }
+
+    /// E-17: var `mods_set_enabled` sparar valet. Standard: bara i minnet.
+    pub fn set_mod_choices(&mut self, choices: Box<dyn crate::mods::ModChoices>) {
+        mods_lock(&self.mod_catalog).choices = choices;
     }
 
     /// Replaces the storage behind the module's `storage_*` imports. The default is a
@@ -1188,6 +1260,8 @@ impl GameRuntime {
             scenes: Arc::clone(&scenes),
             next_id: Arc::clone(&next_id),
             net: key_prefix.is_none().then(|| Arc::clone(&net)),
+            mods: Arc::clone(&self.mod_catalog),
+            may_choose_mods: key_prefix.is_none(),
             key_prefix,
         };
         self.ids.prune(&self.world);
