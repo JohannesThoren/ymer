@@ -703,12 +703,63 @@ impl EditorApp {
         }
     }
 
-    /// Passes a key going down or up to the running game; ignored when no game plays.
+    /// The project's GUI while a game plays in it.
+    fn playing_gui(&mut self) -> Option<&mut EditorGui> {
+        self.gui_mut()
+            .filter(|gui| gui.state().play_state() == PlayState::Playing)
+    }
+
+    /// True when the editor takes the keyboard (a question is open, a field has
+    /// the focus or the source editor gets the keys), so a running game must not.
+    fn keyboard_captured(&self) -> bool {
+        self.confirm.is_some() || self.gui().is_some_and(EditorGui::keyboard_captured)
+    }
+
+    /// Passes a key going down or up to the running game; ignored when no game
+    /// plays. A press is not passed while the editor takes the keyboard; a
+    /// release always is, so a key the game holds never sticks.
     pub fn game_key(&mut self, code: &str, pressed: bool) {
-        if let Some(gui) = self.gui_mut()
-            && gui.state().play_state() == PlayState::Playing
-        {
+        if pressed && self.keyboard_captured() {
+            return;
+        }
+        if let Some(gui) = self.playing_gui() {
             gui.state_mut().game_key(code, pressed);
+        }
+    }
+
+    /// Passes typed characters to the running game, unless the editor takes the keyboard.
+    pub fn game_text(&mut self, text: &str) {
+        if self.keyboard_captured() {
+            return;
+        }
+        if let Some(gui) = self.playing_gui() {
+            gui.state_mut().game_text(text);
+        }
+    }
+
+    /// The pointer moved to `position` (logical window pixels); see [`EditorGui::game_pointer`].
+    pub fn game_pointer(&mut self, position: Vec2, size: Vec2, text: &dyn TextMeasure) {
+        if let Some(gui) = self.playing_gui() {
+            gui.game_pointer(position, size, text);
+        }
+    }
+
+    /// The left mouse button for the running game; a press is not passed while a
+    /// question is open.
+    pub fn game_button(&mut self, pressed: bool) {
+        if pressed && self.confirm.is_some() {
+            return;
+        }
+        if let Some(gui) = self.playing_gui() {
+            gui.game_button(pressed);
+        }
+    }
+
+    /// The window lost the focus: the running game lets go of every key and button,
+    /// since their releases will not be reported.
+    pub fn focus_lost(&mut self) {
+        if let Some(gui) = self.playing_gui() {
+            gui.state_mut().release_game_input();
         }
     }
 

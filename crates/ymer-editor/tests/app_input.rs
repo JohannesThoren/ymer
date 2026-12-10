@@ -725,3 +725,99 @@ fn game_key_events_reach_the_playing_game_only() {
     rig.send(key("KeyD", false));
     assert!(!down(&rig));
 }
+
+/// The sandbox with an empty scene, playing `module` (WAT text).
+fn playing_rig(dir: &Path, module: &str) -> Rig {
+    let root = sandbox(dir);
+    let start = Project::open(&root).unwrap().start_scene;
+    std::fs::write(root.join(start), "Scene(entities: [])").unwrap();
+    let path = dir.join("game.wat");
+    std::fs::write(&path, module).unwrap();
+    let mut rig = Rig::project(&root);
+    let gui = rig.app.gui_mut().unwrap();
+    gui.state_mut().set_module_override(&path);
+    gui.state_mut().play();
+    assert!(gui.state().runtime().is_some(), "{}", gui.state().status());
+    rig
+}
+
+fn game_input(rig: &Rig) -> ymer_core::Input {
+    rig.app
+        .gui()
+        .unwrap()
+        .state()
+        .runtime()
+        .unwrap()
+        .world()
+        .resource::<ymer_core::Input>()
+        .clone()
+}
+
+fn game_key(code: &str, pressed: bool) -> InputEvent {
+    InputEvent::GameKey {
+        code: code.to_string(),
+        pressed,
+    }
+}
+
+#[test]
+fn losing_the_window_focus_releases_the_games_keys_and_mouse() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut rig = playing_rig(tmp.path(), &common::counter_module());
+    rig.send(game_key("KeyD", true));
+    rig.send(game_key("ShiftLeft", true));
+    rig.move_to(rig.rect("viewport_view").center());
+    rig.press();
+    let input = game_input(&rig);
+    assert!(input.is_down("KeyD") && input.is_down("ShiftLeft"));
+    assert!(
+        input.mouse_is_down("Left"),
+        "a press in the viewport reaches the game"
+    );
+    rig.send(InputEvent::FocusLost);
+    let input = game_input(&rig);
+    assert!(!input.is_down("KeyD") && !input.is_down("ShiftLeft"));
+    assert!(!input.mouse_is_down("Left"));
+    // The release that comes later (if any) is harmless.
+    rig.send(game_key("KeyD", false));
+    rig.release();
+    assert!(!game_input(&rig).is_down("KeyD"));
+}
+
+#[test]
+fn keys_and_text_typed_into_the_editor_do_not_reach_the_game() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut rig = playing_rig(tmp.path(), &common::counter_module());
+    // Nothing of the editor's has the keyboard: the game gets keys and text.
+    rig.send(game_key("KeyA", true));
+    rig.text("a");
+    let input = game_input(&rig);
+    assert!(input.is_down("KeyA"));
+    assert_eq!(input.typed_text(), "a");
+    rig.send(game_key("KeyA", false));
+    rig.app.gui_mut().unwrap().state_mut().step(1.0 / 60.0);
+    // Held while the editor takes the keyboard.
+    rig.send(game_key("KeyW", true));
+
+    // Typing in the source editor while the game runs.
+    {
+        let gui = rig.app.gui_mut().unwrap();
+        gui.set_mode(Mode::Code);
+        gui.code_mut().open_file("src/lib.rs").unwrap();
+        gui.rebuild();
+    }
+    let view = rig.rect("code_view");
+    rig.click(view.center());
+    rig.send(game_key("KeyD", true));
+    rig.text("d");
+    let input = game_input(&rig);
+    assert!(!input.is_down("KeyD"), "the letter went to the editor only");
+    assert_eq!(input.typed_text(), "");
+    assert!(
+        rig.app.gui().unwrap().is_dirty(),
+        "the editor got the letter"
+    );
+    // A key already held when the editor took the keyboard is still released.
+    rig.send(game_key("KeyW", false));
+    assert!(!game_input(&rig).is_down("KeyW"));
+}

@@ -72,6 +72,9 @@ pub enum InputEvent {
         code: String,
         pressed: bool,
     },
+    /// The window lost the keyboard focus: releases will not be reported, so a
+    /// running game lets go of every key and button.
+    FocusLost,
 }
 
 /// Physical pixels to logical ones.
@@ -130,6 +133,8 @@ impl InputTranslator {
             InputEvent::ScaleFactorChanged(_) => false,
             InputEvent::PointerMoved(position) => {
                 self.pointer = position;
+                // A running game sees the pointer too (its UI hovers).
+                app.game_pointer(logical(position, scale), size, measure);
                 if let Some(origin) = self.press
                     && (position.x - origin.x).hypot(position.y - origin.y) / scale > DRAG_THRESHOLD
                 {
@@ -144,12 +149,14 @@ impl InputTranslator {
             } => {
                 self.press = Some(self.pointer);
                 self.moved_far = false;
+                app.game_button(true);
                 false
             }
             InputEvent::PointerButton {
                 pressed: false,
                 button: MouseButton::Left,
             } => {
+                app.game_button(false);
                 let Some(origin) = self.press.take() else {
                     return false;
                 };
@@ -181,7 +188,12 @@ impl InputTranslator {
             }
             InputEvent::Text(text) => {
                 app.type_text(&text, size, measure);
+                app.game_text(&text);
                 true
+            }
+            InputEvent::FocusLost => {
+                app.focus_lost();
+                false
             }
             InputEvent::GameKey { code, pressed } => {
                 // The next tick redraws a playing game anyway.

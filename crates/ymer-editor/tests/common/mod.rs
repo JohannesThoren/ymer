@@ -54,3 +54,38 @@ pub fn module_wat(json: &str) -> String {
         jlen = json.len(),
     )
 }
+
+/// A module (WAT text) without components or systems whose `ymer_ui` returns `tpl`
+/// and counts the clicks it is told about: the click count of each input (u32 at
+/// offset 12) is added to the ASCII digit of the first `"0"` in `tpl`, so a label
+/// with the text `"0"` shows the running total (0 to 9).
+pub fn ui_module(tpl: &str) -> String {
+    let desc = r#"{"components":[],"systems":[]}"#;
+    let at = 2048 + tpl.find(r#""0""#).expect("the template has a \"0\" text") + 1;
+    format!(
+        r#"(module
+  (memory (export "memory") 2)
+  (global $heap (mut i32) (i32.const 8192))
+  (data (i32.const 1024) "{json}")
+  (data (i32.const 2048) "{blob}")
+  (func (export "ymer_abi_version") (result i32) (i32.const 1))
+  (func (export "alloc") (param $n i32) (result i32)
+    (local $p i32)
+    (local.set $p (global.get $heap))
+    (global.set $heap (i32.add (global.get $heap) (local.get $n)))
+    (local.get $p))
+  (func (export "dealloc") (param i32 i32))
+  (func (export "ymer_describe") (result i64)
+    (i64.or (i64.shl (i64.const 1024) (i64.const 32)) (i64.const {jlen})))
+  (func (export "ymer_run_system") (param i32 f32 i32 i32) (result i64) (i64.const 0))
+  (func (export "ymer_ui") (param $dt f32) (param $ptr i32) (param $len i32) (result i64)
+    (i32.store8 (i32.const {at})
+      (i32.add (i32.load8_u (i32.const {at}))
+               (i32.load (i32.add (local.get $ptr) (i32.const 12)))))
+    (i64.or (i64.shl (i64.const 2048) (i64.const 32)) (i64.const {tlen}))))"#,
+        json = esc(desc.as_bytes()),
+        jlen = desc.len(),
+        blob = esc(tpl.as_bytes()),
+        tlen = tpl.len(),
+    )
+}

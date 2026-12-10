@@ -2,6 +2,8 @@
 //! apart from the edited scene, errors in the status bar and real pixels.
 //! The game module is a hand-written WAT module, so no cargo build runs here.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use ymer_editor::gui::{EditorGui, EditorState, PlayState, render_image};
@@ -418,4 +420,128 @@ fn a_playing_world_with_a_camera_is_shown_through_that_camera() {
     state.step(1.0 / 60.0);
     let (_, playing_red, _) = viewport_stats(state);
     assert_eq!(playing_red, 0, "the game camera looks away from the block");
+}
+
+// ---- The game's own UI and clear colour in the viewport, and UI input.
+
+/// A 960 x 540 game with a blue clear colour; the red block's scene without the
+/// module component, and a module whose `ymer_ui` returns `tpl`.
+fn ui_state(tpl: &str) -> (tempfile::TempDir, EditorState) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("game");
+    Project::create(&root, "toy").unwrap();
+    let scene = SCENE.replace(r#", dynamic: {"Counter": {"v": 0.0}}"#, "");
+    std::fs::write(root.join("scenes/main.scene"), scene).unwrap();
+    std::fs::write(
+        root.join("game.ron"),
+        r#"GameManifest(format: 1, name: "x", module: "x.wasm", start_scene: "x",
+            window: (title: "toy", width: 960, height: 540, resizable: true),
+            clear_color: (r: 0.0, g: 0.0, b: 1.0, a: 1.0))"#,
+    )
+    .unwrap();
+    let module = dir.path().join("ui.wat");
+    std::fs::write(&module, common::ui_module(tpl)).unwrap();
+    let state = EditorState::open(Project::open(&root).unwrap())
+        .unwrap()
+        .with_module_override(&module);
+    (dir, state)
+}
+
+/// A green 480 x 270 point panel in the top left corner, half the 960 x 540 game.
+const GREEN_PANEL: &str = r##"{"nodes":[
+  {"kind":"panel","id":"hud","anchor":"top_left","size":[480,270],"background":"#00ff00"},
+  {"kind":"label","id":"n","text":"0","anchor":"bottom_right"}]}"##;
+
+fn is_green(p: [u8; 4]) -> bool {
+    p[1] > 200 && p[0] < 40 && p[2] < 40
+}
+
+#[test]
+fn play_draws_the_clear_colour_the_world_and_the_game_ui_on_top_scaled_to_the_game_window() {
+    let (_dir, mut state) = ui_state(GREEN_PANEL);
+    state.play();
+    assert_eq!(state.play_state(), PlayState::Playing, "{}", state.status());
+    state.step(1.0 / 60.0);
+    // Half the game window: the UI is drawn at scale 0.5, so the panel is 240 x 135 pixels.
+    let image = state.render_viewport(480, 270).unwrap();
+    let px = |x: u32, y: u32| image.get_pixel(x, y).0;
+    assert_eq!(px(479, 269), [0, 0, 255, 255], "game.ron's clear colour");
+    assert!(is_green(px(10, 10)), "{:?}", px(10, 10));
+    assert!(is_green(px(230, 125)), "{:?}", px(230, 125));
+    assert!(
+        is_green(px(200, 100)),
+        "the UI covers the block: {:?}",
+        px(200, 100)
+    );
+    assert!(!is_green(px(250, 10)), "{:?}", px(250, 10));
+    assert!(!is_green(px(10, 145)), "{:?}", px(10, 145));
+    let red = px(300, 200);
+    assert!(
+        red[0] > 150 && red[1] < 60 && red[2] < 60,
+        "the world: {red:?}"
+    );
+    // Stopped, the editor's own background again and no UI.
+    state.stop();
+    let image = state.render_viewport(480, 270).unwrap();
+    assert_ne!(image.get_pixel(479, 269).0, [0, 0, 255, 255]);
+    assert!(!is_green(image.get_pixel(10, 10).0));
+}
+
+/// A 100 x 40 point button in the top left corner and a label counting the clicks
+/// the module was told about.
+const BUTTON: &str = r#"{"nodes":[
+  {"kind":"button","id":"go","text":"Go","anchor":"top_left","size":[100,40]},
+  {"kind":"label","id":"n","text":"0","anchor":"bottom_left"}]}"#;
+
+fn clicks_seen(gui: &EditorGui) -> String {
+    let document = gui.state().runtime().unwrap().ui_document().expect("a UI");
+    document.find("n").unwrap().kind.text().unwrap().to_string()
+}
+
+fn pointer_over_ui(gui: &EditorGui) -> bool {
+    gui.state()
+        .runtime()
+        .unwrap()
+        .world()
+        .get_resource::<ymer_runtime::doc_host::DocumentFocus>()
+        .is_some_and(|f| f.pointer_over)
+}
+
+#[test]
+fn hover_and_a_click_on_a_game_ui_button_in_the_viewport_reach_the_game() {
+    let (_dir, state) = ui_state(BUTTON);
+    let mut gui = EditorGui::new(state);
+    gui.state_mut().play();
+    assert!(gui.state().runtime().is_some(), "{}", gui.state().status());
+    gui.state_mut().step(1.0 / 60.0);
+    let m = MonospaceMetrics::default();
+    let size = Vec2::new(1280.0, 720.0);
+    let view = gui.rect_of("viewport_view", size, &m).unwrap();
+    // The game's 960 x 540 points fit the viewport.
+    let s = (view.width / 960.0).min(view.height / 540.0);
+    let on_button = Vec2::new(view.x + 50.0 * s, view.y + 20.0 * s);
+    let step = |gui: &mut EditorGui| gui.state_mut().step(1.0 / 60.0);
+
+    gui.game_pointer(on_button, size, &m);
+    step(&mut gui);
+    assert!(pointer_over_ui(&gui), "hovering the button");
+    gui.game_button(true);
+    step(&mut gui);
+    gui.game_button(false);
+    step(&mut gui);
+    assert_eq!(clicks_seen(&gui), "1");
+
+    // Over the world: not over the UI, and a click there is no UI click.
+    let in_world = Vec2::new(view.x + view.width * 0.5, view.y + view.height * 0.5);
+    gui.game_pointer(in_world, size, &m);
+    step(&mut gui);
+    assert!(!pointer_over_ui(&gui));
+    // A press outside the viewport never reaches the game.
+    gui.game_pointer(Vec2::new(2.0, 2.0), size, &m);
+    gui.game_button(true);
+    let input = game_input(gui.state());
+    assert!(!input.mouse_is_down("Left"));
+    gui.game_button(false);
+    step(&mut gui);
+    assert_eq!(clicks_seen(&gui), "1");
 }

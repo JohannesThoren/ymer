@@ -400,12 +400,14 @@ impl SoftRenderer {
             } else {
                 ("Scene", Color::rgb(0.62, 0.66, 0.74))
             };
-            let rect = Rect::new(
-                x as f32 + 12.0 * scale,
-                y as f32 + 8.0 * scale,
-                200.0 * scale,
-                18.0 * scale,
-            );
+            // While playing the tag sits in the bottom corner, off the game's own
+            // UI, which is usually anchored at the top.
+            let tag_y = if playing {
+                y as f32 + h as f32 - 26.0 * scale
+            } else {
+                y as f32 + 8.0 * scale
+            };
+            let rect = Rect::new(x as f32 + 12.0 * scale, tag_y, 200.0 * scale, 18.0 * scale);
             canvas.text(
                 rect,
                 tag,

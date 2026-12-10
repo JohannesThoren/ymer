@@ -928,6 +928,37 @@ impl EditorGui {
         }
     }
 
+    /// The pointer moved to `position` (logical window pixels): the running game
+    /// sees it in viewport pixels, as its window would, or off its window when the
+    /// pointer is outside the viewport. Does nothing when no game plays.
+    pub fn game_pointer(&mut self, position: Vec2, size: Vec2, text: &dyn TextMeasure) {
+        if self.state.play_state() != PlayState::Playing {
+            return;
+        }
+        let pixel = self.rect_of("viewport_view", size, text).and_then(|view| {
+            // The image is drawn in physical pixels at the rounded corner and size,
+            // as `pick_in_viewport` reads it.
+            let s = self.scale;
+            let (w, h) = ((view.width * s).round(), (view.height * s).round());
+            self.state.set_play_view(w as u32, h as u32);
+            let x = position.x * s - (view.x * s).round();
+            let y = position.y * s - (view.y * s).round();
+            (x >= 0.0 && y >= 0.0 && x < w && y < h).then(|| ymer_core::Vec2::new(x, y))
+        });
+        self.state.game_pointer(pixel);
+    }
+
+    /// The left mouse button for the running game (see [`EditorState::game_button`]).
+    pub fn game_button(&mut self, pressed: bool) {
+        self.state.game_button(pressed);
+    }
+
+    /// True when the editor takes the keyboard: a field has the focus, or keys go
+    /// to the source editor. Key presses and text then do not reach a running game.
+    pub fn keyboard_captured(&self) -> bool {
+        self.ui.focused.is_some() || self.code_active()
+    }
+
     /// Presses at `from`, moves to `to` in a few steps and releases there.
     pub fn drag(&mut self, from: Vec2, to: Vec2, size: Vec2, text: &dyn TextMeasure) {
         // A drag in the text view selects text.

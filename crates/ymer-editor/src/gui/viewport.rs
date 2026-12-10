@@ -12,8 +12,10 @@ use ymer_core::{
 };
 use ymer_gfx::{Backend, primitives};
 use ymer_render::Assets;
-use ymer_render_soft::SoftRenderer;
+use ymer_render_soft::{SoftRenderer, TextureFilter};
 use ymer_runtime::build_render_list_with_view;
+use ymer_runtime::ui_backend::UiBackend;
+use ymer_ui::{Document, FontAtlas, Rect, State, TextMeasure};
 
 /// What the viewport clears to where nothing is drawn.
 pub const CLEAR: Color = Color::rgb(0.006, 0.007, 0.011);
@@ -176,10 +178,52 @@ pub fn render_world_with(
     width: u32,
     height: u32,
 ) -> Result<RgbaImage> {
+    let look = GameLook {
+        clear: CLEAR,
+        filter: None,
+        ui: None,
+    };
+    render_frame(world, source, texture_prefix, mode, width, height, &look)
+}
+
+/// The running game's UI as the viewport draws it.
+pub struct GameUiLook<'a> {
+    pub document: &'a Document,
+    /// Hover and pressed state from the last UI frame (see `doc_host`).
+    pub state: &'a State,
+    /// The game's UI font (`game.ron`'s `ui_font`, or the engine's).
+    pub font: &'a [u8],
+    /// Viewport pixels per UI point: the UI is laid out in
+    /// `width / scale` x `height / scale` points.
+    pub scale: f32,
+}
+
+/// How a running game presents itself, as `GameRuntime::render_image` draws it:
+/// `game.ron`'s clear colour and texture filter, and the module's UI on top.
+pub struct GameLook<'a> {
+    pub clear: Color,
+    pub filter: Option<TextureFilter>,
+    pub ui: Option<GameUiLook<'a>>,
+}
+
+/// Renders the world like [`render_world_with`], cleared and filtered as `look`
+/// says, with `look.ui` drawn last in screen space.
+pub fn render_frame(
+    world: &mut World,
+    source: &dyn AssetSource,
+    texture_prefix: &str,
+    mode: ViewMode,
+    width: u32,
+    height: u32,
+    look: &GameLook,
+) -> Result<RgbaImage> {
     ensure!(width > 0 && height > 0, "the viewport has no area");
     propagate_transforms(world);
 
     let mut renderer = SoftRenderer::new(width, height);
+    if let Some(filter) = look.filter {
+        renderer.set_texture_filter(filter);
+    }
     let mut assets = Assets::default();
     let cube = renderer.add_mesh(&primitives::cube(1.0), BUILTIN_CUBE);
     let plane = renderer.add_mesh(&primitives::plane(40.0), BUILTIN_PLANE);
@@ -206,7 +250,28 @@ pub fn render_world_with(
         ViewMode::Fit(bounds) | ViewMode::GameCamera(bounds) => Some(view_for(bounds, aspect)),
     };
     let mut list = build_render_list_with_view(world, aspect, &assets, view);
-    list.clear_color = CLEAR;
+    list.clear_color = look.clear;
+    if let Some(ui) = &look.ui {
+        // As `GameRuntime::render_image`: lay out, draw, `build` rasterises the
+        // glyphs, `upload` puts them in the atlas texture.
+        match FontAtlas::from_font_bytes(ui.font.to_vec(), 1024, 1024) {
+            Ok(atlas) => {
+                let mut backend = UiBackend::new(atlas, &mut renderer, &assets);
+                let scale = if ui.scale > 0.0 { ui.scale } else { 1.0 };
+                let points = Rect::new(0.0, 0.0, width as f32 / scale, height as f32 / scale);
+                let draw = {
+                    let metrics: &dyn TextMeasure = backend.atlas();
+                    let laid_out = ymer_ui::layout(ui.document, points, metrics);
+                    ymer_ui::draw_with(ui.document, &laid_out, ui.state, metrics)
+                };
+                let items = backend.build(&draw, &assets, scale);
+                backend.upload(&mut renderer);
+                list.ui_items.extend(items);
+            }
+            // The font was checked when play started; keep the world if it fails now.
+            Err(err) => eprintln!("viewport: the game's UI font: {err}"),
+        }
+    }
     renderer.render(&list)?;
     RgbaImage::from_raw(width, height, renderer.rgba8()).context("bad viewport image size")
 }

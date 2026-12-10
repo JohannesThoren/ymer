@@ -353,6 +353,7 @@ impl ApplicationHandler for WindowApp {
                     self.send(input);
                 }
             }
+            WindowEvent::Focused(false) => self.send(InputEvent::FocusLost),
             WindowEvent::RedrawRequested => {
                 self.redraw(event_loop);
             }

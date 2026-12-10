@@ -7,6 +7,7 @@ mod code;
 mod code_ui;
 mod edit;
 mod highlight;
+mod play;
 mod render;
 mod scaffold;
 mod source;

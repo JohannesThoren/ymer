@@ -11,13 +11,16 @@ use ron::value::RawValue;
 use ymer_core::{AssetSource, EntityName, GlobalTransform, Sprite, Transform, Vec2};
 use ymer_mod::ModPack;
 use ymer_pak::{LooseFiles, PakArchive};
+use ymer_render_soft::TextureFilter as SoftFilter;
 use ymer_runtime::game_runtime::GameRuntime;
+use ymer_runtime::manifest::TextureFilter;
 use ymer_runtime::runner::apply_mods_packs;
 use ymer_scene::{Scene, SceneEntity, TypeRegistry, register_builtin_types};
 use ymer_script::{ComponentDesc, Description, FieldType, GameModule, Scalar};
 
 use super::code::{self, GAME_PREFIX, SystemMatch};
 use super::edit::{self, InspectorItem};
+use super::play::{self, PlayInput};
 use super::viewport::{self, Bounds, Pickable};
 use crate::export::{ExportOptions, build_module, export_game_with_scene, export_pak_with_scene};
 use crate::project::Project;
@@ -90,6 +93,8 @@ struct Playing {
     /// two could be matched at load.
     entities: Option<Vec<Entity>>,
     steps: u32,
+    /// The UI frame, pointer, held keys and viewport size the game gets.
+    input: PlayInput,
     // Declared last so the directory outlives the runtime's open pak.
     _dir: tempfile::TempDir,
 }
@@ -437,10 +442,12 @@ impl EditorState {
         let (source, packs) = apply_mods_packs(base, self.project.root(), false)?;
         let runtime = GameRuntime::load_with_mods(source, &packs)?;
         let entities = match_runtime_entities(&runtime, self.scene.entities.len());
+        let input = PlayInput::new(&runtime)?;
         Ok(Playing {
             runtime,
             entities,
             steps: 0,
+            input,
             _dir: dir,
         })
     }
@@ -459,6 +466,7 @@ impl EditorState {
         let Some(playing) = self.playing.as_mut() else {
             return;
         };
+        playing.input.before_step(&mut playing.runtime);
         let result = playing.runtime.step(dt);
         // As in the runner's frame: one-shot presses and releases last one frame.
         playing
@@ -478,17 +486,47 @@ impl EditorState {
     /// A key went down (`pressed`) or up, named like `KeyboardEvent.code`
     /// (`KeyD`, `ArrowLeft`). Reaches the running game's `Input`; ignored when stopped.
     pub fn game_key(&mut self, code: &str, pressed: bool) {
-        let Some(playing) = self.playing.as_mut() else {
-            return;
-        };
-        let mut input = playing
-            .runtime
-            .world_mut()
-            .resource_mut::<ymer_core::Input>();
-        if pressed {
-            input.press(code);
-        } else {
-            input.release(code);
+        if let Some(playing) = self.playing.as_mut() {
+            playing.input.key(&mut playing.runtime, code, pressed);
+        }
+    }
+
+    /// The pointer moved to `pixel` in the viewport (physical pixels, origin top
+    /// left), or off it (`None`). Reaches the running game's `Input` and UI.
+    pub fn game_pointer(&mut self, pixel: Option<Vec2>) {
+        if let Some(playing) = self.playing.as_mut() {
+            playing.input.pointer(&mut playing.runtime, pixel);
+        }
+    }
+
+    /// The left mouse button went down or up. A press reaches the running game
+    /// only with the pointer over the viewport; the release of such a press always does.
+    pub fn game_button(&mut self, pressed: bool) {
+        if let Some(playing) = self.playing.as_mut() {
+            playing.input.button(&mut playing.runtime, pressed);
+        }
+    }
+
+    /// Typed characters for the running game (its UI's text fields read them).
+    pub fn game_text(&mut self, text: &str) {
+        if let Some(playing) = self.playing.as_mut() {
+            playing.input.text(&mut playing.runtime, text);
+        }
+    }
+
+    /// Releases every key and mouse button the running game holds, as when the
+    /// window loses the focus and will not report the releases.
+    pub fn release_game_input(&mut self) {
+        if let Some(playing) = self.playing.as_mut() {
+            playing.input.release_all(&mut playing.runtime);
+        }
+    }
+
+    /// The viewport's size in physical pixels: the running game's screen, and
+    /// what its UI is fitted to. Drawing the viewport sets it too.
+    pub fn set_play_view(&mut self, width: u32, height: u32) {
+        if let Some(playing) = self.playing.as_mut() {
+            playing.input.set_view(width, height);
         }
     }
 
@@ -545,15 +583,32 @@ impl EditorState {
         let bounds = self.view_bounds();
         match self.playing.as_mut() {
             Some(playing) => {
+                // As the runner's window: the game's clear colour, the world
+                // through its own camera, then its UI fitted to the viewport.
+                playing.input.set_view(width, height);
                 let source = Arc::clone(playing.runtime.source());
-                // Through the game's own camera, as the runner shows it.
-                viewport::render_world_with(
+                let manifest = playing.runtime.manifest();
+                let filter = match manifest.texture_filter {
+                    TextureFilter::Linear => SoftFilter::Linear,
+                    TextureFilter::Nearest => SoftFilter::Nearest,
+                };
+                let clear = manifest.clear_color;
+                let document = playing.runtime.ui_document();
+                let scale = play::ui_scale(&playing.runtime, width, height);
+                let look = viewport::GameLook {
+                    clear,
+                    filter: Some(filter),
+                    ui: playing.input.ui_look(document.as_ref(), scale),
+                };
+                // Every texture in the game, as `GameRuntime::render_image` loads them.
+                viewport::render_frame(
                     playing.runtime.world_mut(),
                     source.as_ref(),
-                    &prefix,
+                    "",
                     viewport::ViewMode::GameCamera(bounds),
                     width,
                     height,
+                    &look,
                 )
             }
             None => {

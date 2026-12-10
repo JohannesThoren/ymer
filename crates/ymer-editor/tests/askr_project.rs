@@ -225,3 +225,55 @@ fn askr_builds_plays_and_walks_right_in_the_editor() {
     }
     gui.state_mut().stop();
 }
+
+/// Play shows what Askr's window shows: its clear colour, the world through its
+/// camera and its own UI (the hp frame) on top. Plays a module that is already
+/// built, `YMER_ASKR_WASM` or else Askr's `module/build/askr_module.wasm`, so
+/// nothing in the Askr checkout is written.
+#[test]
+#[ignore = "needs the Askr checkout with its module built"]
+fn askr_in_play_shows_its_ui_in_the_viewport() {
+    let root = askr_dir();
+    let project = Project::open(&root).unwrap();
+    let wasm = std::env::var_os("YMER_ASKR_WASM")
+        .map(PathBuf::from)
+        .or_else(|| project.module_file())
+        .expect("Askr has a game module");
+    assert!(
+        wasm.is_file(),
+        "build Askr's module first: {}",
+        wasm.display()
+    );
+    let state = EditorState::open(project)
+        .unwrap()
+        .with_module_override(&wasm);
+    let mut gui = EditorGui::new(state);
+    gui.state_mut().play();
+    assert_eq!(
+        gui.state().play_state(),
+        PlayState::Playing,
+        "{}",
+        gui.state().status()
+    );
+    for _ in 0..10 {
+        gui.state_mut().step(1.0 / 60.0);
+    }
+    assert_eq!(
+        gui.state().play_state(),
+        PlayState::Playing,
+        "{}",
+        gui.state().status()
+    );
+    let runtime = gui.state().runtime().unwrap();
+    assert!(runtime.ui_document().is_some(), "Askr shows its UI");
+    // The viewport alone, at the game's own size: the UI at scale 1.
+    let view = gui.state_mut().render_viewport(960, 540).unwrap();
+    gui.rebuild();
+    let (back, image) = render_gui(gui, 1280, 720).unwrap();
+    if let Some(dir) = shots() {
+        image.save(dir.join("04-play-ui.png")).unwrap();
+        view.save(dir.join("04-play-ui-viewport.png")).unwrap();
+    }
+    let mut gui = back;
+    gui.state_mut().stop();
+}
