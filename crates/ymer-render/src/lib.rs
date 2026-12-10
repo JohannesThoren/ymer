@@ -1209,6 +1209,18 @@ enum DepthMode {
     Overlay,
 }
 
+impl DepthMode {
+    /// Fragmentshaderns ingång. Sprites (`sprite_items`, det genomskinliga
+    /// passet) är platt grafik och ritas i sin egen färg utan solen; meshar
+    /// och gizmos ljussätts (E-32). Samma regel som `ymer-render-soft`.
+    fn fragment_entry(self) -> &'static str {
+        match self {
+            DepthMode::Transparent => "fs_unlit",
+            DepthMode::Opaque | DepthMode::Overlay => "fs_main",
+        }
+    }
+}
+
 /// Pipeline för gränssnitt: ingen ljussättning, inget djuptest.
 ///
 /// Egen shader och egen kamera. Mesh-shadern skulle skugga en HUD efter
@@ -1304,7 +1316,7 @@ fn build_mesh_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(depth_mode.fragment_entry()),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -1337,6 +1349,42 @@ fn build_mesh_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod lighting_tests {
+    use super::*;
+
+    #[test]
+    fn sprites_use_the_unlit_fragment_and_meshes_the_lit_one() {
+        assert_eq!(DepthMode::Transparent.fragment_entry(), "fs_unlit");
+        assert_eq!(DepthMode::Opaque.fragment_entry(), "fs_main");
+        assert_eq!(DepthMode::Overlay.fragment_entry(), "fs_main");
+    }
+
+    /// Ingen GPU behövs: naga (som wgpu själv använder) tolkar och validerar shadern, så ett
+    /// stavfel i `fs_unlit` syns här och inte först när en pipeline skapas.
+    #[test]
+    fn the_mesh_shader_validates_and_has_both_fragment_entries() {
+        use wgpu::naga;
+        let module = naga::front::wgsl::parse_str(include_str!("shaders/mesh.wgsl"))
+            .expect("mesh.wgsl tolkas");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("mesh.wgsl valideras");
+        for name in ["fs_main", "fs_unlit"] {
+            assert!(
+                module
+                    .entry_points
+                    .iter()
+                    .any(|e| e.name == name && e.stage == naga::ShaderStage::Fragment),
+                "mesh.wgsl saknar fragmentingången {name}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

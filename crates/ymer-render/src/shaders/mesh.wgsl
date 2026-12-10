@@ -71,3 +71,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     return vec4<f32>(albedo.rgb * light, albedo.a);
 }
+
+// Sprites: platt grafik i sin egen färg, utan solen (E-32). En sprite har
+// normalen mot kameran, och Lambert-termen ovan mörkade den till ungefär
+// 60 procent. Ljus i 2D är en egen effekt (E-21), inte standardsolen.
+@fragment
+fn fs_unlit(in: VertexOutput) -> @location(0) vec4<f32> {
+    let base = textureSample(base_texture, base_sampler, in.uv);
+    return in.color * base;
+}

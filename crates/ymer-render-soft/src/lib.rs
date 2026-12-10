@@ -181,7 +181,13 @@ impl SoftRenderer {
     /// `projection` är None för gränssnittet, vars transform redan ger
     /// pixlar. Att köra det genom en ortografisk matris hade gett samma
     /// svar efter en omväg.
-    fn pass(&mut self, items: &[DrawItem], projection: Option<Mat4>, light: Vec3, depth: Depth) {
+    fn pass(
+        &mut self,
+        items: &[DrawItem],
+        projection: Option<Mat4>,
+        light: Option<Vec3>,
+        depth: Depth,
+    ) {
         for item in items {
             let Some(mesh) = self.meshes.get(item.mesh.0 as usize) else {
                 continue;
@@ -218,7 +224,7 @@ impl SoftRenderer {
         normal_matrix: Mat3Rows,
         item: &DrawItem,
         projection: Option<Mat4>,
-        light: Vec3,
+        light: Option<Vec3>,
         depth: Depth,
     ) {
         // Till klipprymd.
@@ -269,7 +275,7 @@ impl SoftRenderer {
         normals: &[Vec3; 3],
         uvs: &[Vec2; 3],
         item: &DrawItem,
-        light: Vec3,
+        light: Option<Vec3>,
         depth: Depth,
         perspective: bool,
     ) {
@@ -350,9 +356,10 @@ impl SoftRenderer {
                     base[2] * texel[2],
                     base[3] * texel[3],
                 ];
-                // Gränssnittet ljussätts inte; en knapp har ingen normal
-                // att vända mot solen.
-                if perspective {
+                // Bara meshar ljussätts. Gränssnittet har ingen normal att
+                // vända mot solen, och en sprite är platt grafik som ska
+                // synas i sin egen färg (E-32).
+                if let Some(light) = light {
                     let light = shade(fragment.normal, light);
                     rgba[0] *= light;
                     rgba[1] *= light;
@@ -423,21 +430,16 @@ impl Backend for SoftRenderer {
         self.clear(list.clear_color);
 
         let view_proj = Some(list.view_proj);
-        self.pass(&list.items, view_proj, list.light_dir, Depth::TestWrite);
-        self.pass(
-            &list.sprite_items,
-            view_proj,
-            list.light_dir,
-            Depth::TestOnly,
-        );
-        self.pass(
-            &list.overlay_items,
-            view_proj,
-            list.light_dir,
-            Depth::Ignore,
-        );
+        let sun = Some(list.light_dir);
+        // Solen faller på meshar (och editorns gizmos, som är meshar).
+        // Sprites och gränssnitt ritas i sin egen färg: en platt sprite med
+        // normalen mot kameran hade annars mörkats till ungefär 60 procent
+        // (E-32).
+        self.pass(&list.items, view_proj, sun, Depth::TestWrite);
+        self.pass(&list.sprite_items, view_proj, None, Depth::TestOnly);
+        self.pass(&list.overlay_items, view_proj, sun, Depth::Ignore);
         // Gränssnittet sist, i pixlar, utan kamera och utan ljus.
-        self.pass(&list.ui_items, None, list.light_dir, Depth::Ignore);
+        self.pass(&list.ui_items, None, None, Depth::Ignore);
 
         Ok(())
     }

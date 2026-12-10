@@ -154,6 +154,30 @@ fn a_textured_sprite_from_the_game_package_is_drawn_through_the_camera() {
 }
 
 #[test]
+fn a_sprite_is_drawn_at_its_texture_colour_not_darkened_by_the_sun() {
+    // E-32: flat 2D sprites are unlit, so a known texel comes back exactly (Nearest is the
+    // headless default, and the sRGB round trip is lossless for 8-bit values).
+    let texel = [200, 120, 40, 255];
+    let mut rt = runtime(
+        "clear_color: (r: 0.0, g: 0.0, b: 0.0, a: 1.0)",
+        &scene("t/texel.png", WHITE),
+        "",
+        &[("t/texel.png", png(1, 1, &texel))],
+    );
+    let img = rt.render_image(100, 100);
+    assert_eq!(px(&img, 50, 50), texel);
+
+    // A white sprite without texture is white.
+    let mut rt = runtime(
+        "clear_color: (r: 0.0, g: 0.0, b: 0.0, a: 1.0)",
+        &scene("", WHITE),
+        "",
+        &[],
+    );
+    assert_eq!(px(&rt.render_image(100, 100), 50, 50), [255, 255, 255, 255]);
+}
+
+#[test]
 fn texture_filter_from_the_manifest_is_honoured() {
     // A 2x1 black/white texture stretched over the sprite: Nearest keeps two flat halves,
     // Linear gives a gradient in between.
@@ -166,8 +190,7 @@ fn texture_filter_from_the_manifest_is_honoured() {
             &[("t/bw.png", bw.clone())],
         );
         let img = rt.render_image(100, 100);
-        // Distinct shades across the sprite's middle row, inside its 40 px (sprites are lit,
-        // so white is not 255; counting shades does not depend on that).
+        // Distinct shades across the sprite's middle row, inside its 40 px.
         let mut shades: Vec<u8> = (34..66).map(|x| px(&img, x, 50)[0]).collect();
         shades.sort();
         shades.dedup();
