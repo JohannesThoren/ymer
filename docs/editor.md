@@ -372,7 +372,7 @@ Play exports the game (with the edited scene, saved or not) into a temporary
   releases always do. When the window loses the focus
   (`InputEvent::FocusLost`) the game lets go of every key and the mouse button
   the editor pressed in it (`EditorState::release_game_input`).
-- Live view (E-26, `gui/live.rs`): while playing, the hierarchy becomes
+- Live view (E-29, `gui/live.rs`): while playing, the hierarchy becomes
   **Running world**, the entities of the running world rather than the scene
   (a module that spawns its rooms, tiles and monsters shows them all). Rows are
   sorted by the entity's index in the world (bevy's, `#<id>` under the label;
@@ -405,7 +405,7 @@ Play exports the game (with the edited scene, saved or not) into a temporary
   paused. Keys held stay held over steps; a press lasts the frame it is
   stepped in. Pausing lets go of a mouse button the game held. The viewport's
   tag and the status bar say "Paused". Play again starts unpaused.
-- Not done (E-26): the list does not scroll to a selection picked in the
+- Not done (E-29): the list does not scroll to a selection picked in the
   view; the module's entity ids are not shown; the component filter is
   free text, not a list of the components present; values are text, not
   folded trees.
