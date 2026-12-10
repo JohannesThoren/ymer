@@ -187,6 +187,18 @@ offer the same two texture filters (`Linear`, `Nearest`); the CPU one filters in
 linear light with repeat at the edges, like the GPU sampler, and defaults to
 `Nearest`.
 
+Lighting follows the list a draw item is in, not a flag on the item. `items`
+(meshes, `.glb`) and `overlay_items` (editor gizmos) are shaded by the list's
+`light_dir` with `ymer_gfx::shade` (a directional term plus a small sky term).
+`sprite_items` and `ui_items` are unlit: a sprite is flat 2D art and is drawn at
+its texture colour times `Sprite.color`, nothing else (E-32). Before E-32 the
+default sun fell on sprites too, and a quad facing the camera came out at about
+60 % of its texture value. The wgpu backend does this with a second fragment
+entry, `fs_unlit` in `mesh.wgsl`, for the sprite pipeline; the CPU rasteriser
+passes no light to the sprite pass. Lighting for 2D is planned as its own effect
+(E-21), not as the sun. The PICA200 backend in `3ds/` still lights sprites and
+UI per vertex; it needs an unlit path in `ymer.v.pica`.
+
 ### The wasm boundary
 
 The module never sees the world. For each system the runtime serialises the

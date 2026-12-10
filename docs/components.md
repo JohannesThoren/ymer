@@ -39,7 +39,9 @@ back to the cube and to white, so a scene with a typo still opens.
 ### `Sprite`
 
 A 2D sprite, drawn as a quad in the XY plane. Transparency is respected, and
-sprites are drawn after all opaque geometry.
+sprites are drawn after all opaque geometry. Sprites are unlit: the directional
+light that shades meshes does not fall on them, so a sprite shows its texture
+colour times `color` exactly, in both renderers.
 
 Fields: `texture` (name, empty for a plain colour square), `size` (world units),
 `color`, `columns` and `rows` (spritesheet grid, default 1x1), `index` (which
