@@ -7,6 +7,7 @@ mod code;
 mod code_ui;
 mod edit;
 mod highlight;
+mod live;
 mod play;
 mod render;
 mod scaffold;
@@ -23,6 +24,7 @@ pub use code::{
 pub use code_ui::{CHAR_W, CODE_FONT_SIZE, CodeGrid, GUTTER_W, LINE_H, TEXT_PAD, token_color};
 pub use edit::{EditKind, EditWidget, InspectorItem};
 pub use highlight::{LexState, TokenKind, highlight, highlight_with};
+pub use live::{LIVE_PAGE, LiveEntity, LiveFilter, LiveList};
 pub use render::{
     DEFAULT_FONT, MAX_FRAME_DIM, MONO_FONT, SoftRenderer, check_frame_size, render_gui,
     render_image, render_png,

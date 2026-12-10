@@ -40,6 +40,8 @@ pub(super) struct PlayInput {
     mouse_down: bool,
     /// The pointer is over the viewport.
     inside: bool,
+    /// The game is paused: a click in the viewport picks, it does not reach the game.
+    paused: bool,
 }
 
 /// Viewport pixels per game point: the game window (`game.ron`) fits the viewport.
@@ -149,11 +151,23 @@ impl PlayInput {
             .set_mouse_position(at);
     }
 
-    /// The left button: a press reaches the game only over the viewport, the
-    /// release of a press it got always does.
+    /// Pausing lets go of a button the game holds (its release would come
+    /// while the game does not listen).
+    pub(super) fn set_paused(&mut self, paused: bool, runtime: &mut GameRuntime) {
+        self.paused = paused;
+        if paused && std::mem::take(&mut self.mouse_down) {
+            runtime
+                .world_mut()
+                .resource_mut::<Input>()
+                .release_mouse("Left");
+        }
+    }
+
+    /// The left button: a press reaches the game only over the viewport and
+    /// not while paused, the release of a press it got always does.
     pub(super) fn button(&mut self, runtime: &mut GameRuntime, pressed: bool) {
         let mut input = runtime.world_mut().resource_mut::<Input>();
-        if pressed && self.inside && !self.mouse_down {
+        if pressed && self.inside && !self.mouse_down && !self.paused {
             input.press_mouse("Left");
             self.mouse_down = true;
         } else if !pressed && self.mouse_down {

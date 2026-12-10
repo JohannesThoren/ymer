@@ -6,7 +6,9 @@
 //! widgets), `component_remove:<Component>` (header button), `add_component`
 //! (dropdown), and in the Code section `code:<system>`, `code_near:<system>`,
 //! `modcode:<mod-id>:<system>`, `modcode_near:<mod-id>:<system>`, `mod_error:<mod-id>`,
-//! `code_status`, `tag:<Component>` and `unused:<Component>`.
+//! `code_status`, `tag:<Component>` and `unused:<Component>`. While playing
+//! (E-26): `pause`, `step`, `live:<entity bits>` (live list rows), `live_search`,
+//! `live_component`, `live_count`, `live_prev`, `live_next` and `live_scroll`.
 
 use std::collections::HashMap;
 
@@ -17,6 +19,7 @@ use super::build::{BuildRunner, CargoRunner};
 use super::code::{SystemMatch, describe_system};
 use super::code_ui::{CodeGrid, GUTTER_W, TEXT_PAD, code_center};
 use super::edit::{EditKind, EditWidget, InspectorItem};
+use super::live::{LIVE_PAGE, LiveEntity};
 use super::source::{CodeEditor, Move, Pos};
 use super::state::{EditorState, InspectorRow, PlayState};
 use crate::settings::clamp_scale;
@@ -70,6 +73,9 @@ const LEFT_PANEL: f32 = 240.0;
 const RIGHT_PANEL: f32 = 320.0;
 const HEADER_HEIGHT: f32 = 30.0;
 const ROW_HEIGHT: f32 = 24.0;
+/// What the Step button advances a paused game by (one frame at 60 Hz, the
+/// window's tick).
+const STEP_DT: f32 = 1.0 / 60.0;
 
 pub(super) fn text(size: f32, color: Color) -> Style {
     Style::default().with_font_size(size).with_color(color)
@@ -156,6 +162,121 @@ fn hierarchy(state: &EditorState) -> Node {
         )
 }
 
+/// The hierarchy while a game plays: the running world's entities, filtered and paged.
+fn live_hierarchy(state: &EditorState) -> Node {
+    let list = state.live_list();
+    let filter = state.live_filter().cloned().unwrap_or_default();
+    let selected = state.live_selected();
+    let count = if list.matched == list.total {
+        format!("{} entities", list.total)
+    } else {
+        format!("{} of {} entities", list.matched, list.total)
+    };
+    let count = if list.matched > LIVE_PAGE {
+        format!(
+            "{count}, {}-{}",
+            list.first + 1,
+            list.first + list.rows.len()
+        )
+    } else {
+        count
+    };
+    let field = |id: &str, value: &str, hint: &str| {
+        Node::text_input(id, value)
+            .with_placeholder(hint)
+            .with_style(input_style())
+    };
+    let mut count_row = Node::panel()
+        .with_style(
+            Style::row()
+                .with_size(Size::Fill, Size::Fixed(ROW_HEIGHT))
+                .with_gap(4.0)
+                .with_align(Align::Center),
+        )
+        .with_child(
+            Node::label(count)
+                .with_id("live_count")
+                .with_style(text(12.0, theme::DIM)),
+        )
+        .with_child(
+            Node::spacer().with_style(Style::default().with_size(Size::Fill, Size::Fixed(1.0))),
+        );
+    if list.matched > LIVE_PAGE {
+        count_row = count_row
+            .with_child(small_button("live_prev", "<", 22.0))
+            .with_child(small_button("live_next", ">", 22.0));
+    }
+    let filters = Node::panel()
+        .with_style(
+            Style::column()
+                .with_size(Size::Fill, Size::Auto)
+                .with_padding(Edges::new(8.0, 8.0, 6.0, 2.0))
+                .with_gap(4.0),
+        )
+        .with_child(field("live_search", &filter.search, "Search name or id"))
+        .with_child(field(
+            "live_component",
+            &filter.component,
+            "Filter by component",
+        ))
+        .with_child(count_row);
+    let rows = list
+        .rows
+        .iter()
+        .map(|e| live_row(e, selected == Some(e.entity)));
+    Node::panel()
+        .with_id("hierarchy")
+        .with_style(
+            Style::column()
+                .with_size(Size::Fixed(LEFT_PANEL), Size::Fill)
+                .with_background(theme::PANEL),
+        )
+        .with_child(panel_header("Running world"))
+        .with_child(filters)
+        .with_child(
+            // A page is longer than the panel: it scrolls (the wheel), and the
+            // scroll position survives the rebuild every frame.
+            Node::scroll("live_scroll")
+                .with_style(
+                    Style::column()
+                        .with_size(Size::Fill, Size::Fill)
+                        .with_padding(Edges::symmetric(0.0, 4.0))
+                        .with_clip(true),
+                )
+                .with_children(rows),
+        )
+}
+
+/// One live list row: the label, and the components in small text under it.
+fn live_row(entity: &LiveEntity, selected: bool) -> Node {
+    const LIVE_ROW: f32 = 34.0;
+    Node::panel()
+        .with_style(Style::stack().with_size(Size::Fill, Size::Fixed(LIVE_ROW)))
+        .with_child(
+            Node::button(format!("live:{}", entity.entity.to_bits()), entity.label()).with_style(
+                Style::default()
+                    .with_size(Size::Fill, Size::Fixed(LIVE_ROW))
+                    .with_padding(Edges::new(12.0, 8.0, 3.0, 0.0))
+                    .with_font_size(13.0)
+                    .with_color(if selected { Color::WHITE } else { theme::TEXT })
+                    .with_background(if selected {
+                        theme::SELECTED
+                    } else {
+                        theme::PANEL
+                    }),
+            ),
+        )
+        .with_child(
+            // Not hittable: a click on the summary selects the row under it.
+            Node::label(format!("#{}  {}", entity.id, entity.summary())).with_style(Style {
+                hit_test: false,
+                ..text(11.0, theme::FAINT)
+                    .with_size(Size::Fill, Size::Fixed(LIVE_ROW))
+                    .with_padding(Edges::new(12.0, 8.0, 19.0, 0.0))
+            }),
+        )
+}
+
 fn viewport() -> Node {
     Node::panel()
         .with_id("viewport")
@@ -192,6 +313,9 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
             .with_clip(true),
     );
     let editable = state.play_state() == PlayState::Stopped;
+    if state.play_state() == PlayState::Playing {
+        return inspector_panel(live_inspector(body, state));
+    }
     match state.selected().and_then(|i| state.entities().get(i)) {
         None => {
             body = body.with_child(
@@ -211,23 +335,7 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
                 body = code_section(body, state, selected);
             }
             let mut component = String::new();
-            if state.play_state() == PlayState::Playing {
-                // The running world's values, read-only.
-                for row in state.inspector_rows() {
-                    match row {
-                        InspectorRow::Component { name, dynamic } => {
-                            component = name.clone();
-                            body = body.with_child(component_header(&name, dynamic, false));
-                            if dynamic && state.component_is_unused(&name) {
-                                body = body.with_child(unused_hint(&name));
-                            }
-                        }
-                        InspectorRow::Field { name, value } => {
-                            body = body.with_child(field_row(&component, &name, &value));
-                        }
-                    }
-                }
-            } else {
+            {
                 for item in state.inspector_items() {
                     match item {
                         InspectorItem::Component { name, dynamic } => {
@@ -254,6 +362,10 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
             }
         }
     }
+    inspector_panel(body)
+}
+
+fn inspector_panel(body: Node) -> Node {
     Node::panel()
         .with_id("inspector")
         .with_style(
@@ -263,6 +375,43 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
         )
         .with_child(panel_header("Inspector"))
         .with_child(body)
+}
+
+/// The inspector while playing: the live selection's current values, read-only.
+fn live_inspector(mut body: Node, state: &EditorState) -> Node {
+    let Some(title) = state.live_title() else {
+        return body.with_child(
+            Node::label("Select an entity in the list, or click one in the view")
+                .with_style(text(13.0, theme::FAINT).with_padding(Edges::all(12.0))),
+        );
+    };
+    body = body.with_child(
+        Node::label(title)
+            .with_id("inspector:title")
+            .with_style(text(15.0, theme::TEXT).with_padding(Edges::new(12.0, 12.0, 10.0, 8.0))),
+    );
+    if state.live_selection_despawned() {
+        return body;
+    }
+    if let Some(index) = state.live_scene_index() {
+        body = code_section(body, state, index);
+    }
+    let mut component = String::new();
+    for row in state.inspector_rows() {
+        match row {
+            InspectorRow::Component { name, dynamic } => {
+                component = name.clone();
+                body = body.with_child(component_header(&name, dynamic, false));
+                if dynamic && state.component_is_unused(&name) {
+                    body = body.with_child(unused_hint(&name));
+                }
+            }
+            InspectorRow::Field { name, value } => {
+                body = body.with_child(field_row(&component, &name, &value));
+            }
+        }
+    }
+    body
 }
 
 /// The "Code" section: the module systems that run on the entity, those one
@@ -558,6 +707,18 @@ fn top_bar(state: &EditorState, mode: Mode) -> Node {
         .with_child(button("build", "Build", theme::BUTTON))
         .with_child(button("reload_code", "Reload code", theme::BUTTON))
         .with_child(button("save", "Save", theme::BUTTON))
+        .with_children(if playing {
+            vec![
+                button(
+                    "pause",
+                    if state.is_paused() { "Resume" } else { "Pause" },
+                    theme::BUTTON,
+                ),
+                button("step", "Step", theme::BUTTON),
+            ]
+        } else {
+            Vec::new()
+        })
         .with_child(button(
             "play",
             if playing { "Stop" } else { "Play" },
@@ -633,7 +794,11 @@ fn build_document_with(
                                 .with_gap(1.0)
                                 .with_background(theme::BORDER),
                         )
-                        .with_child(hierarchy(state))
+                        .with_child(if state.play_state() == PlayState::Playing {
+                            live_hierarchy(state)
+                        } else {
+                            hierarchy(state)
+                        })
                         .with_child(viewport()),
                     // The hierarchy gives its room to the text; the inspector stays for its Code section.
                     Mode::Code => Node::panel()
@@ -801,7 +966,11 @@ impl EditorGui {
             self.apply_click(id);
         }
         for (id, text) in &events.texts {
-            if id.starts_with("edit:") {
+            if id == "live_search" {
+                self.state.set_live_search(text);
+            } else if id == "live_component" {
+                self.state.set_live_component(text);
+            } else if id.starts_with("edit:") {
                 self.drafts.insert(id.clone(), text.clone());
             }
         }
@@ -902,7 +1071,9 @@ impl EditorGui {
     }
 
     fn pick_in_viewport(&mut self, position: Vec2, size: Vec2, text: &dyn TextMeasure) {
-        if self.state.play_state() == PlayState::Playing {
+        let playing = self.state.play_state() == PlayState::Playing;
+        // A running game's own UI takes its clicks; paused, every click picks.
+        if playing && !self.state.is_paused() && self.state.pointer_over_game_ui() {
             return;
         }
         let Some(view) = self.rect_of("viewport_view", size, text) else {
@@ -922,6 +1093,13 @@ impl EditorGui {
             position.x * s - (view.x * s).round(),
             position.y * s - (view.y * s).round(),
         );
+        if playing {
+            match self.state.pick_live_at(x, y, w, h) {
+                Some(entity) => self.state.select_live(entity),
+                None => self.state.deselect(),
+            }
+            return;
+        }
         match self.state.pick_at(x, y, w, h) {
             Some(index) => self.state.select(index),
             None => self.state.deselect(),
@@ -1478,6 +1656,22 @@ impl EditorGui {
             self.jump_to_system(&name);
         } else if id == "play" {
             self.toggle_play();
+        } else if id == "pause" {
+            self.state.toggle_pause();
+        } else if id == "step" {
+            self.state.step_once(STEP_DT);
+        } else if let Some(bits) = id.strip_prefix("live:").and_then(|n| n.parse::<u64>().ok()) {
+            if let Some(entity) = bevy_ecs::entity::Entity::try_from_bits(bits) {
+                self.state.select_live(entity);
+            }
+        } else if id == "live_prev" || id == "live_next" {
+            let page = self.state.live_filter().map_or(0, |f| f.page);
+            let page = if id == "live_next" {
+                page + 1
+            } else {
+                page.saturating_sub(1)
+            };
+            self.state.live_page(page);
         } else if id == "reload_code" {
             self.reload_code();
         } else if let Some(name) = id.strip_prefix("component_remove:") {

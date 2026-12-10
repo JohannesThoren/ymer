@@ -277,3 +277,118 @@ fn askr_in_play_shows_its_ui_in_the_viewport() {
     let mut gui = back;
     gui.state_mut().stop();
 }
+
+/// E-26: the live view on Askr, whose scene has only `Run` and the camera; the
+/// rooms, tiles and monsters are spawned by its module. Launch arguments put a
+/// brute and a runner next to the player. Plays a built module as above and
+/// writes `05-live.png` (paused, a monster selected, the live list filtered
+/// by `Monster`) when `YMER_EDITOR_SHOTS` is set.
+#[test]
+#[ignore = "needs the Askr checkout with its module built"]
+fn askr_paused_in_play_lists_the_running_world_and_inspects_a_monster() {
+    use ymer_ui::{MonospaceMetrics, Vec2};
+    let root = askr_dir();
+    let project = Project::open(&root).unwrap();
+    let wasm = std::env::var_os("YMER_ASKR_WASM")
+        .map(PathBuf::from)
+        .or_else(|| project.module_file())
+        .expect("Askr has a game module");
+    let state = EditorState::open(project)
+        .unwrap()
+        .with_module_override(&wasm);
+    let mut gui = EditorGui::new(state);
+    gui.state_mut().play();
+    assert_eq!(
+        gui.state().play_state(),
+        PlayState::Playing,
+        "{}",
+        gui.state().status()
+    );
+    let mut args = ymer_runtime::launch::LaunchArgs::default();
+    args.set("spawn", "brute@2.5,0.5;runner@-2.5,-1").unwrap();
+    args.set("player-hp", "100").unwrap();
+    gui.state_mut().runtime_mut().unwrap().set_launch_args(args);
+    for _ in 0..20 {
+        gui.state_mut().step(1.0 / 60.0);
+    }
+    assert_eq!(
+        gui.state().play_state(),
+        PlayState::Playing,
+        "{}",
+        gui.state().status()
+    );
+    let all = gui.state().live_list();
+    assert!(
+        all.total > gui.state().entities().len() + 10,
+        "the module spawned the world: {} running, {} in the scene",
+        all.total,
+        gui.state().entities().len()
+    );
+
+    gui.state_mut().pause();
+    gui.rebuild();
+    let m = MonospaceMetrics::default();
+    let size = Vec2::new(1280.0, 720.0);
+    let click = |gui: &mut EditorGui, id: &str| {
+        let r = gui
+            .rect_of(id, size, &m)
+            .unwrap_or_else(|| panic!("no {id}"));
+        gui.click_at(
+            Vec2::new(r.x + r.width * 0.5, r.y + r.height * 0.5),
+            size,
+            &m,
+        );
+    };
+    click(&mut gui, "live_component");
+    gui.type_text("Monster", size, &m);
+    let monsters = gui.state().live_list();
+    assert!(monsters.matched >= 2, "{monsters:?}");
+    // The brute next to the player, clicked in the paused view (found by scanning
+    // the view with the same picking a click uses).
+    let world = gui.state().runtime().unwrap().world();
+    let brute = monsters
+        .rows
+        .iter()
+        .map(|r| r.entity)
+        .min_by(|a, b| {
+            let d = |e: &bevy_ecs::entity::Entity| {
+                let t = world.get::<Transform>(*e).unwrap().translation;
+                (t.x - 2.5).powi(2) + (t.y - 0.5).powi(2)
+            };
+            d(a).total_cmp(&d(b))
+        })
+        .unwrap();
+    let view = gui.rect_of("viewport_view", size, &m).unwrap();
+    let (w, h) = (view.width.round() as u32, view.height.round() as u32);
+    let mut at = None;
+    'scan: for y in (0..h).step_by(8) {
+        for x in (0..w).step_by(8) {
+            if gui.state_mut().pick_live_at(x as f32, y as f32, w, h) == Some(brute) {
+                at = Some(Vec2::new(view.x + x as f32, view.y + y as f32));
+                break 'scan;
+            }
+        }
+    }
+    let at = at.expect("the brute is in view");
+    gui.click_at(at, size, &m);
+    assert_eq!(gui.state().live_selected(), Some(brute));
+    let steps = gui.state().steps();
+    // Paused: the window's ticks do not step the game.
+    gui.state_mut().step(1.0 / 60.0);
+    assert_eq!(gui.state().steps(), steps);
+    let rows = gui.state().inspector_rows();
+    for component in ["Transform", "Sprite", "Monster", "Health"] {
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r, InspectorRow::Component { name, .. } if name == component)),
+            "{component}: {rows:?}"
+        );
+    }
+    gui.rebuild();
+    let (back, image) = render_gui(gui, 1280, 720).unwrap();
+    if let Some(dir) = shots() {
+        image.save(dir.join("05-live.png")).unwrap();
+    }
+    let mut gui = back;
+    gui.state_mut().stop();
+}

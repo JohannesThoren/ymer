@@ -20,6 +20,7 @@ use ymer_script::{ComponentDesc, Description, FieldType, GameModule, Scalar};
 
 use super::code::{self, GAME_PREFIX, SystemMatch};
 use super::edit::{self, InspectorItem};
+use super::live::{self, LiveFilter, LiveList};
 use super::play::{self, PlayInput};
 use super::viewport::{self, Bounds, Pickable};
 use crate::export::{ExportOptions, build_module, export_game_with_scene, export_pak_with_scene};
@@ -95,6 +96,13 @@ struct Playing {
     steps: u32,
     /// The UI frame, pointer, held keys and viewport size the game gets.
     input: PlayInput,
+    /// `step` does nothing while paused; `step_once` still advances a frame.
+    paused: bool,
+    /// The running entity the live view shows (E-26), and its label when it
+    /// was selected, for when it has despawned since.
+    selected: Option<(Entity, String)>,
+    /// The live list's search box, component filter and page.
+    filter: LiveFilter,
     // Declared last so the directory outlives the runtime's open pak.
     _dir: tempfile::TempDir,
 }
@@ -375,15 +383,22 @@ impl EditorState {
     }
 
     /// Selects the entity at `index`; an index outside the scene is ignored.
+    /// While playing, the live view selects its running entity too.
     pub fn select(&mut self, index: usize) {
         if index < self.entities.len() {
             self.selected = Some(index);
+            if let Some(playing) = self.playing.as_mut() {
+                playing.select_scene_entity(index);
+            }
         }
     }
 
-    /// Clears the selection.
+    /// Clears the selection (the live view's too while playing).
     pub fn deselect(&mut self) {
         self.selected = None;
+        if let Some(playing) = self.playing.as_mut() {
+            playing.selected = None;
+        }
     }
 
     pub fn play_state(&self) -> PlayState {
@@ -443,13 +458,21 @@ impl EditorState {
         let runtime = GameRuntime::load_with_mods(source, &packs)?;
         let entities = match_runtime_entities(&runtime, self.scene.entities.len());
         let input = PlayInput::new(&runtime)?;
-        Ok(Playing {
+        let mut playing = Playing {
             runtime,
             entities,
             steps: 0,
             input,
+            paused: false,
+            selected: None,
+            filter: LiveFilter::default(),
             _dir: dir,
-        })
+        };
+        // The scene's selection carries over to its running entity.
+        if let Some(index) = self.selected {
+            playing.select_scene_entity(index);
+        }
+        Ok(playing)
     }
 
     /// Discards the running game and returns to the edited scene.
@@ -460,9 +483,17 @@ impl EditorState {
         self.status = "Stopped".to_string();
     }
 
-    /// Advances the running game by `dt` seconds; does nothing when stopped.
-    /// A failing system stops the game and reports in the status text.
+    /// Advances the running game by `dt` seconds; does nothing when stopped or
+    /// paused. A failing system stops the game and reports in the status text.
     pub fn step(&mut self, dt: f32) {
+        if self.playing.as_ref().is_some_and(|p| !p.paused) {
+            self.step_once(dt);
+        }
+    }
+
+    /// Advances the running game by exactly one frame of `dt` seconds, paused or
+    /// not (the Step button). Held keys stay held; a press lasts this one frame.
+    pub fn step_once(&mut self, dt: f32) {
         let Some(playing) = self.playing.as_mut() else {
             return;
         };
@@ -533,6 +564,158 @@ impl EditorState {
     /// The running game, while playing.
     pub fn runtime(&self) -> Option<&GameRuntime> {
         self.playing.as_ref().map(|p| &p.runtime)
+    }
+
+    /// The running game, mutable (tests, launch arguments before the first step).
+    /// Changes reach only the run, never the edited scene.
+    pub fn runtime_mut(&mut self) -> Option<&mut GameRuntime> {
+        self.playing.as_mut().map(|p| &mut p.runtime)
+    }
+
+    // ------------------------------------------------- live view (E-26)
+
+    /// Stops stepping the running game; the viewport still draws it.
+    pub fn pause(&mut self) {
+        if let Some(playing) = self.playing.as_mut() {
+            playing.paused = true;
+            // A click held into the pause is let go, as the game will not see it.
+            playing.input.set_paused(true, &mut playing.runtime);
+        }
+    }
+
+    /// Lets the running game step again.
+    pub fn resume(&mut self) {
+        if let Some(playing) = self.playing.as_mut() {
+            playing.paused = false;
+            playing.input.set_paused(false, &mut playing.runtime);
+        }
+    }
+
+    pub fn toggle_pause(&mut self) {
+        if self.is_paused() {
+            self.resume();
+        } else {
+            self.pause();
+        }
+    }
+
+    /// True while a game plays and is paused.
+    pub fn is_paused(&self) -> bool {
+        self.playing.as_ref().is_some_and(|p| p.paused)
+    }
+
+    /// The page of the running world's entities that passes the live filters;
+    /// empty when stopped.
+    pub fn live_list(&self) -> LiveList {
+        let Some(playing) = self.playing.as_ref() else {
+            return LiveList::default();
+        };
+        live::live_list(
+            playing.runtime.world(),
+            playing.runtime.registry(),
+            &playing.filter,
+        )
+    }
+
+    /// The live list's filters and page.
+    pub fn live_filter(&self) -> Option<&LiveFilter> {
+        self.playing.as_ref().map(|p| &p.filter)
+    }
+
+    /// The live list's search box: part of a label or id. Back to the first page.
+    pub fn set_live_search(&mut self, text: &str) {
+        if let Some(playing) = self.playing.as_mut() {
+            playing.filter.search = text.to_string();
+            playing.filter.page = 0;
+        }
+    }
+
+    /// The live list's component filter: part of a component name. Back to the first page.
+    pub fn set_live_component(&mut self, text: &str) {
+        if let Some(playing) = self.playing.as_mut() {
+            playing.filter.component = text.to_string();
+            playing.filter.page = 0;
+        }
+    }
+
+    /// Shows page `page` (from 0) of the live list; past the end shows the last.
+    pub fn live_page(&mut self, page: usize) {
+        if let Some(playing) = self.playing.as_mut() {
+            playing.filter.page = page;
+        }
+        // Clamp, so Next past the end and then Previous moves at once.
+        let list = self.live_list();
+        if let Some(playing) = self.playing.as_mut() {
+            playing.filter.page = list.first / live::LIVE_PAGE;
+        }
+    }
+
+    /// Selects a running entity for the live inspector.
+    pub fn select_live(&mut self, entity: Entity) {
+        if let Some(playing) = self.playing.as_mut() {
+            let label = live::label_of(playing.runtime.world(), entity)
+                .unwrap_or_else(|| format!("Entity {}", entity.index_u32()));
+            playing.selected = Some((entity, label));
+        }
+    }
+
+    /// The running entity the live inspector shows (it may have despawned).
+    pub fn live_selected(&self) -> Option<Entity> {
+        self.playing.as_ref()?.selected.as_ref().map(|(e, _)| *e)
+    }
+
+    /// True when the live selection no longer exists in the running world.
+    pub fn live_selection_despawned(&self) -> bool {
+        self.playing.as_ref().is_some_and(|p| {
+            p.selected
+                .as_ref()
+                .is_some_and(|(e, _)| p.runtime.world().get_entity(*e).is_err())
+        })
+    }
+
+    /// The live inspector's title: the entity's label, or the label it had and
+    /// "(despawned)" once it is gone.
+    pub fn live_title(&self) -> Option<String> {
+        let playing = self.playing.as_ref()?;
+        let (entity, label) = playing.selected.as_ref()?;
+        Some(match live::label_of(playing.runtime.world(), *entity) {
+            Some(label) => label,
+            None => format!("{label} (despawned)"),
+        })
+    }
+
+    /// The scene entity (by position) the live selection came from, if any.
+    pub fn live_scene_index(&self) -> Option<usize> {
+        let playing = self.playing.as_ref()?;
+        let (entity, _) = playing.selected.as_ref()?;
+        playing.entities.as_ref()?.iter().position(|e| e == entity)
+    }
+
+    /// The running entity whose sprite is under pixel (`x`, `y`) of the
+    /// `width` x `height` viewport, seen through the game's camera as the
+    /// viewport draws it. The nearest sprite (largest z) wins.
+    pub fn pick_live_at(&mut self, x: f32, y: f32, width: u32, height: u32) -> Option<Entity> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let bounds = self.view_bounds();
+        let playing = self.playing.as_mut()?;
+        let world = playing.runtime.world_mut();
+        ymer_core::propagate_transforms(world);
+        let view_proj = live::game_view_proj(world, bounds, width, height);
+        let point = live::unproject(view_proj, width, height, Vec2::new(x, y))?;
+        let (items, entities) = live::pickables(world);
+        viewport::pick(&items, point).map(|i| entities[i])
+    }
+
+    /// True when the pointer is over the running game's own UI (its last UI frame).
+    pub fn pointer_over_game_ui(&self) -> bool {
+        self.playing.as_ref().is_some_and(|p| {
+            p.runtime
+                .world()
+                .get_resource::<ymer_runtime::doc_host::DocumentFocus>()
+                .is_some_and(|f| f.pointer_over)
+        })
     }
 
     /// Steps taken since play started.
@@ -667,40 +850,20 @@ impl EditorState {
         rows
     }
 
-    /// The selected entity's values in the running world, in the same shape.
+    /// The live selection's current values in the running world, in the same
+    /// shape; empty once it has despawned. Only this entity is read.
     fn live_rows(&self) -> Vec<InspectorRow> {
         let Some(playing) = &self.playing else {
             return Vec::new();
         };
-        let Some(entity) = self
-            .selected
-            .and_then(|i| playing.entities.as_ref()?.get(i).copied())
-        else {
-            // The entities could not be matched; the edited values are the best there is.
-            return self.scene_rows();
-        };
-        let world = playing.runtime.world();
-        let mut rows = Vec::new();
-        for dynamic in [false, true] {
-            let mut types: Vec<_> = playing
-                .runtime
-                .registry()
-                .iter()
-                .filter(|t| t.is_dynamic() == dynamic)
-                .collect();
-            types.sort_by_key(|t| t.name);
-            for ty in types {
-                let Some(raw) = ty.read(world, entity) else {
-                    continue;
-                };
-                rows.push(InspectorRow::Component {
-                    name: ty.name.to_string(),
-                    dynamic,
-                });
-                rows.extend(raw_fields(dynamic, raw.get_ron()));
+        match &playing.selected {
+            Some((entity, _)) => {
+                live::entity_rows(playing.runtime.world(), playing.runtime.registry(), *entity)
             }
+            // A scene entity that could not be matched: the edited values are the best there is.
+            None if self.selected.is_some() && playing.entities.is_none() => self.scene_rows(),
+            None => Vec::new(),
         }
-        rows
     }
 
     /// The selected entity as editable items (empty while playing: the
@@ -1424,9 +1587,10 @@ impl EditorState {
     }
 
     /// The selected sprite's corners in viewport pixels, for the selection frame.
+    /// While playing, the live selection's sprite seen through the game's camera.
     pub fn selection_outline(&mut self, width: u32, height: u32) -> Option<[(f32, f32); 4]> {
         if self.play == PlayState::Playing {
-            return None;
+            return self.live_outline(width, height);
         }
         let selected = self.selected?;
         let item = self.pickables().into_iter().find(|p| p.index == selected)?;
@@ -1437,9 +1601,32 @@ impl EditorState {
         }))
     }
 
+    fn live_outline(&mut self, width: u32, height: u32) -> Option<[(f32, f32); 4]> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let bounds = self.view_bounds();
+        let playing = self.playing.as_mut()?;
+        let (entity, _) = playing.selected.as_ref()?;
+        let entity = *entity;
+        let world = playing.runtime.world_mut();
+        ymer_core::propagate_transforms(world);
+        let e = world.get_entity(entity).ok()?;
+        let (size, global) = (e.get::<Sprite>()?.size, e.get::<GlobalTransform>()?.0);
+        let view_proj = live::game_view_proj(world, bounds, width, height);
+        let z = global.w_axis.z;
+        Some(viewport::sprite_corners(size, global).map(|c| {
+            let p = live::project(view_proj, width, height, ymer_core::Vec3::new(c.x, c.y, z));
+            (p.x, p.y)
+        }))
+    }
+
     /// Text for the status bar.
     pub fn summary(&self) -> String {
         let selection = match self.selected.and_then(|i| self.entities.get(i)) {
+            _ if self.playing.is_some() => self
+                .live_title()
+                .unwrap_or_else(|| "nothing selected".to_string()),
             Some(e) => e.label(),
             None => "nothing selected".to_string(),
         };
@@ -1451,9 +1638,24 @@ impl EditorState {
             selection,
             match self.play {
                 PlayState::Stopped => "Stopped".to_string(),
+                PlayState::Playing if self.is_paused() =>
+                    format!("Paused ({} steps)", self.steps()),
                 PlayState::Playing => format!("Playing ({} steps)", self.steps()),
             }
         )
+    }
+}
+
+impl Playing {
+    /// Selects the running entity of the scene entity at `index`, when the two
+    /// were matched at load.
+    fn select_scene_entity(&mut self, index: usize) {
+        let Some(entity) = self.entities.as_ref().and_then(|e| e.get(index).copied()) else {
+            return;
+        };
+        let label = live::label_of(self.runtime.world(), entity)
+            .unwrap_or_else(|| format!("Entity {}", entity.index_u32()));
+        self.selected = Some((entity, label));
     }
 }
 
@@ -1639,7 +1841,7 @@ fn match_runtime_entities(runtime: &GameRuntime, expected: usize) -> Option<Vec<
     (found.len() == expected).then_some(found)
 }
 
-fn raw_fields(dynamic: bool, text: &str) -> Vec<InspectorRow> {
+pub(super) fn raw_fields(dynamic: bool, text: &str) -> Vec<InspectorRow> {
     let fields = if dynamic {
         json_fields(text)
     } else {

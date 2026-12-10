@@ -395,7 +395,9 @@ impl SoftRenderer {
             canvas.blit(&scene, x, y);
             canvas.clip = Rect::EVERYTHING;
             let playing = gui.state().play_state() == PlayState::Playing;
-            let (tag, color) = if playing {
+            let (tag, color) = if playing && gui.state().is_paused() {
+                ("Paused", Color::rgb(0.90, 0.75, 0.40))
+            } else if playing {
                 ("Playing", Color::rgb(0.45, 0.80, 0.60))
             } else {
                 ("Scene", Color::rgb(0.62, 0.66, 0.74))
