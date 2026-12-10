@@ -372,6 +372,43 @@ Play exports the game (with the edited scene, saved or not) into a temporary
   releases always do. When the window loses the focus
   (`InputEvent::FocusLost`) the game lets go of every key and the mouse button
   the editor pressed in it (`EditorState::release_game_input`).
+- Live view (E-26, `gui/live.rs`): while playing, the hierarchy becomes
+  **Running world**, the entities of the running world rather than the scene
+  (a module that spawns its rooms, tiles and monsters shows them all). Rows are
+  sorted by the entity's index in the world (bevy's, `#<id>` under the label;
+  not the id the module sees, which is handed out on first use), labelled with
+  `Name` or `Entity <id>`, with a short component summary. A search box (part
+  of the label or the id) and a component filter (part of a component name,
+  any case) narrow the list; the count line says how many match of how many
+  there are. The list shows pages of `LIVE_PAGE` (100) rows in a scrolling
+  panel, with `<` and `>` when there are more, so 3,000 entities stay cheap to
+  rebuild every frame (only the shown rows get their component summary unless
+  the component filter needs it). Resources are not listed.
+- A click on a row, or on a sprite in the viewport, selects that running
+  entity (`EditorState::select_live`, `pick_live_at`). Picking goes through
+  the game's camera as the viewport draws it (the active camera's
+  view-projection, unprojected to the plane z = 0; the editor's fitted view
+  without a camera); the nearest sprite (largest z) wins and a click on
+  nothing clears the selection. Paused, every click in the viewport picks and
+  none reaches the game; running, a click on the game's own UI is the game's
+  and does not pick. Selecting a scene entity while playing (or having one
+  selected when Play starts) selects its running entity when the two were
+  matched at load. The selected sprite gets the selection frame.
+- The inspector shows the selected entity's engine and module components with
+  their current values, read-only (no edit widgets), read again every frame;
+  only that entity is read. When it despawns the title says
+  `<label> (despawned)` and the rows go. The Code section appears when the
+  entity came from the scene.
+- **Pause** / **Resume** and **Step** sit in the top bar while playing.
+  Paused, `step` (the window's tick) does nothing but the view still draws;
+  Step (`step_once`) advances exactly one frame (1/60 s) and keeps the game
+  paused. Keys held stay held over steps; a press lasts the frame it is
+  stepped in. Pausing lets go of a mouse button the game held. The viewport's
+  tag and the status bar say "Paused". Play again starts unpaused.
+- Not done (E-26): the list does not scroll to a selection picked in the
+  view; the module's entity ids are not shown; the component filter is
+  free text, not a list of the components present; values are text, not
+  folded trees.
 - Not done: other mouse buttons and the wheel do not reach the game; a game UI
   text field gets typed text, but a held editing key (Backspace) does not
   repeat in it as in the runner. The world and the UI are drawn into a new
