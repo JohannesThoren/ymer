@@ -348,9 +348,35 @@ Play exports the game (with the edited scene, saved or not) into a temporary
 - While playing, the viewport looks through the game's active camera when the
   world has one (`ViewMode::GameCamera`), so a camera that follows the player
   looks as in the game; without a camera it keeps the editor's fitted view.
-- Not done: the game's UI (`ymer_ui`) and its clear colour are not drawn in the
-  viewport, and a key held when the window loses focus stays down until it is
-  pressed and released again.
+- The viewport draws what the runner's window (and `GameRuntime::render_image`)
+  draws: `game.ron`'s clear colour and texture filter, the world, then the
+  module's UI (`ymer_ui`) on top in the game's UI font (`viewport::render_frame`,
+  every texture in the game loaded as `render_image` does). The UI is laid out
+  in game points with the game's `game.ron` window fitted to the viewport: the
+  scale is `min(viewport width / window width, viewport height / window
+  height)`, so a 960 x 540 game's UI looks as in its window, only smaller or
+  larger. The game's `Screen` is the viewport in pixels, so `ymer_ui` gets that
+  scale as in the runner. The "Playing" tag sits in the viewport's bottom left
+  corner, off the game's UI.
+- UI input goes the runner's way (`gui/play.rs`): before each step the editor
+  runs the UI frame (`doc_host::run_ui_frame_with_input` with
+  `ui_input_from_core`), so hover, `DocumentFocus` and clicks on buttons reach
+  the module in the same step. The pointer over the viewport is the game's
+  mouse position in viewport pixels (`EditorGui::game_pointer`; off the
+  viewport it is off the game's window); a left press over the viewport reaches
+  the game, and so does the release of a press it got (`game_button`). Typed
+  text reaches the game's `Input` too (its UI's text fields).
+- While the editor takes the keyboard (a question is open, a field has the
+  focus, or Code mode's source editor gets the keys;
+  `EditorGui::keyboard_captured`) key presses and text do not reach the game;
+  releases always do. When the window loses the focus
+  (`InputEvent::FocusLost`) the game lets go of every key and the mouse button
+  the editor pressed in it (`EditorState::release_game_input`).
+- Not done: other mouse buttons and the wheel do not reach the game; a game UI
+  text field gets typed text, but a held editing key (Backspace) does not
+  repeat in it as in the runner. The world and the UI are drawn into a new
+  software renderer each frame (textures and the font atlas loaded again), as
+  the viewport did before.
 
 ### Code mode: editing the module's Rust source
 
