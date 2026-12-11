@@ -193,7 +193,16 @@ impl DynamicFields {
 }
 
 /// ECS-komponenten: alla dynamiska komponenter på en entitet, per namn.
+///
+/// Varje namn har också en markörkomponent i bevy (E-33, se [`crate::markers`]). Krokarna
+/// håller den i takt när hela komponenten sätts in, byts ut eller tas bort; den som lägger
+/// till eller tar bort ett namn på plats (`get_mut` och [`DynamicComponent::insert`]) anropar
+/// [`crate::sync_module_markers`] efteråt. Registrets `ComponentType` gör det själv.
 #[derive(Component, Debug, Clone, PartialEq, Default)]
+#[component(
+    on_insert = crate::markers::on_dynamic_changed,
+    on_remove = crate::markers::on_dynamic_changed
+)]
 pub struct DynamicComponent {
     components: BTreeMap<String, DynamicFields>,
 }
@@ -498,7 +507,12 @@ impl DynamicType {
     fn store(&self, world: &mut World, entity: Entity, fields: DynamicFields) {
         let mut entity = world.entity_mut(entity);
         if let Some(mut existing) = entity.get_mut::<DynamicComponent>() {
+            let new = existing.get(self.name).is_none();
             existing.insert(self.name, fields);
+            if new {
+                let id = entity.id();
+                crate::markers::sync_module_markers(entity.into_world_mut(), id);
+            }
         } else {
             let mut component = DynamicComponent::default();
             component.insert(self.name, fields);
@@ -511,9 +525,14 @@ impl DynamicType {
         let Some(mut existing) = entity.get_mut::<DynamicComponent>() else {
             return;
         };
-        existing.components.remove(self.name);
+        if existing.components.remove(self.name).is_none() {
+            return;
+        }
         if existing.components.is_empty() {
             entity.remove::<DynamicComponent>();
+        } else {
+            let id = entity.id();
+            crate::markers::sync_module_markers(entity.into_world_mut(), id);
         }
     }
 }

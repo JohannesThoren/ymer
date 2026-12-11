@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use bevy_ecs::component::ComponentId;
 use bevy_ecs::prelude::*;
+use bevy_ecs::query::QueryBuilder;
 use ymer_core::keys;
 use ymer_core::{
     AssetSource, Camera, Collider, ConsoleLog, GlobalTransform, Input, LogLevel, RigidBody, Sprite,
@@ -802,6 +804,20 @@ impl Names {
 const GAME_PREFIX: &str = "game:";
 
 impl Column {
+    /// Bevy-komponenten som avgör om en entitet har kolumnen (E-33): en modulkomponents
+    /// markör, annars motorkomponenten.
+    fn component_id(&self, world: &mut World) -> ComponentId {
+        match self {
+            Column::Module(name) => ymer_scene::module_marker(world, name),
+            Column::Transform => world.register_component::<Transform>(),
+            Column::Sprite | Column::SpriteTexture => world.register_component::<Sprite>(),
+            Column::Parent => world.register_component::<ChildOf>(),
+            Column::Camera => world.register_component::<Camera>(),
+            Column::Collider => world.register_component::<Collider>(),
+            Column::RigidBody => world.register_component::<RigidBody>(),
+        }
+    }
+
     fn of(desc: &ymer_script::Description, names: &Names, id: usize) -> Result<Column> {
         let comp = desc
             .component(id)
@@ -876,6 +892,8 @@ pub struct GameRuntime {
     net: SharedNet,
     /// E-17: modlistan (`mods_list`, `mods_digest`) och var valen sparas.
     mod_catalog: SharedMods,
+    /// E-33: frågornas bevy-frågor (arketypindex), per filter.
+    queries: QueryCache,
 }
 
 /// Läget för en modmodul.
@@ -967,6 +985,7 @@ impl GameRuntime {
                     .collect(),
                 choices: Box::new(crate::mods::MemoryModChoices::default()),
             })),
+            queries: QueryCache::default(),
         };
         runtime.load_mods(mods);
 
@@ -1365,6 +1384,7 @@ impl GameRuntime {
                 sys,
                 dt,
                 &mut self.ids,
+                &mut self.queries,
             );
             drain_logs(&mut self.world, &mut self.module, "module");
             result.with_context(|| format!("systemet {:?} (id {})", sys.name, sys.id))?;
@@ -1386,6 +1406,7 @@ impl GameRuntime {
                     sys,
                     dt,
                     &mut self.ids,
+                    &mut self.queries,
                 );
                 drain_logs(
                     &mut self.world,
@@ -1758,17 +1779,6 @@ fn has(e: &EntityRef, c: &Column) -> bool {
     }
 }
 
-/// Har entiteten något som en modul kan se (modulkomponenter eller en motorkomponent)?
-fn abi_visible(e: &EntityRef) -> bool {
-    e.contains::<DynamicComponent>()
-        || e.contains::<Transform>()
-        || e.contains::<Sprite>()
-        || e.contains::<ChildOf>()
-        || e.contains::<Camera>()
-        || e.contains::<Collider>()
-        || e.contains::<RigidBody>()
-}
-
 /// Vad en fråga kräver av en entitet.
 struct Filter {
     required: Vec<Column>,
@@ -1779,18 +1789,104 @@ struct Filter {
 }
 
 impl Filter {
-    fn matches(&self, e: &EntityRef) -> bool {
-        let base = if self.required.is_empty() && self.with.is_empty() {
-            if self.legacy_empty {
-                e.contains::<DynamicComponent>()
-            } else {
-                abi_visible(e)
-            }
-        } else {
-            true
+    /// Filtret som bevy-komponenter: modulkomponenter blir markörer (E-33,
+    /// `ymer_scene::markers`), så att samma krav väljer arketyper.
+    fn key(&self, world: &mut World) -> FilterKey {
+        let mut ids = |cols: &[&Column]| {
+            let mut v: Vec<ComponentId> = cols.iter().map(|c| c.component_id(world)).collect();
+            v.sort();
+            v.dedup();
+            v
         };
-        base && self.required.iter().chain(&self.with).all(|c| has(e, c))
-            && !self.without.iter().any(|c| has(e, c))
+        let with: Vec<&Column> = self.required.iter().chain(&self.with).collect();
+        let without: Vec<&Column> = self.without.iter().collect();
+        let base = if !with.is_empty() {
+            Base::Any
+        } else if self.legacy_empty {
+            Base::Dynamic
+        } else {
+            Base::AbiVisible
+        };
+        FilterKey {
+            with: ids(&with),
+            without: ids(&without),
+            base,
+        }
+    }
+}
+
+/// Vad en entitet utan krav (inga kolumner, inget `with`) måste ha för att räknas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Base {
+    /// Kraven räcker.
+    Any,
+    /// Det gamla systemet utan kolumner: modulkomponenter (`DynamicComponent`).
+    Dynamic,
+    /// Något som en modul kan se: modulkomponenter eller en motorkomponent i ABI:t.
+    AbiVisible,
+}
+
+/// En fråga som bevy-filter: komponenter som krävs, som inte får finnas, och basen.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FilterKey {
+    with: Vec<ComponentId>,
+    without: Vec<ComponentId>,
+    base: Base,
+}
+
+/// E-33: en `QueryState` per filter. Bevy håller listan över matchande arketyper och
+/// uppdaterar den bara med nya arketyper, så en fråga besöker bara sina träffar. Byggs om
+/// om världen byts.
+#[derive(Default)]
+struct QueryCache {
+    world: Option<bevy_ecs::world::WorldId>,
+    states: HashMap<FilterKey, QueryState<Entity>>,
+}
+
+impl QueryCache {
+    /// Entiteterna som matchar `filter`, i `Entity`-ordning (som när hela världen skannades).
+    fn matching(&mut self, world: &mut World, filter: &Filter) -> Vec<Entity> {
+        if self.world != Some(world.id()) {
+            self.states.clear();
+            self.world = Some(world.id());
+        }
+        let key = filter.key(world);
+        let state = match self.states.entry(key) {
+            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                let key = v.key();
+                let mut b = QueryBuilder::<Entity>::new(world);
+                for &id in &key.with {
+                    b.with_id(id);
+                }
+                for &id in &key.without {
+                    b.without_id(id);
+                }
+                match key.base {
+                    Base::Any => {}
+                    Base::Dynamic => {
+                        b.with::<DynamicComponent>();
+                    }
+                    Base::AbiVisible => {
+                        b.or(|b| {
+                            b.with::<DynamicComponent>();
+                            b.with::<Transform>();
+                            b.with::<Sprite>();
+                            b.with::<ChildOf>();
+                            b.with::<Camera>();
+                            b.with::<Collider>();
+                            b.with::<RigidBody>();
+                        });
+                    }
+                }
+                let state = b.build();
+                v.insert(state)
+            }
+        };
+        state.update_archetypes(world);
+        let mut handles: Vec<Entity> = state.iter(world).collect();
+        handles.sort();
+        handles
     }
 }
 
@@ -1809,6 +1905,7 @@ fn run_one(
     sys: &SystemDesc,
     dt: f32,
     ids: &mut AbiIds,
+    queries: &mut QueryCache,
 ) -> Result<()> {
     let desc = module.description().clone();
 
@@ -1849,12 +1946,7 @@ fn run_one(
             without: named(&query.without)?,
             legacy_empty: sys.queries.is_none() && columns.is_empty(),
         };
-        let mut handles: Vec<Entity> = world
-            .iter_entities()
-            .filter(|e| filter.matches(e))
-            .map(|e| e.id())
-            .collect();
-        handles.sort();
+        let handles = queries.matching(world, &filter);
         let mask_size = if query.has_mask() { 4 } else { 0 };
         let payload_size: usize = mask_size
             + columns

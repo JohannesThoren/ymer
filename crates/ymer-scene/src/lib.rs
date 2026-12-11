@@ -6,11 +6,13 @@
 //! går genom registret istället för att känna till typerna.
 
 pub mod dynamic;
+pub mod markers;
 
 use dynamic::DynamicType;
 pub use dynamic::{
     DynamicComponent, DynamicField, DynamicFields, DynamicSchema, DynamicValue, FieldType,
 };
+pub use markers::{module_marker, sync_module_markers};
 
 use std::collections::BTreeMap;
 
@@ -265,6 +267,7 @@ impl TypeRegistry {
 pub fn register_builtin_types(registry: &mut TypeRegistry) {
     use ymer_core::{
         Camera, Collider, EntityName, MeshInstance, RigidBody, Sprite, SpriteAnimation, Transform,
+        Ui,
     };
 
     registry
@@ -275,7 +278,9 @@ pub fn register_builtin_types(registry: &mut TypeRegistry) {
         .register::<Sprite>("Sprite")
         .register::<SpriteAnimation>("SpriteAnimation")
         .register::<Collider>("Collider")
-        .register::<RigidBody>("RigidBody");
+        .register::<RigidBody>("RigidBody")
+        // E-30: en skärm (HUD, meny ...) med sitt UI-träd.
+        .register::<Ui>("Ui");
 }
 
 /// Tar bort alla entiteter som registret känner igen – alltså scenen –

@@ -74,7 +74,12 @@ Rules, as enforced by `ymer-scene/src/dynamic.rs` and covered by
   contain every field.
 - Several dynamic components can sit on one entity. The runtime stores them in a
   single ECS component, `DynamicComponent`, a map from component name to field
-  values (bevy allows only one component per Rust type on an entity).
+  values (bevy allows only one component per Rust type on an entity). Each name
+  in it also has an empty marker component (`ymer::module::<Name>`, E-33), so
+  entities fall into bevy archetypes by their module components and module
+  queries visit only the archetypes that match. Hooks and the registry keep the
+  markers in step; code that adds or removes a name in place through `get_mut`
+  calls `ymer_scene::sync_module_markers` afterwards.
 - Saving writes fields in schema order and round-trips: loading a saved scene
   and saving it again gives the same text.
 
