@@ -99,6 +99,20 @@ fn build() -> Vec<ComponentDesc> {
             default: serde_json::Value::Null,
             public: false,
         },
+        // E-30: en skärm (`ymer_core::Ui`). `source` är ett handtag från `texture_id` för en
+        // `.ui`-fil (0 = modulens träd från `ymer_ui`); `anchor` är 0 (top_left) till 8
+        // (bottom_right) i läsordning.
+        ComponentDesc {
+            name: "Ui".into(),
+            fields: vec![
+                field("source", u32_),
+                field("visible", boolean),
+                field("layer", FieldType::Scalar(Scalar::I32)),
+                field("anchor", u32_),
+            ],
+            default: serde_json::Value::Null,
+            public: false,
+        },
     ]
 }
 

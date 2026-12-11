@@ -716,6 +716,89 @@ pub fn animate_sprites(time: Res<Time>, mut query: Query<(&mut Sprite, &mut Spri
     }
 }
 
+// ------------------------------------------------------------------- ui
+
+/// E-30: en skärm (HUD, väska, handlare, meny) som en entitet. Hela UI-trädet hör till
+/// entiteten; noderna är inte entiteter. Trädet kommer från `source`, en `.ui`-fil i spelet
+/// (RON, se `docs/ui-format.md`), eller, när `source` är tom, från modulens `ymer_ui`.
+#[derive(Component, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ui {
+    /// Sökväg till en `.ui`-fil, t.ex. `"ui/hud.ui"`. Tom: modulens träd.
+    #[serde(default)]
+    pub source: String,
+    /// En dold skärm ritas inte och tar inga klick.
+    #[serde(default = "yes")]
+    pub visible: bool,
+    /// Ritordning: lägre först (underst). Lika: entitetsordningen i världen.
+    #[serde(default)]
+    pub layer: i32,
+    /// Ankaret för trädets toppnoder som inte anger ett eget.
+    #[serde(default)]
+    pub anchor: UiAnchor,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            visible: true,
+            layer: 0,
+            anchor: UiAnchor::TopLeft,
+        }
+    }
+}
+
+impl Ui {
+    /// En skärm som ritar `.ui`-filen `source`.
+    pub fn file(source: impl Into<String>) -> Self {
+        Self {
+            source: source.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Var på skärmen en toppnod hamnar. Ordningen är ABI:t (`Ui.anchor` 0 till 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiAnchor {
+    #[default]
+    TopLeft,
+    TopCenter,
+    TopRight,
+    CenterLeft,
+    Center,
+    CenterRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl UiAnchor {
+    /// Alla ankare i ABI-ordning.
+    pub const ALL: [UiAnchor; 9] = [
+        UiAnchor::TopLeft,
+        UiAnchor::TopCenter,
+        UiAnchor::TopRight,
+        UiAnchor::CenterLeft,
+        UiAnchor::Center,
+        UiAnchor::CenterRight,
+        UiAnchor::BottomLeft,
+        UiAnchor::BottomCenter,
+        UiAnchor::BottomRight,
+    ];
+
+    /// Ankarets nummer i ABI:t.
+    pub fn index(self) -> u32 {
+        Self::ALL.iter().position(|a| *a == self).unwrap_or(0) as u32
+    }
+
+    /// Ankaret med nummer `index`, om det finns.
+    pub fn from_index(index: u32) -> Option<Self> {
+        Self::ALL.get(index as usize).copied()
+    }
+}
+
 // ------------------------------------------------------------ hierarki
 
 /// Räknar ut `GlobalTransform` för alla entiteter genom att gå ned i

@@ -171,6 +171,17 @@ pub const ENGINE_COMPONENTS: &[(&str, &[(&str, FieldType)])] = &[
             ("grounded", FieldType::Bool),
         ],
     ),
+    // E-30: en skärm; `source` är ett handtag från `texture_id` (0 = modulens `ymer_ui`-träd),
+    // `anchor` 0 (top_left) till 8 (bottom_right).
+    (
+        "Ui",
+        &[
+            ("source", FieldType::U32),
+            ("visible", FieldType::Bool),
+            ("layer", FieldType::I32),
+            ("anchor", FieldType::U32),
+        ],
+    ),
 ];
 
 /// Komponent-id med den här biten satt är ett index i [`ENGINE_COMPONENTS`].
@@ -2250,7 +2261,8 @@ mod tests {
                 ("Camera", 24),
                 ("SpriteTexture", 4),
                 ("Collider", 24),
-                ("RigidBody", 20)
+                ("RigidBody", 20),
+                ("Ui", 16)
             ]
         );
     }

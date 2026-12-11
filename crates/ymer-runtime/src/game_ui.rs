@@ -5,13 +5,19 @@
 //! ger aldrig panik. [`GameUiView`] är den `DocumentView` som fönstret (`DocHost`) ritar;
 //! den delar tillstånd med [`crate::game_runtime::GameRuntime`] som bygger trädet varje
 //! bildruta och läser klicken nästa gång.
+//!
+//! E-30: en skärm är en entitet med motorkomponenten [`ymer_core::Ui`]. Dess träd kommer från
+//! en `.ui`-fil ([`parse_ui_file`], samma schema i RON, se `docs/ui-format.md`) eller, utan
+//! fil, från modulens `ymer_ui`. [`compose_screens`] lägger de synliga skärmarnas toppnoder i
+//! en rot, i `layer`-ordning.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Result, anyhow, bail, ensure};
-use bevy_ecs::prelude::World;
+use bevy_ecs::prelude::{Entity, World};
 use serde_json::{Map, Value};
+use ymer_core::{AssetSource, ConsoleLog, LogLevel, Ui, UiAnchor};
 use ymer_ui::prelude::*;
 use ymer_ui::style::NineSlice;
 
@@ -39,6 +45,11 @@ pub(crate) struct UiShared {
     pub changes: Vec<(String, String)>,
     /// Senaste vyn i logiska punkter, om fönstret har gett den.
     pub viewport: Option<[f32; 2]>,
+    /// E-30: modulens senaste träd (toppnoderna), tolkat med sin skärms ankare.
+    pub module_nodes: Option<Vec<Node>>,
+    /// E-30: tolkade `.ui`-filer per (sökväg, ankare); `None` är en fil som inte gick att
+    /// läsa (felet är redan loggat). Läses en gång per körning.
+    pub files: HashMap<(String, UiAnchor), Option<Vec<Node>>>,
 }
 
 impl UiShared {
@@ -102,12 +113,58 @@ const FIELD_BG: Color = Color::rgb(0.11, 0.13, 0.19);
 /// Varje nod har `kind` (`panel`, `row`, `column`, `label`, `button`, `image`, `bar`,
 /// `spacer`, `text_field`) och valfria fält; okända fält är fel. Se `docs/abi.md` för hela listan.
 pub fn parse_ui_tree(json: &[u8]) -> Result<Node> {
+    parse_ui_tree_anchored(json, Anchor::TopLeft)
+}
+
+/// Som [`parse_ui_tree`], men toppnoder utan eget `anchor` får `anchor` (E-30: skärmens).
+pub(crate) fn parse_ui_tree_anchored(json: &[u8], anchor: Anchor) -> Result<Node> {
     ensure!(
         json.len() <= MAX_BYTES,
         "UI-trädet är {} byte, gränsen är {MAX_BYTES}",
         json.len()
     );
     let value: Value = serde_json::from_slice(json).map_err(|e| anyhow!("ogiltig JSON: {e}"))?;
+    tree_from_value(value, anchor)
+}
+
+/// E-30: tolkar en `.ui`-fil. Det är samma schema som `ymer_ui`-trädet (`docs/abi.md`) och
+/// samma gränser (1 MiB, [`MAX_NODES`] noder, djup [`MAX_DEPTH`]), skrivet i RON:
+///
+/// ```ron
+/// (version: 1, nodes: [
+///     (kind: "label", id: "hp", text: "HP", anchor: "top_left", offset: [8, 8]),
+/// ])
+/// ```
+///
+/// Fel namnger noden och fältet, som för modulens träd. Formatet står i `docs/ui-format.md`.
+pub fn parse_ui_file(bytes: &[u8]) -> Result<Node> {
+    parse_ui_file_anchored(bytes, Anchor::TopLeft)
+}
+
+pub(crate) fn parse_ui_file_anchored(bytes: &[u8], anchor: Anchor) -> Result<Node> {
+    ensure!(
+        bytes.len() <= MAX_BYTES,
+        "UI-filen är {} byte, gränsen är {MAX_BYTES}",
+        bytes.len()
+    );
+    let text = std::str::from_utf8(bytes).map_err(|e| anyhow!("UI-filen är inte UTF-8: {e}"))?;
+    let value: Value = ron::from_str(text).map_err(|e| anyhow!("ogiltig RON: {e}"))?;
+    tree_from_value(value, anchor)
+}
+
+/// Rotnoden runtimen lägger runt toppnoderna: en helskärms-`stack` som inte tar klick.
+fn root(children: Vec<Node>) -> Node {
+    Node::panel()
+        .with_id(ROOT_ID)
+        .with_style(
+            Style::stack()
+                .with_size(Size::Fill, Size::Fill)
+                .without_hit_test(),
+        )
+        .with_children(children)
+}
+
+fn tree_from_value(value: Value, anchor: Anchor) -> Result<Node> {
     let Value::Object(mut top) = value else {
         bail!("roten måste vara ett objekt med fältet \"nodes\"");
     };
@@ -126,25 +183,23 @@ pub fn parse_ui_tree(json: &[u8]) -> Result<Node> {
     let Value::Array(nodes) = nodes else {
         bail!("fältet \"nodes\" måste vara en lista");
     };
-    let mut parser = Parser::default();
+    let mut parser = Parser {
+        default_anchor: anchor,
+        ..Parser::default()
+    };
     let mut children = Vec::new();
     for (i, node) in nodes.iter().enumerate() {
         children.push(parser.node(node, &format!("nodes[{i}]"), 1)?);
     }
-    Ok(Node::panel()
-        .with_id(ROOT_ID)
-        .with_style(
-            Style::stack()
-                .with_size(Size::Fill, Size::Fill)
-                .without_hit_test(),
-        )
-        .with_children(children))
+    Ok(root(children))
 }
 
 #[derive(Default)]
 struct Parser {
     count: usize,
     ids: HashSet<String>,
+    /// Ankaret för toppnoder utan eget (E-30).
+    default_anchor: Anchor,
 }
 
 const KINDS: &[&str] = &[
@@ -212,6 +267,9 @@ impl Parser {
                 .with_radius(3.0),
             _ => Style::default(),
         };
+        if depth == 1 {
+            style.anchor = self.default_anchor;
+        }
         // Etiketter, bilder och staplar tar inte klick som standard (spelet bakom ska nås).
         if matches!(kind.as_str(), "label" | "image" | "bar" | "spacer") {
             style.hit_test = false;
@@ -576,4 +634,103 @@ impl Fields {
         );
         Ok(NineSlice::new(image.clone(), (w, h), border))
     }
+}
+
+// ------------------------------------------------------------------ skärmar (E-30)
+
+/// `ymer_core::UiAnchor` som `ymer-ui`:s ankare.
+pub fn anchor_of(anchor: UiAnchor) -> Anchor {
+    match anchor {
+        UiAnchor::TopLeft => Anchor::TopLeft,
+        UiAnchor::TopCenter => Anchor::TopCenter,
+        UiAnchor::TopRight => Anchor::TopRight,
+        UiAnchor::CenterLeft => Anchor::CenterLeft,
+        UiAnchor::Center => Anchor::Center,
+        UiAnchor::CenterRight => Anchor::CenterRight,
+        UiAnchor::BottomLeft => Anchor::BottomLeft,
+        UiAnchor::BottomCenter => Anchor::BottomCenter,
+        UiAnchor::BottomRight => Anchor::BottomRight,
+    }
+}
+
+/// Skärmarna i ritordning: `layer`, sedan entiteten.
+fn screens(world: &mut World) -> Vec<(Entity, Ui)> {
+    let mut q = world.query::<(Entity, &Ui)>();
+    let mut out: Vec<(Entity, Ui)> = q.iter(world).map(|(e, ui)| (e, ui.clone())).collect();
+    out.sort_by_key(|(e, ui)| (ui.layer, *e));
+    out
+}
+
+/// Var modulens träd ritas: `None` om det är dolt, annars ankaret för dess toppnoder.
+/// Utan skärm utan fil visas det som före E-30 (överst till vänster, ovanpå lager 0). Med
+/// sådana skärmar hör det till den första synliga; är alla dolda är trädet dolt.
+pub(crate) fn module_screen(world: &mut World) -> Option<UiAnchor> {
+    let screens = screens(world);
+    let mut fileless = screens
+        .iter()
+        .filter(|(_, ui)| ui.source.is_empty())
+        .peekable();
+    if fileless.peek().is_none() {
+        return Some(UiAnchor::TopLeft);
+    }
+    fileless.find(|(_, ui)| ui.visible).map(|(_, ui)| ui.anchor)
+}
+
+/// Bygger dokumentet som ritas: de synliga skärmarnas toppnoder i en rot, i ritordning.
+/// Modulens träd (`shared.module_nodes`) ligger på den första synliga skärmen utan fil, eller
+/// på lager 0 om det inte finns någon skärm utan fil. En fil som inte går att läsa eller tolka
+/// loggas en gång i konsolen och hoppas över. Inget att rita ger `None`.
+pub(crate) fn compose_screens(world: &mut World, source: &dyn AssetSource, shared: &mut UiShared) {
+    let screens = screens(world);
+    let has_fileless = screens.iter().any(|(_, ui)| ui.source.is_empty());
+    let mut module = shared.module_nodes.clone();
+    let mut layers: Vec<(i32, Vec<Node>)> = Vec::new();
+    if !has_fileless && let Some(nodes) = module.take() {
+        layers.push((0, nodes));
+    }
+    for (_, ui) in &screens {
+        if !ui.visible {
+            continue;
+        }
+        if ui.source.is_empty() {
+            if let Some(nodes) = module.take() {
+                layers.push((ui.layer, nodes));
+            }
+            continue;
+        }
+        let key = (ui.source.clone(), ui.anchor);
+        if !shared.files.contains_key(&key) {
+            let parsed = source
+                .read(&ui.source)
+                .map_err(|e| anyhow!("kunde inte läsa: {e}"))
+                .and_then(|bytes| parse_ui_file_anchored(&bytes, anchor_of(ui.anchor)));
+            let nodes = match parsed {
+                Ok(root) => Some(root.children),
+                Err(err) => {
+                    if let Some(mut console) = world.get_resource_mut::<ConsoleLog>() {
+                        console.push(
+                            LogLevel::Error,
+                            format!("UI-filen {:?}: {err:#}", ui.source),
+                            "ui",
+                        );
+                    }
+                    None
+                }
+            };
+            shared.files.insert(key.clone(), nodes);
+        }
+        if let Some(Some(nodes)) = shared.files.get(&key) {
+            layers.push((ui.layer, nodes.clone()));
+        }
+    }
+    // Stabil sortering: modulens implicita lager 0 före skärmar på samma lager som bara
+    // finns i världen, annars i ritordning.
+    layers.sort_by_key(|(layer, _)| *layer);
+    shared.document = if layers.is_empty() {
+        None
+    } else {
+        Some(Document::new(root(
+            layers.into_iter().flat_map(|(_, nodes)| nodes).collect(),
+        )))
+    };
 }

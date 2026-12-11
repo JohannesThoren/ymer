@@ -285,5 +285,29 @@ fn collider_and_rigid_body_are_engine_components_5_and_6() {
             ("grounded", FieldType::Scalar(Scalar::Bool)),
         ]
     );
-    assert_eq!(t.len(), 7, "new engine components are added last");
+    assert!(t.len() >= 7, "new engine components are added last");
+}
+
+#[test]
+fn ui_is_engine_component_7() {
+    // E-30: a screen's source (handle from `texture_id`, 0 = the module's tree), whether it is
+    // drawn, its layer and the anchor of its top nodes.
+    let t = engine_components();
+    assert_eq!(ymer_script::engine_component_index("Ui"), Some(7));
+    assert_eq!(t[7].size_bytes(), 16);
+    let fields: Vec<(&str, FieldType)> = t[7]
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.ty))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("source", FieldType::Scalar(Scalar::U32)),
+            ("visible", FieldType::Scalar(Scalar::Bool)),
+            ("layer", FieldType::Scalar(Scalar::I32)),
+            ("anchor", FieldType::Scalar(Scalar::U32)),
+        ]
+    );
+    assert_eq!(t.len(), 8, "new engine components are added last");
 }

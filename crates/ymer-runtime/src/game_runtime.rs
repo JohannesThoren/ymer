@@ -17,7 +17,7 @@ use bevy_ecs::query::QueryBuilder;
 use ymer_core::keys;
 use ymer_core::{
     AssetSource, Camera, Collider, ConsoleLog, GlobalTransform, Input, LogLevel, RigidBody, Sprite,
-    Time, Transform,
+    Time, Transform, Ui,
 };
 use ymer_mod::ModPack;
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
@@ -28,7 +28,10 @@ use ymer_script::{
 };
 use ymer_ui::Document;
 
-use crate::game_ui::{GameUiView, SharedUi, UiShared, lock, parse_ui_tree};
+use crate::game_ui::{
+    GameUiView, SharedUi, UiShared, anchor_of, compose_screens, lock, module_screen,
+    parse_ui_tree_anchored,
+};
 use crate::launch::LaunchArgs;
 use crate::manifest::{GameManifest, MANIFEST_FILE};
 use crate::net::{NativeNet, NetBackend, NetHub};
@@ -45,7 +48,9 @@ pub mod codec {
     use ymer_scene::{DynamicFields, DynamicValue};
     use ymer_script::{ComponentDesc, FieldType, Scalar};
 
-    use ymer_core::{Camera, Collider, Color, Quat, RigidBody, Sprite, Transform, Vec2, Vec3};
+    use ymer_core::{
+        Camera, Collider, Color, Quat, RigidBody, Sprite, Transform, Ui, UiAnchor, Vec2, Vec3,
+    };
 
     fn put(out: &mut Vec<u8>, xs: &[f32]) {
         xs.iter()
@@ -178,6 +183,38 @@ pub mod codec {
             gravity_scale,
             grounded: take_u32(bytes, 16) != 0,
         })
+    }
+
+    /// E-30: `Ui` som 16 byte: source (handtag, anroparen ger det), visible (bool), layer (i32),
+    /// anchor (u32, 0 till 8).
+    pub fn encode_ui(ui: &Ui, source: u32, out: &mut Vec<u8>) {
+        out.extend_from_slice(&source.to_le_bytes());
+        out.extend_from_slice(&u32::from(ui.visible).to_le_bytes());
+        out.extend_from_slice(&ui.layer.to_le_bytes());
+        out.extend_from_slice(&ui.anchor.index().to_le_bytes());
+    }
+
+    /// Tolkar exakt 16 byte. Handtaget i `source` (byte 0) slår anroparen upp; här blir
+    /// `source` det namn anroparen ger. Ett ankare utanför 0 till 8 är fel.
+    pub fn decode_ui(bytes: &[u8], source: String) -> Result<Ui> {
+        ensure!(
+            bytes.len() == 16,
+            "Ui förväntar 16 bytes, fick {}",
+            bytes.len()
+        );
+        let anchor = take_u32(bytes, 12);
+        Ok(Ui {
+            source,
+            visible: take_u32(bytes, 4) != 0,
+            layer: take_u32(bytes, 8) as i32,
+            anchor: UiAnchor::from_index(anchor)
+                .with_context(|| format!("Ui.anchor måste vara 0 till 8, fick {anchor}"))?,
+        })
+    }
+
+    /// Handtaget i en `Ui`-kolumn (byte 0 till 4).
+    pub fn ui_source(bytes: &[u8]) -> u32 {
+        take_u32(bytes, 0)
     }
 
     /// Tolkar exakt 44 byte. Texturen ingår inte i ABI:t; anroparen anger den (den
@@ -775,6 +812,8 @@ enum Column {
     Collider,
     /// E-15: `ymer_core::RigidBody`.
     RigidBody,
+    /// E-30: `ymer_core::Ui` (källan som handtag).
+    Ui,
 }
 
 /// Namnen i världen för en moduls komponenter, efter modulens komponentindex. Spelmodulens
@@ -815,6 +854,7 @@ impl Column {
             Column::Camera => world.register_component::<Camera>(),
             Column::Collider => world.register_component::<Collider>(),
             Column::RigidBody => world.register_component::<RigidBody>(),
+            Column::Ui => world.register_component::<Ui>(),
         }
     }
 
@@ -833,6 +873,7 @@ impl Column {
             "SpriteTexture" => Ok(Column::SpriteTexture),
             "Collider" => Ok(Column::Collider),
             "RigidBody" => Ok(Column::RigidBody),
+            "Ui" => Ok(Column::Ui),
             other => bail!("runtimen saknar kodning för motorkomponenten {other:?}"),
         }
     }
@@ -849,6 +890,7 @@ enum RowUpdate {
     SpriteTexture(String),
     Collider(Collider),
     RigidBody(RigidBody),
+    Ui(Ui),
 }
 
 /// Komponenterna i ett spawn-kommando, sorterade efter ägare.
@@ -864,6 +906,8 @@ struct Spawn {
     camera: Option<Camera>,
     collider: Option<Collider>,
     body: Option<RigidBody>,
+    /// E-30: en skärm.
+    ui: Option<Ui>,
     /// E-1: texturnamnet ur `SpriteTexture`, läggs på spawnens `Sprite`.
     texture: Option<String>,
 }
@@ -1438,7 +1482,19 @@ impl GameRuntime {
     /// Anropar `ymer_ui` med klicken sedan förra bildrutan och byter ut UI-trädet. Ett
     /// ogiltigt träd är ett fel och det förra trädet ligger kvar.
     fn run_ui(&mut self, dt: f32) -> Result<()> {
+        let result = self.run_module_ui(dt);
+        // E-30: skärmarna (entiteter med `Ui`) ritas även när modulens träd var ogiltigt.
+        let mut shared = lock(&self.ui);
+        compose_screens(&mut self.world, self.source.as_ref(), &mut shared);
+        result
+    }
+
+    fn run_module_ui(&mut self, dt: f32) -> Result<()> {
         if !self.module.has_ui() {
+            // Klick på `.ui`-skärmar har ingen mottagare; de ska inte samlas på hög.
+            let mut ui = lock(&self.ui);
+            ui.clicks.clear();
+            ui.changes.clear();
             return Ok(());
         }
         let (clicked, changed, viewport) = {
@@ -1466,14 +1522,18 @@ impl GameRuntime {
             changed: &changed,
         });
         let out = self.module.run_ui(dt, &blob).context("ymer_ui")?;
-        let document = match out {
+        // E-30: trädets toppnoder får ankaret från skärmen de hör till.
+        let anchor = module_screen(&mut self.world).unwrap_or_default();
+        let nodes = match out {
             None => return Ok(()),
             Some(json) if json.is_empty() => None,
-            Some(json) => Some(Document::new(
-                parse_ui_tree(&json).context("ymer_ui lämnade ett ogiltigt UI-träd")?,
-            )),
+            Some(json) => Some(
+                parse_ui_tree_anchored(&json, anchor_of(anchor))
+                    .context("ymer_ui lämnade ett ogiltigt UI-träd")?
+                    .children,
+            ),
         };
-        lock(&self.ui).document = document;
+        lock(&self.ui).module_nodes = nodes;
         Ok(())
     }
 
@@ -1776,6 +1836,7 @@ fn has(e: &EntityRef, c: &Column) -> bool {
         Column::SpriteTexture => e.contains::<Sprite>(),
         Column::Collider => e.contains::<Collider>(),
         Column::RigidBody => e.contains::<RigidBody>(),
+        Column::Ui => e.contains::<Ui>(),
     }
 }
 
@@ -2017,6 +2078,11 @@ fn run_one(
                         let id = textures_lock(&ids.textures).id_for(name);
                         payload.extend_from_slice(&id.to_le_bytes());
                     }
+                    Column::Ui => {
+                        let ui = e.get::<Ui>().context("Ui saknas")?;
+                        let id = textures_lock(&ids.textures).id_for(&ui.source);
+                        codec::encode_ui(ui, id, &mut payload);
+                    }
                 }
             }
             let id = ids.id_of(entity);
@@ -2109,6 +2175,7 @@ fn run_one(
                         Column::Camera => RowUpdate::Camera(codec::decode_camera(bytes)?),
                         Column::Collider => RowUpdate::Collider(codec::decode_collider(bytes)?),
                         Column::RigidBody => RowUpdate::RigidBody(codec::decode_rigid_body(bytes)?),
+                        Column::Ui => RowUpdate::Ui(decode_ui(ids, bytes)?),
                         Column::SpriteTexture => {
                             let id = u32::from_le_bytes(bytes.try_into().context("SpriteTexture")?);
                             RowUpdate::SpriteTexture(textures_lock(&ids.textures).name_of(id)?)
@@ -2160,6 +2227,7 @@ fn run_one(
                             Column::RigidBody => {
                                 spawn.body = Some(codec::decode_rigid_body(bytes)?)
                             }
+                            Column::Ui => spawn.ui = Some(decode_ui(ids, bytes)?),
                             Column::SpriteTexture => {
                                 let id = u32::from_le_bytes(
                                     bytes.as_slice().try_into().context("SpriteTexture")?,
@@ -2276,6 +2344,13 @@ fn run_one(
                     *b = new;
                 }
             }
+            RowUpdate::Ui(new) => {
+                if let Some(mut u) = world.get_mut::<Ui>(entity)
+                    && *u != new
+                {
+                    *u = new;
+                }
+            }
             RowUpdate::Parent(new) => {
                 let current = world.get::<ChildOf>(entity).map(|c| c.0);
                 if current != new {
@@ -2305,7 +2380,8 @@ fn run_one(
                 && spawn.parent.is_none()
                 && spawn.camera.is_none()
                 && spawn.collider.is_none()
-                && spawn.body.is_none())
+                && spawn.body.is_none()
+                && spawn.ui.is_none())
         {
             entity.insert(spawn.dynamic);
         }
@@ -2328,6 +2404,9 @@ fn run_one(
         if let Some(b) = spawn.body {
             entity.insert(b);
         }
+        if let Some(u) = spawn.ui {
+            entity.insert(u);
+        }
     }
     // Despawn tar barnen med sig (bevys ChildOf/Children).
     for e in despawns {
@@ -2343,6 +2422,14 @@ fn run_one(
             .with_context(|| format!("ymer_spawned({token}, {id})"))?;
     }
     Ok(())
+}
+
+/// E-30: en `Ui`-kolumn eller -spawn; källans handtag blir filens namn.
+fn decode_ui(ids: &AbiIds, bytes: &[u8]) -> Result<Ui> {
+    let source = textures_lock(&ids.textures)
+        .name_of(codec::ui_source(bytes))
+        .context("Ui.source")?;
+    codec::decode_ui(bytes, source)
 }
 
 fn drain_logs(world: &mut World, module: &mut GameModule, source: &str) {
