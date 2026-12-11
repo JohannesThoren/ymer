@@ -11,6 +11,7 @@ Ymer 2.0: one runtime loads any game; a game is a Rust module compiled to
 | [Editor](editor.md) | `project.ymer`, the `ymer` CLI and export (the windowed GUI is planned) |
 | [Scene format](scene-format.md) | RON scenes, prefabs, the `dynamic:` key |
 | [Components](components.md) | Built-in components, resources, module components |
+| [UI files](ui-format.md) | `.ui` screens in RON: nodes, images, nine-slices, anchors, limits |
 | [Assets](assets.md) | Textures, glTF models, asset names, `.pak` |
 | [Mods](mods.md) | Mods as data packs |
 | [Building and testing](building.md) | Commands, targets, tests |

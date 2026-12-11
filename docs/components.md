@@ -82,6 +82,20 @@ through) and stops flush; `ymer_core::physics::move_box` is the move itself, and
 game module reaches the same move through `move_aabb` (`abi.md`, "Collision").
 Modules read and write both components as engine components 5 and 6.
 
+### `Ui`
+
+A screen: one entity that owns a whole UI tree (E-30). `source` is a `.ui` file
+in the game ([ui-format.md](ui-format.md)); empty means the module's `ymer_ui`
+tree. `visible` (default true), `layer` (drawing order, lower first, default
+0) and `anchor` (where top nodes without their own anchor go, default
+`top_left`).
+
+```ron
+"Ui": (source: "ui/hud.ui", layer: 1, anchor: top_left)
+```
+
+Modules read and write it as engine component 7 ([abi.md](abi.md), "Screens").
+
 ### Hierarchy
 
 `ChildOf` and `Children` come from bevy_ecs. They are written to scene files as

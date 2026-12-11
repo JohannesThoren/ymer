@@ -127,6 +127,7 @@ the position below and never changes; new engine components are added last.
 | 4 | `SpriteTexture` | 0: `texture_id` `u32` (handle from `texture_id`, 0 = white) | 4 |
 | 5 | `Collider` | 0: `half_extents` `f32x3`, 12: `offset` `f32x3` (box around the entity's origin) | 24 |
 | 6 | `RigidBody` | 0: `velocity` `f32x3`, 12: `gravity_scale` `f32`, 16: `grounded` `bool` | 20 |
+| 7 | `Ui` | 0: `source` `u32` (handle from `texture_id`, 0 = the module's `ymer_ui` tree), 4: `visible` `bool`, 8: `layer` `i32`, 12: `anchor` `u32` (0 to 8) | 16 |
 
 `Sprite.texture` is a string and is not part of the `Sprite` layout: a `Sprite` write leaves it
 unchanged, and a spawn without `SpriteTexture` leaves it empty. Use `SpriteTexture` (below). The sprite has no layer field.
@@ -208,6 +209,35 @@ colliders); it sets `grounded` and zeroes the velocity along an axis where the b
   nothing else is validated. Writing `grounded` does nothing lasting (physics sets it).
 - A module that wants its own movement leaves `RigidBody` out and moves the entity's `Transform`
   with `move_aabb`.
+
+### Screens (`Ui`)
+
+E-30. A screen (HUD, bag, shop, menu) is one entity with `Ui`; its whole UI tree belongs to that
+entity, and the tree's nodes are not entities. The tree comes from a `.ui` file in the game
+(`source`, the format is in [ui-format.md](ui-format.md)) or, when `source` is empty, from the
+module's `ymer_ui` export (below). Screens can be in a scene (`"Ui": (source: "ui/hud.ui")`), are
+listed in the editor's hierarchy and live view like any entity, and are switched on and off,
+spawned and despawned by the module.
+
+- `source` is a handle from `texture_id` (a handle names any file in the game, not only images):
+  reading gives the handle of the screen's file (`0` for none), writing or spawning with a handle
+  that was never handed out fails the system, `0` makes it a module screen. Scenes store the path.
+- `visible`: a hidden screen is not drawn and takes no clicks.
+- `layer`: drawing order, lower first (underneath); equal layers go in the world's entity order.
+- `anchor`: where the tree's top nodes go when they set no `anchor` of their own, in the order
+  `top_left`, `top_center`, `top_right`, `center_left`, `center`, `center_right`, `bottom_left`,
+  `bottom_center`, `bottom_right` (0 to 8). Another value fails the system (`Ui.anchor`).
+- A spawn command may carry `Ui` (index `0x8000_0007`).
+- The module's `ymer_ui` tree is drawn on the first visible screen without a file. If there are
+  screens without a file but all are hidden, the module tree is hidden. If there is no screen
+  without a file, the module tree is drawn as before E-30: top left by default, on layer 0. A
+  module that never uses `Ui` sees no change.
+- Clicks on buttons and edits of text fields in file screens are reported to `ymer_ui` like those
+  in the module's tree, by node id, so ids should be unique across the screens that are shown. A
+  module without `ymer_ui` gets no clicks (they are dropped, not queued).
+- A `.ui` file that cannot be read or is invalid is logged once as an error in the console
+  (naming the file, node and field) and that screen is skipped; the frame does not fail. Files
+  are read once per run.
 
 ### Entity references
 
@@ -307,7 +337,8 @@ and field (`nodes[1].children[0] ("hp"): field "size": ...`); the previous tree 
                              { "kind": "button", "id": "reset", "text": "Reset", "size": [160, 30] } ] } ] }
 ```
 
-`nodes` (required) are placed in a full-screen `stack`, each by its `anchor`. `version` is optional
+`nodes` (required) are placed in a full-screen `stack`, each by its `anchor` (a top node without
+one takes the anchor of its screen, see "Screens (`Ui`)"; without screens, `top_left`). `version` is optional
 and must be 1. Unknown fields are errors (strict). Limits: 1 MiB, 2000 nodes, depth 24.
 
 `kind`: `panel` (layout column unless `layout`), `row`, `column`, `label`, `button` (needs a non-empty
