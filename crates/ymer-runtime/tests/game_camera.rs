@@ -34,7 +34,23 @@ fn esc(bytes: &[u8]) -> String {
 /// A guest with one system `sys`; `body` runs per row with `$a` at the row's first column
 /// (after the id). `cmds` is a command blob (count first) written after the rows.
 fn guest(sys: &str, body: &str, cmds: &[u8]) -> Vec<u8> {
-    let json = format!(r#"{{"components":[],"systems":[{sys}]}}"#);
+    guest_json(
+        format!(r#"{{"components":[],"systems":[{sys}]}}"#),
+        body,
+        cmds,
+    )
+}
+
+/// As `guest`, for a module built after E-34 (`"engine_revision":1`: Camera is 32 bytes).
+fn guest_e34(sys: &str, body: &str, cmds: &[u8]) -> Vec<u8> {
+    guest_json(
+        format!(r#"{{"components":[],"systems":[{sys}],"engine_revision":1}}"#),
+        body,
+        cmds,
+    )
+}
+
+fn guest_json(json: String, body: &str, cmds: &[u8]) -> Vec<u8> {
     let tail = if cmds.is_empty() {
         "(i32.store (i32.add (local.get $out) (local.get $len)) (i32.const 0))
     (i64.or (i64.shl (i64.extend_i32_u (local.get $out)) (i64.const 32))
@@ -282,4 +298,107 @@ fn camera_priority_is_stored_in_scenes_and_defaults_to_zero() {
     rt.load_scene(saved).unwrap();
     let prios: Vec<i32> = cameras(&mut rt).iter().map(|(c, _)| c.priority).collect();
     assert_eq!(prios, [0, 3]);
+}
+
+// ------------------------------------------------------------------ E-34
+
+/// One orthographic camera with the pixel mode on (16 px per unit, fit mode).
+const PIXEL_CAMERA: &str = r#"(entities: [
+  (id: 1, components: {"Camera": (fov_y_radians: 1.0, z_near: 0.1, z_far: 100.0, orthographic: true, ortho_height: 10.0, pixels_per_unit: 16, scale_mode: 1),
+    "Transform": (translation: (0.0, 0.0, 10.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0))}),
+])"#;
+
+#[test]
+fn a_module_from_before_e34_still_sees_a_24_byte_camera_and_keeps_the_pixel_fields() {
+    // Columns: Camera (24 bytes), then Transform; translation.x at 24. Writes ortho_height
+    // and pans: with a 32-byte Camera it would write into the pixel fields instead.
+    let body = "(f32.store (i32.add (local.get $a) (i32.const 4)) (f32.const 12.0))
+                (f32.store (i32.add (local.get $a) (i32.const 24)) (f32.const 3.0))";
+    let wasm = guest(
+        r#"{"id":0,"name":"old","reads":["Camera"],"writes":["Camera","Transform"]}"#,
+        body,
+        &[],
+    );
+    let mut rt = runtime(PIXEL_CAMERA, wasm);
+    rt.step(0.016).unwrap();
+    let (c, x) = cameras(&mut rt)[0];
+    assert_eq!(c.ortho_height, 12.0);
+    assert_eq!(x, 3.0);
+    assert_eq!(
+        (c.pixels_per_unit, c.scale_mode),
+        (16, 1),
+        "kept from the scene"
+    );
+}
+
+#[test]
+fn a_module_built_after_e34_reads_and_writes_the_pixel_fields() {
+    // Camera is 32 bytes: pixels_per_unit at 24, scale_mode at 28; Transform at 32.
+    let body = "(if (i32.eq (i32.load (i32.add (local.get $a) (i32.const 24))) (i32.const 16))
+                  (then (i32.store (i32.add (local.get $a) (i32.const 24)) (i32.const 64))))
+                (i32.store (i32.add (local.get $a) (i32.const 28))
+                  (i32.sub (i32.const 1) (i32.load (i32.add (local.get $a) (i32.const 28)))))
+                (f32.store (i32.add (local.get $a) (i32.const 32)) (f32.const 5.0))";
+    let wasm = guest_e34(
+        r#"{"id":0,"name":"new","reads":["Camera"],"writes":["Camera","Transform"]}"#,
+        body,
+        &[],
+    );
+    let mut rt = runtime(PIXEL_CAMERA, wasm);
+    rt.step(0.016).unwrap();
+    let (c, x) = cameras(&mut rt)[0];
+    assert_eq!((c.pixels_per_unit, c.scale_mode), (64, 0));
+    assert_eq!((c.ortho_height, x), (10.0, 5.0));
+}
+
+#[test]
+fn a_spawned_camera_carries_the_pixel_fields_after_e34_and_defaults_them_before() {
+    let spawn = |pixels: bool| {
+        let mut cmds = Vec::new();
+        cmds.extend(1u32.to_le_bytes());
+        cmds.extend(2u32.to_le_bytes());
+        cmds.extend(2u32.to_le_bytes()); // Transform (cameras() reads it) and Camera
+        cmds.extend(0x8000_0000u32.to_le_bytes());
+        cmds.extend(f32s(&[0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]));
+        cmds.extend(0x8000_0003u32.to_le_bytes());
+        cmds.extend(1u32.to_le_bytes());
+        cmds.extend(f32s(&[11.25, 0.8, 0.5, 50.0]));
+        cmds.extend(0i32.to_le_bytes());
+        if pixels {
+            cmds.extend(64u32.to_le_bytes());
+            cmds.extend(1u32.to_le_bytes());
+        }
+        cmds
+    };
+    let sys = r#"{"id":0,"name":"sp","reads":[],"writes":[]}"#;
+    let scene = "(entities: [])";
+    let mut rt = runtime(scene, guest_e34(sys, "", &spawn(true)));
+    rt.step(0.016).unwrap();
+    let c = cameras(&mut rt)[0].0;
+    assert_eq!(
+        (c.ortho_height, c.pixels_per_unit, c.scale_mode),
+        (11.25, 64, 1)
+    );
+    let mut rt = runtime(scene, guest(sys, "", &spawn(false)));
+    rt.step(0.016).unwrap();
+    let c = cameras(&mut rt)[0].0;
+    assert_eq!(
+        (c.ortho_height, c.pixels_per_unit, c.scale_mode),
+        (11.25, 0, 0)
+    );
+}
+
+#[test]
+fn the_pixel_fields_are_stored_in_scenes_and_default_to_off() {
+    let mut rt = runtime(PIXEL_CAMERA, idle());
+    let saved = rt.save_scene();
+    rt.load_scene(saved).unwrap();
+    let c = cameras(&mut rt)[0].0;
+    assert_eq!((c.pixels_per_unit, c.scale_mode), (16, 1));
+    let mut rt = runtime(&two_cameras(0), idle());
+    assert!(
+        cameras(&mut rt)
+            .iter()
+            .all(|(c, _)| (c.pixels_per_unit, c.scale_mode) == (0, 0))
+    );
 }

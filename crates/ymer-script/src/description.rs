@@ -5,7 +5,9 @@ use serde::de::{self, Deserializer};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
-use crate::engine_components::{ENGINE_COMPONENT_FLAG, engine_component_index, engine_components};
+use crate::engine_components::{
+    ENGINE_COMPONENT_FLAG, engine_component_index, engine_components_for,
+};
 
 /// Skalär elementtyp (alla är 4 byte).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,6 +207,15 @@ pub struct Description {
     pub components: Vec<ComponentDesc>,
     #[serde(default)]
     pub systems: Vec<SystemDesc>,
+    /// E-34: vilka motorlayouter modulen byggdes mot. `0` (saknas): före E-34, då `Camera`
+    /// är 24 byte; `1`: `Camera` är 32 byte (`pixels_per_unit`, `scale_mode`). Gästkoden
+    /// (`ymer_core::guest`) skriver `1`. Se `docs/abi.md`, "Engine components".
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub engine_revision: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Description {
@@ -229,7 +240,7 @@ impl Description {
     /// Schemat för ett komponent-id från [`Description::component_id`].
     pub fn component(&self, id: usize) -> Option<&ComponentDesc> {
         if id & (ENGINE_COMPONENT_FLAG as usize) != 0 {
-            engine_components().get(id & !(ENGINE_COMPONENT_FLAG as usize))
+            engine_components_for(self.engine_revision).get(id & !(ENGINE_COMPONENT_FLAG as usize))
         } else {
             self.components.get(id)
         }

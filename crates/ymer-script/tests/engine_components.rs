@@ -226,7 +226,7 @@ fn camera_is_engine_component_3_with_a_fixed_layout() {
     let t = engine_components();
     assert_eq!(ymer_script::engine_component_index("Camera"), Some(3));
     assert_eq!(t[3].name, "Camera");
-    assert_eq!(t[3].size_bytes(), 24);
+    assert_eq!(t[3].size_bytes(), 32);
     let fields: Vec<(&str, FieldType)> = t[3]
         .fields
         .iter()
@@ -241,7 +241,40 @@ fn camera_is_engine_component_3_with_a_fixed_layout() {
             ("z_near", FieldType::Scalar(Scalar::F32)),
             ("z_far", FieldType::Scalar(Scalar::F32)),
             ("priority", FieldType::Scalar(Scalar::I32)),
+            ("pixels_per_unit", FieldType::Scalar(Scalar::U32)),
+            ("scale_mode", FieldType::Scalar(Scalar::U32)),
         ]
+    );
+}
+
+#[test]
+fn a_module_from_before_e34_sees_the_24_byte_camera() {
+    // E-34: `engine_revision` 0 (missing) keeps the old layout; 1 has the pixel fields.
+    let old = ymer_script::engine_components_for(0);
+    assert_eq!(old[3].size_bytes(), 24);
+    assert_eq!(old[3].fields.last().unwrap().name, "priority");
+    assert_eq!(ymer_script::engine_components_for(1)[3].size_bytes(), 32);
+    for (a, b) in old
+        .iter()
+        .zip(engine_components())
+        .filter(|(a, _)| a.name != "Camera")
+    {
+        assert_eq!(a, b, "only Camera differs");
+    }
+    let d = ymer_script::Description::from_json(br#"{"systems":[]}"#).unwrap();
+    assert_eq!(d.engine_revision, 0);
+    assert_eq!(
+        d.component(ENGINE_COMPONENT_FLAG as usize | 3)
+            .unwrap()
+            .size_bytes(),
+        24
+    );
+    let d = ymer_script::Description::from_json(br#"{"systems":[],"engine_revision":1}"#).unwrap();
+    assert_eq!(
+        d.component(ENGINE_COMPONENT_FLAG as usize | 3)
+            .unwrap()
+            .size_bytes(),
+        32
     );
 }
 

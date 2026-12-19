@@ -112,22 +112,32 @@ pub mod codec {
         }
     }
 
-    /// `Camera` som 24 byte: orthographic (bool som u32), ortho_height, fov_y_radians,
-    /// z_near, z_far (f32), priority (i32).
+    /// `Camera` som 32 byte: orthographic (bool som u32), ortho_height, fov_y_radians,
+    /// z_near, z_far (f32), priority (i32), pixels_per_unit, scale_mode (u32, E-34). En
+    /// modul från före E-34 får de första 24 byten (anroparen kortar raden).
     pub fn encode_camera(c: &Camera, out: &mut Vec<u8>) {
         out.extend_from_slice(&u32::from(c.orthographic).to_le_bytes());
         put(out, &[c.ortho_height, c.fov_y_radians, c.z_near, c.z_far]);
         out.extend_from_slice(&c.priority.to_le_bytes());
+        out.extend_from_slice(&c.pixels_per_unit.to_le_bytes());
+        out.extend_from_slice(&c.scale_mode.to_le_bytes());
     }
 
-    /// Tolkar exakt 24 byte.
-    pub fn decode_camera(bytes: &[u8]) -> Result<Camera> {
+    /// Tolkar 32 byte, eller 24 byte från en modul från före E-34: då behåller
+    /// `pixels_per_unit` och `scale_mode` värdena i `base` (kamerans nuvarande, eller
+    /// standard vid spawn).
+    pub fn decode_camera(bytes: &[u8], base: &Camera) -> Result<Camera> {
         ensure!(
-            bytes.len() == 24,
-            "Camera förväntar 24 bytes, fick {}",
+            bytes.len() == 32 || bytes.len() == 24,
+            "Camera förväntar 32 bytes (24 före E-34), fick {}",
             bytes.len()
         );
         let [ortho_height, fov_y_radians, z_near, z_far] = take_f32s::<4>(bytes, 4);
+        let (pixels_per_unit, scale_mode) = if bytes.len() == 32 {
+            (take_u32(bytes, 24), take_u32(bytes, 28))
+        } else {
+            (base.pixels_per_unit, base.scale_mode)
+        };
         Ok(Camera {
             orthographic: take_u32(bytes, 0) != 0,
             ortho_height,
@@ -135,6 +145,8 @@ pub mod codec {
             z_near,
             z_far,
             priority: take_u32(bytes, 20) as i32,
+            pixels_per_unit,
+            scale_mode,
         })
     }
 
@@ -530,7 +542,8 @@ impl ScreenView {
             camera_world = t.matrix() * camera_world;
             cursor = world.get::<ChildOf>(e).map(|c| c.0);
         }
-        let view_proj = camera.projection(size.x / size.y) * camera_world.inverse();
+        // E-34: samma vy som ritas, med pixellägets snappning.
+        let view_proj = camera.view_projection(camera_world, size.x, size.y);
         let inverse = view_proj.inverse();
         inverse.is_finite().then_some(ScreenView { inverse, size })
     }
@@ -2061,10 +2074,16 @@ fn run_one(
                         e.get::<Sprite>().context("Sprite saknas")?,
                         &mut payload,
                     ),
-                    Column::Camera => codec::encode_camera(
-                        e.get::<Camera>().context("Camera saknas")?,
-                        &mut payload,
-                    ),
+                    Column::Camera => {
+                        let start = payload.len();
+                        codec::encode_camera(
+                            e.get::<Camera>().context("Camera saknas")?,
+                            &mut payload,
+                        );
+                        // En modul från före E-34 läser 24 byte (`Description::engine_revision`).
+                        let size = desc.component(id).map_or(0, |c| c.size_bytes());
+                        payload.truncate(start + size);
+                    }
                     Column::Collider => codec::encode_collider(
                         e.get::<Collider>().context("Collider saknas")?,
                         &mut payload,
@@ -2172,7 +2191,10 @@ fn run_one(
                             RowUpdate::Parent(parent_ref(world, ids, id)?)
                         }
                         Column::Transform => RowUpdate::Transform(codec::decode_transform(bytes)?),
-                        Column::Camera => RowUpdate::Camera(codec::decode_camera(bytes)?),
+                        Column::Camera => {
+                            let base = world.get::<Camera>(entity).copied().unwrap_or_default();
+                            RowUpdate::Camera(codec::decode_camera(bytes, &base)?)
+                        }
                         Column::Collider => RowUpdate::Collider(codec::decode_collider(bytes)?),
                         Column::RigidBody => RowUpdate::RigidBody(codec::decode_rigid_body(bytes)?),
                         Column::Ui => RowUpdate::Ui(decode_ui(ids, bytes)?),
@@ -2220,7 +2242,10 @@ fn run_one(
                                 spawn.transform = Some(codec::decode_transform(bytes)?)
                             }
                             Column::Sprite => spawn.sprite = Some(codec::decode_sprite(bytes, "")?),
-                            Column::Camera => spawn.camera = Some(codec::decode_camera(bytes)?),
+                            Column::Camera => {
+                                spawn.camera =
+                                    Some(codec::decode_camera(bytes, &Camera::default())?)
+                            }
                             Column::Collider => {
                                 spawn.collider = Some(codec::decode_collider(bytes)?)
                             }

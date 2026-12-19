@@ -40,8 +40,7 @@ impl GameRuntime {
         if let Err(err) = self.world_mut().run_system_once(propagate_transforms) {
             log::error!("render_image: could not update transforms: {err}");
         }
-        let aspect = width as f32 / height as f32;
-        let mut list = crate::build_render_list(self.world_mut(), aspect, &assets);
+        let mut list = crate::build_render_list_sized(self.world_mut(), width, height, &assets);
         list.clear_color = self.manifest().clear_color;
 
         if let Some(document) = self.ui_document() {

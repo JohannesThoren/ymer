@@ -97,6 +97,10 @@ pub struct RenderList {
     /// kamera. Ett gizmo ska följa med när man vrider vyn; en knapp ska
     /// ligga still.
     pub ui_items: Vec<DrawItem>,
+    /// E-34: världen (`items`, `sprite_items`, `overlay_items`) ritas bara inom den här
+    /// rektangeln: x, y (uppifrån), bredd, höjd i pixlar. Utanför syns clear-färgen
+    /// (kanter). `ui_items` ritas i hela fönstret. `None`: hela fönstret.
+    pub scissor: Option<[u32; 4]>,
 }
 
 impl Default for RenderList {
@@ -109,6 +113,7 @@ impl Default for RenderList {
             sprite_items: Vec::new(),
             overlay_items: Vec::new(),
             ui_items: Vec::new(),
+            scissor: None,
         }
     }
 }

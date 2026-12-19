@@ -875,6 +875,25 @@ impl Renderer {
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
 
+            // E-34: världen bara inom spelytan (kanterna behåller clear-färgen). En sax, inte
+            // en viewport: projektionen täcker hela fönstret, så pixlar och klick räknas som
+            // förut. Gränssnittet nedan ritar åter i hela fönstret.
+            let scissor = list.scissor.and_then(|[x, y, w, h]| {
+                let x0 = x.min(screen_width);
+                let y0 = y.min(screen_height);
+                let x1 = x.saturating_add(w).clamp(x0, screen_width);
+                let y1 = y.saturating_add(h).clamp(y0, screen_height);
+                ((x0, y0, x1, y1) != (0, 0, screen_width, screen_height)).then_some((
+                    x0,
+                    y0,
+                    x1 - x0,
+                    y1 - y0,
+                ))
+            });
+            if let Some((x, y, w, h)) = scissor {
+                pass.set_scissor_rect(x, y, w, h);
+            }
+
             // Ett draw-anrop per sammanhängande körning av samma
             // (textur, mesh). Listan är sorterad, så materialbytena blir
             // så få som möjligt.
@@ -941,6 +960,9 @@ impl Renderer {
             // stället för scenens kamera. Bind group 0 byts, inte bara
             // pipelinen – det är kameran som skiljer dem åt.
             if !ui_range.is_empty() {
+                if scissor.is_some() {
+                    pass.set_scissor_rect(0, 0, screen_width, screen_height);
+                }
                 pass.set_pipeline(&self.ui_pipeline);
                 pass.set_bind_group(0, &self.ui_camera_bind_group, &[]);
                 // Materialet kan vara bundet sedan tidigare pass, men med

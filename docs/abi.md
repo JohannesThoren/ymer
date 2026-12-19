@@ -123,11 +123,19 @@ the position below and never changes; new engine components are added last.
 | 0 | `Transform` | 0: `translation` `f32x3`, 12: `rotation` `f32x4` (quaternion x, y, z, w), 28: `scale` `f32x3` | 40 |
 | 1 | `Sprite` | 0: `size` `f32x2`, 8: `color` `f32x4` (r, g, b, a, linear), 24: `columns` `u32`, 28: `rows` `u32`, 32: `index` `u32`, 36: `flip_x` `bool`, 40: `flip_y` `bool` | 44 |
 | 2 | `Parent` | 0: `entity` `entity` (the parent's id) | 4 |
-| 3 | `Camera` | 0: `orthographic` `bool`, 4: `ortho_height` `f32`, 8: `fov_y_radians` `f32`, 12: `z_near` `f32`, 16: `z_far` `f32`, 20: `priority` `i32` | 24 |
+| 3 | `Camera` | 0: `orthographic` `bool`, 4: `ortho_height` `f32`, 8: `fov_y_radians` `f32`, 12: `z_near` `f32`, 16: `z_far` `f32`, 20: `priority` `i32`, 24: `pixels_per_unit` `u32`, 28: `scale_mode` `u32` (E-34; a module without `engine_revision` sees the first 24 bytes) | 32 (24) |
 | 4 | `SpriteTexture` | 0: `texture_id` `u32` (handle from `texture_id`, 0 = white) | 4 |
 | 5 | `Collider` | 0: `half_extents` `f32x3`, 12: `offset` `f32x3` (box around the entity's origin) | 24 |
 | 6 | `RigidBody` | 0: `velocity` `f32x3`, 12: `gravity_scale` `f32`, 16: `grounded` `bool` | 20 |
 | 7 | `Ui` | 0: `source` `u32` (handle from `texture_id`, 0 = the module's `ymer_ui` tree), 4: `visible` `bool`, 8: `layer` `i32`, 12: `anchor` `u32` (0 to 8) | 16 |
+
+Layout revisions (E-34): a module's description may carry `"engine_revision": 1` at its top
+level (next to `components` and `systems`; `ymer_core::guest` always writes it). A module
+without it (`0`, every module built before E-34) gets `Camera` as 24 bytes, offsets 0 to 20 as
+before, in rows and in spawn commands; a row write from it keeps the camera's
+`pixels_per_unit` and `scale_mode`, and a camera it spawns has them `0`. With revision `1`
+`Camera` is 32 bytes. No other layout differs. A runtime from before E-34 ignores the key, so a
+module with revision `1` that names `Camera` needs a runtime with E-34.
 
 `Sprite.texture` is a string and is not part of the `Sprite` layout: a `Sprite` write leaves it
 unchanged, and a spawn without `SpriteTexture` leaves it empty. Use `SpriteTexture` (below). The sprite has no layer field.
@@ -194,6 +202,27 @@ cameras as before; `priority` is optional there and defaults to `0`.
 - A spawn command may carry `Camera` (index `0x8000_0003`), usually with a `Transform`.
 - Values are not validated (as for `Sprite`): a zero `ortho_height` or `z_near >= z_far` gives
   an empty picture, not an error.
+
+Pixel perfect mode (E-34): `pixels_per_unit` > 0 on an orthographic camera turns it on (`0`,
+the default and the value in older scenes, is the old behaviour). The design view is
+`ortho_height * pixels_per_unit` pixels high; its width follows the window. The picture is
+scaled by `scale_mode`:
+
+- `0`, integer: the largest whole factor N >= 1 for which the design height fits the window
+  (a 540 px design view is 1x in 960 x 540 and 1280 x 720, 2x in 1920 x 1080, 4x in
+  3840 x 2160). A window lower than the design view gets the fraction that fits it (2/3 in
+  640 x 360), so no game area is cut away. The rows above and below the design view are bars
+  in `clear_color` (letterbox); the world is not drawn there, the UI is.
+- `1`, fit: the fraction that fills the window's height, no bars.
+- Other values count as `0`.
+
+One world unit is `pixels_per_unit * scale` screen pixels; the camera's x and y snap to whole
+screen pixels, and the window's centre is a pixel edge even in windows of odd size, so in
+integer mode every whole design pixel lands on whole screen pixels. `ortho_height` then only
+sets the design height (`0` or negative: scale 1, no bars). A perspective camera ignores both
+fields. `screen_to_world` uses the same snapped view. The software renderer, wgpu and the
+editor's Play view draw the same picture (`ymer_runtime::build_render_list_sized`,
+`RenderList::scissor`).
 
 ### Physics (`Collider`, `RigidBody`)
 
@@ -721,5 +750,8 @@ that does not name them loads and runs unchanged. Host imports are additive, the
 included. `ymer_abi_version` is still `1`: a module built against v1 (only
 `log`) loads and runs unchanged, and a module that uses the v2 imports above also reports
 `1`. There is no feature export; the runtime always provides every import listed here.
+E-34 grew `Camera` from 24 to 32 bytes without a bump: the runtime picks the layout per
+module from `engine_revision` (see "Engine components"), so a v1 module built before it runs
+unchanged.
 A future incompatible change (changed signature, changed layout) would bump
 `ymer_abi_version` and be refused by older runtimes with a clear error.

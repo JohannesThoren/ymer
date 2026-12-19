@@ -61,8 +61,19 @@ Needs a `Sprite` on the same entity.
 
 Also `orthographic` (bool, default false) and `ortho_height` (world units of
 vertical view when orthographic, default 10) for 2D. The view is taken from the
-entity's `GlobalTransform`. The first camera in the world is used; there is no
-priority order.
+entity's `GlobalTransform`. The camera with the highest `priority` (i32, default 0)
+is used; among equals the first.
+
+Pixel perfect mode (E-34), for an orthographic camera: `pixels_per_unit` (u32,
+default 0 = off) and `scale_mode` (u32, default 0). With `pixels_per_unit` N the
+design view is `ortho_height * N` pixels high and as wide as the window allows;
+one world unit is N design pixels, and the camera's x and y snap to whole screen
+pixels. `scale_mode` 0 (integer) shows the design view at the largest whole
+factor that fits the window's height (2x, 3x ... on larger screens), or at the
+fraction that fits when the window is lower than the design view (nothing of the
+design height is cut away); rows left over are bars in `clear_color`. `scale_mode`
+1 (fit) scales by the fraction that fills the window's height. Example, 64 px
+tiles and a 720 px design height: `pixels_per_unit: 64, ortho_height: 11.25`.
 
 ### `Name`
 

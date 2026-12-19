@@ -118,6 +118,8 @@ pub struct SoftRenderer {
     meshes: Vec<Mesh>,
     textures: Vec<Texture>,
     filter: TextureFilter,
+    /// E-34: där världens pass får rita (x0, y0, x1, y1 i pixlar); gränssnittet ritar överallt.
+    clip: [u32; 4],
 }
 
 impl SoftRenderer {
@@ -134,6 +136,7 @@ impl SoftRenderer {
             meshes: Vec::new(),
             textures: Vec::new(),
             filter: TextureFilter::default(),
+            clip: [0, 0, width, height],
         };
         renderer.add_texture(&[255, 255, 255, 255], 1, 1, "vit");
         renderer
@@ -322,8 +325,9 @@ impl SoftRenderer {
         let base = [item.color.r, item.color.g, item.color.b, item.color.a];
 
         let bounds = raster::bounds(&screen, self.width, self.height);
-        for y in bounds.min_y..bounds.max_y {
-            for x in bounds.min_x..bounds.max_x {
+        let [cx0, cy0, cx1, cy1] = self.clip;
+        for y in bounds.min_y.max(cy0)..bounds.max_y.min(cy1) {
+            for x in bounds.min_x.max(cx0)..bounds.max_x.min(cx1) {
                 let point = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
                 let Some(bary) = raster::barycentric(&screen, point, area) else {
                     continue;
@@ -431,6 +435,20 @@ impl Backend for SoftRenderer {
 
         let view_proj = Some(list.view_proj);
         let sun = Some(list.light_dir);
+        // E-34: världen bara inom spelytan; kanterna behåller clear-färgen.
+        self.clip = match list.scissor {
+            Some([x, y, w, h]) => {
+                let x0 = x.min(self.width);
+                let y0 = y.min(self.height);
+                [
+                    x0,
+                    y0,
+                    x.saturating_add(w).clamp(x0, self.width),
+                    y.saturating_add(h).clamp(y0, self.height),
+                ]
+            }
+            None => [0, 0, self.width, self.height],
+        };
         // Solen faller på meshar (och editorns gizmos, som är meshar).
         // Sprites och gränssnitt ritas i sin egen färg: en platt sprite med
         // normalen mot kameran hade annars mörkats till ungefär 60 procent
@@ -438,7 +456,8 @@ impl Backend for SoftRenderer {
         self.pass(&list.items, view_proj, sun, Depth::TestWrite);
         self.pass(&list.sprite_items, view_proj, None, Depth::TestOnly);
         self.pass(&list.overlay_items, view_proj, sun, Depth::Ignore);
-        // Gränssnittet sist, i pixlar, utan kamera och utan ljus.
+        // Gränssnittet sist, i pixlar, utan kamera och utan ljus, i hela fönstret.
+        self.clip = [0, 0, self.width, self.height];
         self.pass(&list.ui_items, None, None, Depth::Ignore);
 
         Ok(())

@@ -503,6 +503,33 @@ pub struct Camera {
     /// Kameran med högst prioritet ritas; vid lika vinner den första (E-3).
     #[serde(default)]
     pub priority: i32,
+    /// E-34: pixelperfekt läge för en ortografisk kamera. `0` = av (som förut). Annars är
+    /// designvyn `ortho_height * pixels_per_unit` pixlar hög (bredden följer fönstret), och
+    /// en världsenhet blir `pixels_per_unit * skala` skärmpixlar; se [`Camera::pixel_view`].
+    #[serde(default)]
+    pub pixels_per_unit: u32,
+    /// E-34: hur designvyn skalas till fönstret när `pixels_per_unit > 0`:
+    /// [`SCALE_INTEGER`] (0) eller [`SCALE_FIT`] (1). Andra värden räknas som heltal.
+    #[serde(default)]
+    pub scale_mode: u32,
+}
+
+/// E-34: största heltalsfaktor N >= 1 där designvyn ryms (2x, 3x ... på större skärmar);
+/// är fönstret lägre än designvyn, bråkskalan som får den att rymmas. Resten blir kanter.
+pub const SCALE_INTEGER: u32 = 0;
+/// E-34: bråkskalan som fyller fönstrets höjd.
+pub const SCALE_FIT: u32 = 1;
+
+/// E-34: hur en pixelperfekt kamera visar sin designvy i ett fönster.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PixelView {
+    /// Skärmpixlar per designpixel (heltal i heltalsläget när designvyn ryms).
+    pub scale: f32,
+    /// Skärmpixlar per världsenhet: `pixels_per_unit * scale`.
+    pub pixels_per_world_unit: f32,
+    /// Spelytan i fönstret: x, y (uppifrån), bredd, höjd i pixlar. Utanför den ritas bara
+    /// clear-färgen (kanter, "letterbox").
+    pub area: [u32; 4],
 }
 
 fn default_ortho_height() -> f32 {
@@ -518,6 +545,67 @@ impl Camera {
             ortho_height: height,
             ..Self::default()
         }
+    }
+
+    /// E-34: skalan och spelytan i ett fönster på `width` x `height` pixlar, eller `None` när
+    /// läget är av (`pixels_per_unit == 0`, perspektivkamera eller ett tomt fönster).
+    pub fn pixel_view(&self, width: u32, height: u32) -> Option<PixelView> {
+        if !self.orthographic || self.pixels_per_unit == 0 || width == 0 || height == 0 {
+            return None;
+        }
+        let ppu = self.pixels_per_unit as f32;
+        let design = self.ortho_height * ppu;
+        let full = [0, 0, width, height];
+        if !(design.is_finite() && design > 0.0) {
+            // Ingen designvy att passa in: en designpixel per skärmpixel.
+            return Some(PixelView {
+                scale: 1.0,
+                pixels_per_world_unit: ppu,
+                area: full,
+            });
+        }
+        let fits = height as f32 / design;
+        let (scale, area) = if self.scale_mode == SCALE_FIT || fits < 1.0 {
+            // Fyller höjden; ett för litet fönster i heltalsläget får också bråkskalan, så
+            // att ingen spelyta skärs bort.
+            (fits, full)
+        } else {
+            let n = fits.floor();
+            let h = ((design * n).round() as u32).min(height);
+            (n, [0, (height - h) / 2, width, h])
+        };
+        Some(PixelView {
+            scale,
+            pixels_per_world_unit: ppu * scale,
+            area,
+        })
+    }
+
+    /// Vy och projektion för kameran med världsmatrisen `camera_world` i ett fönster på
+    /// `width` x `height` pixlar. Utan pixelläge: `projection(width / height)` gånger
+    /// `camera_world` inverterad, som förut. Med pixelläge (E-34) snappas kamerans x och y
+    /// till hela skärmpixlar och projektionen täcker hela fönstret med fönstrets mittpixel
+    /// på en pixelgräns, så att hela designpixlar hamnar på hela skärmpixlar (i heltalsläget)
+    /// även i fönster med udda mått. `ortho_height` styr då bara designvyns höjd.
+    pub fn view_projection(&self, camera_world: Mat4, width: f32, height: f32) -> Mat4 {
+        let (w, h) = (width.max(0.0) as u32, height.max(0.0) as u32);
+        let Some(view) = self.pixel_view(w, h) else {
+            return self.projection(width / height) * camera_world.inverse();
+        };
+        let k = view.pixels_per_world_unit;
+        let mut snapped = camera_world;
+        snapped.w_axis.x = (snapped.w_axis.x * k).round() / k;
+        snapped.w_axis.y = (snapped.w_axis.y * k).round() / k;
+        let (half_w, half_h) = ((w / 2) as f32, (h / 2) as f32);
+        let projection = glam::camera::rh::proj::directx::orthographic(
+            -half_w / k,
+            (w as f32 - half_w) / k,
+            -(h as f32 - half_h) / k,
+            half_h / k,
+            self.z_near,
+            self.z_far,
+        );
+        projection * snapped.inverse()
     }
 
     pub fn projection(&self, aspect: f32) -> Mat4 {
@@ -556,6 +644,8 @@ impl Default for Camera {
             orthographic: false,
             ortho_height: default_ortho_height(),
             priority: 0,
+            pixels_per_unit: 0,
+            scale_mode: SCALE_INTEGER,
         }
     }
 }

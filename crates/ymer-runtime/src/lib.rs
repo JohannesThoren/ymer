@@ -519,7 +519,7 @@ impl ApplicationHandler<AppEvent> for App {
                     });
 
                     let mut list =
-                        build_render_list(world!(self), renderer.aspect_ratio(), &self.assets);
+                        build_render_list_sized(world!(self), width, height, &self.assets);
                     if let Some(clear) = self.config.clear_color {
                         list.clear_color = clear;
                     }
@@ -572,6 +572,9 @@ const WHEEL_PIXELS_PER_LINE: f32 = 40.0;
 
 /// Plockar ut allt ritbart ur världen. Det här är gränssnittet mellan ECS
 /// och GPU – renderaren ser aldrig en `World`.
+///
+/// Bara bildkvoten är känd här, så kamerans pixelperfekta läge (E-34) används inte; fönstret,
+/// `render_image` och editorns Play-vy använder [`build_render_list_sized`].
 pub fn build_render_list(world: &mut World, aspect: f32, assets: &Assets) -> RenderList {
     build_render_list_with_view(world, aspect, assets, None)
 }
@@ -585,16 +588,53 @@ pub fn build_render_list_with_view(
     assets: &Assets,
     view_override: Option<(Mat4, Vec3)>,
 ) -> RenderList {
+    build(world, ViewSize::Aspect(aspect), assets, view_override)
+}
+
+/// E-34: som `build_render_list` för en bild på `width` x `height` pixlar. Med kamerans
+/// `pixels_per_unit` satt snappas kameran till hela skärmpixlar, designvyn skalas med
+/// kamerans `scale_mode` och `RenderList::scissor` blir spelytan (kanterna är clear-färgen).
+/// Med `pixels_per_unit` 0 blir listan densamma som `build_render_list(width / height)`.
+pub fn build_render_list_sized(
+    world: &mut World,
+    width: u32,
+    height: u32,
+    assets: &Assets,
+) -> RenderList {
+    build(world, ViewSize::Pixels(width, height), assets, None)
+}
+
+#[derive(Clone, Copy)]
+enum ViewSize {
+    Aspect(f32),
+    Pixels(u32, u32),
+}
+
+fn build(
+    world: &mut World,
+    size: ViewSize,
+    assets: &Assets,
+    view_override: Option<(Mat4, Vec3)>,
+) -> RenderList {
     let mut list = RenderList::default();
 
     let camera = active_camera(world).map(|(_, camera, global)| (camera, global));
 
     match (view_override, camera) {
         (Some((view_proj, _)), _) => list.view_proj = view_proj,
-        (None, Some((camera, global))) => {
+        (None, Some((camera, global))) => match size {
             // Vyn är kamerans världstransform inverterad.
-            list.view_proj = camera.projection(aspect) * global.0.inverse();
-        }
+            ViewSize::Aspect(aspect) => {
+                list.view_proj = camera.projection(aspect) * global.0.inverse();
+            }
+            ViewSize::Pixels(w, h) => {
+                list.view_proj = camera.view_projection(global.0, w as f32, h as f32);
+                list.scissor = camera
+                    .pixel_view(w, h)
+                    .map(|v| v.area)
+                    .filter(|&area| area != [0, 0, w, h]);
+            }
+        },
         (None, None) => log::warn!("ingen kamera i världen – renderar från origo"),
     }
 

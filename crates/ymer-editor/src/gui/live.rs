@@ -236,7 +236,8 @@ pub fn entity_rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Ve
 pub fn game_view_proj(world: &mut World, bounds: Option<Bounds>, width: u32, height: u32) -> Mat4 {
     let aspect = width as f32 / height.max(1) as f32;
     match ymer_runtime::active_camera(world) {
-        Some((_, camera, global)) => camera.projection(aspect) * global.0.inverse(),
+        // E-34: the view that is drawn, pixel mode snapping included.
+        Some((_, camera, global)) => camera.view_projection(global.0, width as f32, height as f32),
         None => viewport::view_for(bounds, aspect).0,
     }
 }

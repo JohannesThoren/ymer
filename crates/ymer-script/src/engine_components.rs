@@ -68,6 +68,10 @@ fn build() -> Vec<ComponentDesc> {
                 field("z_near", FieldType::Scalar(Scalar::F32)),
                 field("z_far", FieldType::Scalar(Scalar::F32)),
                 field("priority", FieldType::Scalar(Scalar::I32)),
+                // E-34: pixelperfekt läge (0 = av) och skalningsläge (0 heltal, 1 anpassa).
+                // Bara för moduler med `engine_revision >= 1`; äldre ser 24 byte.
+                field("pixels_per_unit", u32_),
+                field("scale_mode", u32_),
             ],
             default: serde_json::Value::Null,
             public: false,
@@ -120,6 +124,25 @@ fn build() -> Vec<ComponentDesc> {
 pub fn engine_components() -> &'static [ComponentDesc] {
     static TABLE: OnceLock<Vec<ComponentDesc>> = OnceLock::new();
     TABLE.get_or_init(build)
+}
+
+/// E-34: tabellen för en modul med `Description::engine_revision` `revision`. Före E-34
+/// (`0`) saknar `Camera` sina två sista fält (24 byte); annars som [`engine_components`].
+pub fn engine_components_for(revision: u32) -> &'static [ComponentDesc] {
+    static LEGACY: OnceLock<Vec<ComponentDesc>> = OnceLock::new();
+    if revision >= 1 {
+        return engine_components();
+    }
+    LEGACY.get_or_init(|| {
+        let mut table = build();
+        for c in &mut table {
+            if c.name == "Camera" {
+                c.fields
+                    .retain(|f| f.name != "pixels_per_unit" && f.name != "scale_mode");
+            }
+        }
+        table
+    })
 }
 
 /// Index i [`engine_components`] för ett reserverat namn.

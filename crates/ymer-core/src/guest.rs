@@ -150,6 +150,9 @@ pub const ENGINE_COMPONENTS: &[(&str, &[(&str, FieldType)])] = &[
             ("z_near", FieldType::F32),
             ("z_far", FieldType::F32),
             ("priority", FieldType::I32),
+            // E-34: pixelperfekt läge (0 = av) och skalningsläge (0 heltal, 1 anpassa).
+            ("pixels_per_unit", FieldType::U32),
+            ("scale_mode", FieldType::U32),
         ],
     ),
     // E-1: spritens bild (handtag från `texture_id`, 0 = vit ruta).
@@ -579,7 +582,9 @@ impl ModuleBuilder {
             }
             o.push('}');
         }
-        o.push_str("]}");
+        // E-34: modulen känner layouterna i `ENGINE_COMPONENTS` (Camera 32 byte). Utan nyckeln
+        // läser värden modulen som byggd före E-34.
+        o.push_str("],\"engine_revision\":1}");
         o
     }
 
@@ -1574,7 +1579,9 @@ pub mod test_host {
         !rest.is_empty()
             && !url.chars().any(|c| c.is_whitespace() || c.is_control())
             && kinds.contains(&scheme.as_str())
-            && h.net_schemes.iter().any(|s| s.eq_ignore_ascii_case(&scheme))
+            && h.net_schemes
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(&scheme))
     }
 
     pub(super) fn net_connect(url: &str) -> u32 {
@@ -2068,7 +2075,7 @@ mod tests {
                 r#"],"systems":["#,
                 r#"{"id":0,"name":"regen","reads":["Health"],"writes":["Health"]},"#,
                 r#"{"id":7,"name":"move \"x\"","reads":["Body"],"writes":["Health"]}"#,
-                r#"]}"#
+                r#"],"engine_revision":1}"#
             )
         );
     }
@@ -2258,7 +2265,7 @@ mod tests {
                 ("Transform", 40),
                 ("Sprite", 44),
                 ("Parent", 4),
-                ("Camera", 24),
+                ("Camera", 32),
                 ("SpriteTexture", 4),
                 ("Collider", 24),
                 ("RigidBody", 20),

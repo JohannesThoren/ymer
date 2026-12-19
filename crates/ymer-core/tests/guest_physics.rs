@@ -49,5 +49,5 @@ fn queries_go_to_the_host_and_invalid_arguments_are_refused() {
 #[test]
 fn collider_and_rigid_body_are_engine_components_5_and_6() {
     let names: Vec<&str> = guest::ENGINE_COMPONENTS.iter().map(|(n, _)| *n).collect();
-    assert_eq!(names[5..], ["Collider", "RigidBody"]);
+    assert_eq!(names[5..7], ["Collider", "RigidBody"]);
 }

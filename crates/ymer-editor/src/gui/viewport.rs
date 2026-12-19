@@ -13,8 +13,8 @@ use ymer_core::{
 use ymer_gfx::{Backend, primitives};
 use ymer_render::Assets;
 use ymer_render_soft::{SoftRenderer, TextureFilter};
-use ymer_runtime::build_render_list_with_view;
 use ymer_runtime::ui_backend::UiBackend;
+use ymer_runtime::{build_render_list_sized, build_render_list_with_view};
 use ymer_ui::{Document, FontAtlas, Rect, State, TextMeasure};
 
 /// What the viewport clears to where nothing is drawn.
@@ -249,7 +249,12 @@ pub fn render_frame(
         ViewMode::GameCamera(_) if ymer_runtime::active_camera(world).is_some() => None,
         ViewMode::Fit(bounds) | ViewMode::GameCamera(bounds) => Some(view_for(bounds, aspect)),
     };
-    let mut list = build_render_list_with_view(world, aspect, &assets, view);
+    // E-34: through the game's camera the list is built for the viewport's pixels, so the
+    // camera's pixel perfect mode (snapping, scale, letterbox) looks as in the runner.
+    let mut list = match view {
+        None => build_render_list_sized(world, width, height, &assets),
+        Some(_) => build_render_list_with_view(world, aspect, &assets, view),
+    };
     list.clear_color = look.clear;
     if let Some(ui) = &look.ui {
         // As `GameRuntime::render_image`: lay out, draw, `build` rasterises the
@@ -274,4 +279,74 @@ pub fn render_frame(
     }
     renderer.render(&list)?;
     RgbaImage::from_raw(width, height, renderer.rgba8()).context("bad viewport image size")
+}
+
+#[cfg(test)]
+mod tests {
+    //! E-34: the Play view draws a pixel perfect camera as the runner does.
+
+    use super::*;
+    use ymer_core::Transform;
+
+    struct NoFiles;
+
+    impl AssetSource for NoFiles {
+        fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, path))
+        }
+        fn list(&self, _prefix: &str, _extension: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    /// A pixel camera (16 px per unit, design view 33.75 units = 540 px, integer mode) at a
+    /// subpixel position, and a white 1 x 1 sprite whose top left corner is at (2, 2).
+    fn world() -> World {
+        let mut world = World::new();
+        world.spawn((
+            Camera {
+                orthographic: true,
+                ortho_height: 33.75,
+                pixels_per_unit: 16,
+                z_near: 0.1,
+                z_far: 100.0,
+                ..Camera::default()
+            },
+            Transform::from_xyz(0.52, 0.0, 10.0),
+            GlobalTransform::default(),
+        ));
+        world.spawn((
+            Sprite::new("", 1.0, 1.0),
+            Transform::from_xyz(2.5, 1.5, 0.0),
+            GlobalTransform::default(),
+        ));
+        world
+    }
+
+    #[test]
+    fn the_play_view_snaps_scales_and_letterboxes_a_pixel_camera() {
+        let mut world = world();
+        let (w, h) = (1000, 600);
+        let img =
+            render_world_with(&mut world, &NoFiles, "", ViewMode::GameCamera(None), w, h).unwrap();
+        let white: Vec<(u32, u32)> = img
+            .enumerate_pixels()
+            .filter(|(_, _, p)| p.0 == [255, 255, 255, 255])
+            .map(|(x, y, _)| (x, y))
+            .collect();
+        // The camera snaps to 8 px (0.5 units); the sprite's corner is 32 px right of it and
+        // 32 px above the window's centre: whole pixels, exactly 16 x 16 of them.
+        assert_eq!(white.len(), 16 * 16);
+        assert_eq!(white[0], (500 + 32 - 8, 300 - 32));
+        // Integer mode, N = 1: 540 rows of game area and 30 rows of clear colour above and below,
+        // where the world is not drawn (the sprite would not reach there anyway, so check
+        // that the projection still covers the whole window: the same as the runner's).
+        let (_, camera, global) = ymer_runtime::active_camera(&mut world).unwrap();
+        assert_eq!(
+            super::super::live::game_view_proj(&mut world, None, w, h),
+            camera.view_projection(global.0, w as f32, h as f32)
+        );
+        let list = build_render_list_sized(&mut world, w, h, &Assets::default());
+        assert_eq!(list.scissor, Some([0, 30, 1000, 540]));
+    }
 }
