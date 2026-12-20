@@ -1,0 +1,22 @@
+[package]
+name = "ymer-probe"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+description = "Plattformsoberoende provfall för 3DS-testbänken (ymer-testbed): wasmi, Askrs modul, .pak, ECS, UI. Körs också på skrivbordet."
+
+[dependencies]
+ymer-core = { workspace = true }
+ymer-scene = { workspace = true }
+ymer-ui = { workspace = true }
+# Utan C-zstd: samma väg som på 3DS (ruzstd).
+ymer-pak = { workspace = true }
+bevy_ecs = { workspace = true }
+# Modpaket som .pak utan C-zstd.
+ymer-mod = { path = "../ymer-mod", default-features = false, features = ["pak-pure", "art"] }
+anyhow = { workspace = true }
+wasmi = { workspace = true }
+
+[dev-dependencies]
+zstd = { workspace = true }

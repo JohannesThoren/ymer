@@ -9,7 +9,9 @@ description = "Mods som datapaket (mapp eller .pak). Bygger för wasm32."
 [features]
 default = ["pak", "art"]
 # Läs och skriv modpaket som .pak (ymer-pak).
-pak = ["dep:ymer-pak"]
+pak = ["dep:ymer-pak", "ymer-pak/native-zstd"]
+# Som `pak` men utan C-zstd (3DS): läser komprimerade paket med ren Rust, skriver okomprimerat.
+pak-pure = ["dep:ymer-pak"]
 # Läs `art/*.png` ur modpaket som namngivna bilder.
 art = ["dep:image"]
 

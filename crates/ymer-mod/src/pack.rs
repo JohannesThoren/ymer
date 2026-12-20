@@ -195,7 +195,7 @@ impl ModPack {
     }
 
     /// Läser ett modpaket ur ett .pak-arkiv i minnet. Samma kontroller som `from_files`.
-    #[cfg(feature = "pak")]
+    #[cfg(any(feature = "pak", feature = "pak-pure"))]
     pub fn from_pak_bytes(bytes: Vec<u8>) -> Result<ModPack, ModError> {
         let pak =
             ymer_pak::PakArchive::from_bytes(bytes).map_err(|e| ModError::Pak(e.to_string()))?;
@@ -204,14 +204,14 @@ impl ModPack {
     }
 
     /// Läser ett modpaket ur en .pak-fil.
-    #[cfg(all(feature = "pak", not(target_arch = "wasm32")))]
+    #[cfg(all(any(feature = "pak", feature = "pak-pure"), not(target_arch = "wasm32")))]
     pub fn from_pak_file(path: &std::path::Path) -> Result<ModPack, ModError> {
         let bytes = std::fs::read(path).map_err(|e| ModError::Io(e.to_string()))?;
         ModPack::from_pak_bytes(bytes)
     }
 
     /// Paketet som .pak. Samma innehåll ger samma bytes.
-    #[cfg(feature = "pak")]
+    #[cfg(any(feature = "pak", feature = "pak-pure"))]
     pub fn to_pak_bytes(&self) -> Result<Vec<u8>, ModError> {
         let mut w = ymer_pak::PakWriter::new();
         for (path, content) in &self.files {
@@ -220,7 +220,7 @@ impl ModPack {
         w.to_bytes().map_err(|e| ModError::Pak(e.to_string()))
     }
 
-    #[cfg(all(feature = "pak", not(target_arch = "wasm32")))]
+    #[cfg(all(any(feature = "pak", feature = "pak-pure"), not(target_arch = "wasm32")))]
     pub fn to_pak_file(&self, path: &std::path::Path) -> Result<(), ModError> {
         let bytes = self.to_pak_bytes()?;
         let fail = |e: std::io::Error| ModError::Write(format!("{}: {e}", path.display()));

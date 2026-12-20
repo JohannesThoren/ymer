@@ -37,7 +37,7 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
-ymer-pak = { workspace = true }
+ymer-pak = { workspace = true, features = ["native-zstd"] }
 ymer-gfx = { workspace = true }
 ymer-render = { workspace = true }
 ymer-render-soft = { workspace = true }

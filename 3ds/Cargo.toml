@@ -15,6 +15,10 @@ ymer-gfx = { path = "../crates/ymer-gfx" }
 # Texturtiling, matrisordning, indexsmalning. Ren aritmetik, testad på
 # skrivbordet (`cargo test -p ymer-pica` i rot-workspacen).
 ymer-pica = { path = "../crates/ymer-pica" }
+# Testbänkens provfall (`ymer-testbed`): wasmi, Askrs modul, .pak (ren Rust-zstd),
+# bevy_ecs, ymer-scene, ymer-ui, ymer-mod. Samma fall körs på skrivbordet med
+# `cargo test -p ymer-probe` i rot-workspacen.
+ymer-probe = { path = "../crates/ymer-probe" }
 # `Backend::render` returnerar `anyhow::Result`.
 anyhow = "1.0"
 
@@ -23,6 +27,14 @@ anyhow = "1.0"
 ctru-rs = { git = "https://github.com/rust3ds/ctru-rs.git" }
 citro3d = { git = "https://github.com/rust3ds/citro3d-rs.git" }
 citro3d-macros = { git = "https://github.com/rust3ds/citro3d-rs.git" }
+
+[[bin]]
+name = "ymer-3ds"
+path = "src/main.rs"
+
+[[bin]]
+name = "ymer-testbed"
+path = "src/bin/ymer-testbed.rs"
 
 [profile.release]
 opt-level = "s"

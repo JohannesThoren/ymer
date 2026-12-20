@@ -19,7 +19,8 @@ ymer-pica = { path = "crates/ymer-pica" }
 ymer-render-soft = { path = "crates/ymer-render-soft" }
 ymer-ui = { path = "crates/ymer-ui" }
 ymer-script = { path = "crates/ymer-script" }
-ymer-pak = { path = "crates/ymer-pak" }
+# Utan C-zstd som standard (3DS); skrivbordets krates slår på `native-zstd`.
+ymer-pak = { path = "crates/ymer-pak", default-features = false }
 ymer-mod = { path = "crates/ymer-mod" }
 ymer-editor = { path = "crates/ymer-editor" }
 ymer-net = { path = "crates/ymer-net" }
@@ -38,6 +39,8 @@ zstd = "0.13"
 crc32fast = "1.5"
 serde_json = "1.0"
 wasmtime = "48.0"
+# Ren Rust-tolk för plattformar utan JIT (3DS). `wat` för provfallens små testmoduler.
+wasmi = { version = "2.0", default-features = false, features = ["std", "validate", "wat"] }
 wasmtime-wasi = "48.0"
 anyhow = "1.0"
 web-time = "1"

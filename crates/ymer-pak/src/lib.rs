@@ -41,6 +41,7 @@ const COMPRESSION_ZSTD: u8 = 1;
 const ALREADY_COMPRESSED: [&str; 6] = ["png", "jpg", "jpeg", "webp", "ogg", "mp3"];
 
 /// Komprimerat resultat måste spara minst så här mycket för att användas.
+#[cfg(feature = "native-zstd")]
 const COMPRESSION_THRESHOLD: f32 = 0.95;
 
 #[derive(Debug, Clone)]
@@ -180,7 +181,11 @@ fn compress(name: &str, data: &[u8]) -> Result<(Vec<u8>, u8)> {
     if ALREADY_COMPRESSED.contains(&extension.as_str()) || data.is_empty() {
         return Ok((data.to_vec(), COMPRESSION_NONE));
     }
+    zstd_or_raw(data)
+}
 
+#[cfg(feature = "native-zstd")]
+fn zstd_or_raw(data: &[u8]) -> Result<(Vec<u8>, u8)> {
     let compressed = zstd::encode_all(data, 10)?;
     // Bara om det faktiskt lönar sig – annars betalar man uppackningstid
     // för ingenting.
@@ -191,7 +196,43 @@ fn compress(name: &str, data: &[u8]) -> Result<(Vec<u8>, u8)> {
     }
 }
 
+/// Utan C-zstd skrivs inget komprimerat; formatet är detsamma och läsaren klarar båda.
+#[cfg(not(feature = "native-zstd"))]
+fn zstd_or_raw(data: &[u8]) -> Result<(Vec<u8>, u8)> {
+    Ok((data.to_vec(), COMPRESSION_NONE))
+}
+
 // --------------------------------------------------------------- läsare
+
+/// Packar upp en zstd-ram med högst `cap` bytes ut.
+#[cfg(feature = "native-zstd")]
+fn decompress(frame: &[u8], cap: usize) -> std::io::Result<Vec<u8>> {
+    zstd::bulk::decompress(frame, cap)
+}
+
+#[cfg(not(feature = "native-zstd"))]
+fn decompress(frame: &[u8], cap: usize) -> std::io::Result<Vec<u8>> {
+    decompress_pure(frame, cap)
+}
+
+/// Ren Rust (ruzstd), för plattformar utan C-zstd (3DS). Mer än `cap` bytes är ett fel, så ett
+/// arkiv som ljuger om storleken kan inte blåsa upp minnet.
+pub fn decompress_pure(frame: &[u8], cap: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let invalid = |m: String| std::io::Error::new(std::io::ErrorKind::InvalidData, m);
+    let mut src = frame;
+    let decoder = ruzstd::decoding::StreamingDecoder::new(&mut src)
+        .map_err(|e| invalid(format!("zstd: {e}")))?;
+    let mut out = Vec::with_capacity(cap.min(64 * 1024 * 1024));
+    decoder
+        .take(cap as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| invalid(format!("zstd: {e}")))?;
+    if out.len() > cap {
+        return Err(invalid(format!("zstd: mer än {cap} bytes")));
+    }
+    Ok(out)
+}
 
 pub struct PakArchive {
     source: Source,
@@ -311,7 +352,7 @@ impl AssetSource for PakArchive {
         let data = match entry.compression {
             COMPRESSION_NONE => stored,
             // Bulk med fast tak: ett arkiv som ljuger om `original_size` kan inte blåsa upp minnet.
-            COMPRESSION_ZSTD => zstd::bulk::decompress(&stored, entry.original_size as usize)?,
+            COMPRESSION_ZSTD => decompress(&stored, entry.original_size as usize)?,
             other => return Err(invalid(format!("okänd komprimering {other} för {name}"))),
         };
         if data.len() as u64 != entry.original_size {
@@ -516,6 +557,7 @@ mod tests {
         assert!(!pak.exists("saknas.ron"));
     }
 
+    #[cfg(feature = "native-zstd")]
     #[test]
     fn komprimerar_text_men_inte_png() {
         let dir = temp("compression");
@@ -580,6 +622,31 @@ mod tests {
             error.to_string().contains("skadad"),
             "väntade crc-fel, fick: {error}"
         );
+    }
+
+    /// 3DS: den rena Rust-avkodaren (ruzstd) läser samma ramar som C-zstd skriver.
+    #[cfg(feature = "native-zstd")]
+    #[test]
+    fn ren_rust_avkodaren_laser_zstd_ramar() {
+        let text = "Scene( entities: [ (name: \"vakt\") ] )\n".repeat(300);
+        let frame = zstd::encode_all(text.as_bytes(), 10).unwrap();
+        let data = decompress_pure(&frame, text.len()).unwrap();
+        assert_eq!(data, text.as_bytes());
+    }
+
+    /// Taket gäller även den rena avkodaren: ett arkiv som ljuger om storleken blåser inte upp minnet.
+    #[cfg(feature = "native-zstd")]
+    #[test]
+    fn ren_rust_avkodaren_respekterar_taket() {
+        let text = "a".repeat(10_000);
+        let frame = zstd::encode_all(text.as_bytes(), 10).unwrap();
+        assert!(decompress_pure(&frame, 100).is_err());
+    }
+
+    /// Skräp är ett fel, ingen panik.
+    #[test]
+    fn ren_rust_avkodaren_avvisar_skrap() {
+        assert!(decompress_pure(b"inte zstd alls", 100).is_err());
     }
 
     #[test]

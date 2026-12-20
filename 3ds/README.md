@@ -107,3 +107,23 @@ avgör om något ritas alls; resten avgör om det ritas *rätt*.
 `Console::new` på undre skärmen är kvar med flit: `println!` hamnar där.
 Går GPU-starten fel skrivs felet ut och programmet väntar på START i
 stället för att stänga sig, så meddelandet hinner läsas.
+
+## Testbänken (`ymer-testbed.3dsx`)
+
+Byggs av samma `cargo 3ds build --release` som demon. Undre skärmen är en
+meny: tryck på ett test (eller upp/ned och A), X kör alla, START avslutar.
+Övre skärmen visar bildfrekvens, heap (räknande allokator) och fritt
+appminne hela tiden, och detaljerna för senaste körningen (tid, bränsle
+och M instr/s, värdanrop/s, linjärt minne, heap före/efter/topp). Varje
+körning läggs till i `sdmc:/ymer-testbed.txt`.
+
+Fallen ligger i `crates/ymer-probe` och körs också på skrivbordet:
+`cargo test -p ymer-probe --release --test cases -- --nocapture`.
+`askr_module.wasm` och `game.pak` bäddas in av `build.rs`
+(`YMER_TESTBED_WASM`, `YMER_TESTBED_PAK`); filer i `sdmc:/3ds/askr/`
+vinner vid körning. Varje nytt hinder som löses för 3DS ska få ett fall
+här, så att regressioner syns på konsolen.
+
+`ymer-pak` bygger utan C-zstd på 3DS (`zstd-sys` går inte igenom GCC 16):
+utan funktionen `native-zstd` packas ramar upp med ren Rust (`ruzstd`) och
+nya arkiv skrivs okomprimerade. Skrivbordets krates slår på `native-zstd`.
