@@ -140,8 +140,8 @@ impl Canvas {
                     // Distance into the nearest rounded corner, if any.
                     let px = x as f32 + 0.5;
                     let py = y as f32 + 0.5;
-                    let cx = px.clamp(rect.x + r, rect.right() - r);
-                    let cy = py.clamp(rect.y + r, rect.bottom() - r);
+                    let cx = px.max(rect.x + r).min(rect.right() - r);
+                    let cy = py.max(rect.y + r).min(rect.bottom() - r);
                     let d = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
                     coverage = (r - d + 0.5).clamp(0.0, 1.0);
                 }
@@ -461,4 +461,34 @@ pub fn render_png(
     let (gui, image) = render_image(state, width, height)?;
     image.save(path)?;
     Ok(gui)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A rounded rectangle whose width is twice the radius (a pill or a circle) can have
+    /// `x + r` a hair above `right - r` after float rounding. That used to panic in
+    /// `f32::clamp` (min > max).
+    #[test]
+    fn filling_a_pill_shaped_rect_does_not_panic_for_any_rounding() {
+        let mut canvas = Canvas::new(8, 8, Color::rgb(0.0, 0.0, 0.0));
+        let mut mismatches = 0;
+        for i in 0..4000 {
+            let x = 1000.0 + i as f32 * 0.0137;
+            let width = 6.0 + (i % 97) as f32 * 0.0311;
+            let rect = Rect {
+                x,
+                y: 2.0,
+                width,
+                height: width,
+            };
+            let r = width / 2.0;
+            if rect.x + r > rect.right() - r {
+                mismatches += 1;
+            }
+            canvas.fill(rect, Color::rgb(1.0, 1.0, 1.0), 100.0);
+        }
+        assert!(mismatches > 0, "the test never hit the rounding case");
+    }
 }
