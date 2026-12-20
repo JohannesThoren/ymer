@@ -18,5 +18,6 @@ web-sys = { version = "0.3", features = ["WebSocket", "MessageEvent", "CloseEven
 js-sys = "0.3"
 
 [features]
-# https för HTTP-klienten på native (på webben sköter webbläsaren det).
-tls = ["ureq/tls"]
+# https/wss på native (på webben sköter webbläsaren det). Båda använder
+# rustls med ring (via ureq) och webpki-rötter; ymer-runtime slår på den.
+tls = ["ureq/tls", "tungstenite/rustls-tls-webpki-roots"]

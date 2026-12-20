@@ -72,8 +72,14 @@ fn run(url: &str, cmds: Receiver<Cmd>, events: Sender<WsEvent>, open: Arc<Atomic
             return;
         }
     };
-    if let MaybeTlsStream::Plain(s) = ws.get_mut() {
-        let s: &TcpStream = s;
+    // Läsningen får inte blockera, annars fastnar skickandet bakom den.
+    let tcp: Option<&TcpStream> = match ws.get_ref() {
+        MaybeTlsStream::Plain(s) => Some(s),
+        #[cfg(feature = "tls")]
+        MaybeTlsStream::Rustls(s) => Some(s.get_ref()),
+        _ => None,
+    };
+    if let Some(s) = tcp {
         let _ = s.set_nonblocking(true);
     }
     open.store(true, Ordering::SeqCst);
