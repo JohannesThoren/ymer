@@ -34,6 +34,10 @@ sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"
+# engine_parity: samma spel med wasmtime och wasmi.
+ymer-script = { workspace = true, features = ["wasmi"] }
+# engine_parity skriver inspelningen för 3DS-testbänken komprimerad.
+zstd = { workspace = true }
 # Testet game_engine_components jämför gästens layouttabell med värdens.
 ymer-core = { workspace = true, features = ["guest"] }
 

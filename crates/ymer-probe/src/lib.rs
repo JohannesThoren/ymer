@@ -19,6 +19,11 @@ pub trait Files {
     fn askr_wasm(&self) -> Option<Vec<u8>>;
     /// Ett exporterat `game.pak`, om det finns.
     fn game_pak(&self) -> Option<Vec<u8>>;
+    /// En inspelning av Askrs första 100 bildrutor (zstd-komprimerad `ymer_script::trace`), gjord
+    /// med samma `game.pak` (ymer-runtimes test `engine_parity`).
+    fn askr_trace(&self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// Utfallet av ett fall.
@@ -42,6 +47,8 @@ pub struct Report {
     pub linear_bytes: Option<usize>,
     /// Antal värdanrop, om fallet mätte dem.
     pub host_calls: Option<u64>,
+    /// Fler rader att visa (t.ex. tid per bildruta).
+    pub extra: Vec<String>,
 }
 
 impl Report {
@@ -52,6 +59,7 @@ impl Report {
             fuel: None,
             linear_bytes: None,
             host_calls: None,
+            extra: Vec::new(),
         }
     }
 
@@ -106,6 +114,22 @@ pub fn cases() -> Vec<Case> {
         Case {
             name: "askr: instansiera+describe",
             run: askr_instantiate_describe,
+        },
+        Case {
+            name: "askr: Guest laddar (eager)",
+            run: guest_load_eager,
+        },
+        Case {
+            name: "askr: Guest laddar (lazy)",
+            run: guest_load_lazy,
+        },
+        Case {
+            name: "askr: 100 steg (lazy)",
+            run: steps_lazy,
+        },
+        Case {
+            name: "askr: 100 steg (eager)",
+            run: steps_eager,
         },
         Case {
             name: "pak: zstd (ren Rust)",
@@ -354,6 +378,103 @@ pub fn askr_instantiate_describe(files: &dyn Files) -> Result<Report> {
             "abi 1, {stubbed} stubbar, describe {len} B, ~{systems} id"
         ))
     })
+}
+
+/// Askrs modul ur `game.pak` (inspelningen är gjord med just den).
+fn pak_wasm(files: &dyn Files) -> Result<Option<Vec<u8>>> {
+    let Some(bytes) = files.game_pak() else {
+        return Ok(None);
+    };
+    let pak = ymer_pak::PakArchive::from_bytes(bytes)?;
+    Ok(Some(ymer_core::AssetSource::read(&pak, "askr_module.wasm")?))
+}
+
+/// `ymer_script::GameModule` med wasmi: kompilera, instansiera med motorns riktiga
+/// värdfunktioner, `ymer_abi_version` och `ymer_describe` (tolkad till en `Description`).
+fn guest_load(files: &dyn Files, engine: ymer_script::WasmEngine) -> Result<Report> {
+    let Some(wasm) = pak_wasm(files)? else {
+        return Ok(Report::skip("game.pak saknas"));
+    };
+    let module =
+        ymer_script::GameModule::load_with_engine(&wasm, ymer_script::Limits::default(), engine)?;
+    let d = module.description();
+    Ok(Report {
+        fuel: Some(module.fuel_spent()),
+        ..Report::pass(format!(
+            "{} system, {} komponenter",
+            d.systems.len(),
+            d.components.len()
+        ))
+    })
+}
+
+fn guest_load_eager(files: &dyn Files) -> Result<Report> {
+    guest_load(files, ymer_script::WasmEngine::Wasmi)
+}
+
+fn guest_load_lazy(files: &dyn Files) -> Result<Report> {
+    guest_load(files, ymer_script::WasmEngine::WasmiLazy)
+}
+
+/// Spelar upp Askrs 100 inspelade bildrutor med wasmi: modulens del av varje bildruta (alla
+/// system och UI:t, värdsvaren ur inspelningen), utan ECS, världsbygge och rendering. Utdata
+/// måste vara byte för byte samma som när wasmtime spelade in.
+fn steps(files: &dyn Files, engine: ymer_script::WasmEngine) -> Result<Report> {
+    let Some(packed) = files.askr_trace() else {
+        return Ok(Report::skip("inspelningen saknas"));
+    };
+    let Some(wasm) = pak_wasm(files)? else {
+        return Ok(Report::skip("game.pak saknas"));
+    };
+    let trace = ymer_pak::decompress_pure(&packed, 64 * 1024 * 1024)?;
+    let mut module =
+        ymer_script::GameModule::load_with_engine(&wasm, ymer_script::Limits::default(), engine)?;
+    let load_fuel = module.fuel_spent();
+    let summary = ymer_script::trace::replay(&mut module, &trace, |_| {})?;
+    ensure!(
+        summary.mismatches == 0,
+        "{} avvikelser: {}",
+        summary.mismatches,
+        summary.first_mismatch.unwrap_or_default()
+    );
+    let frames = &summary.frames;
+    ensure!(!frames.is_empty(), "inspelningen har inga bildrutor");
+    let n = frames.len() as f64;
+    let mean = frames.iter().map(|f| f.ms).sum::<f64>() / n;
+    let max = frames.iter().map(|f| f.ms).fold(0.0, f64::max);
+    let mut sorted: Vec<f64> = frames.iter().map(|f| f.ms).collect();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    // Andra halvan: efter uppstarten (nivåbygge, lat översättning).
+    let tail = &frames[frames.len() / 2..];
+    let tail_mean = tail.iter().map(|f| f.ms).sum::<f64>() / tail.len() as f64;
+    let fuel: u64 = frames.iter().map(|f| f.fuel).sum();
+    let fuel_per = fuel / frames.len() as u64;
+    let tail_fuel = tail.iter().map(|f| f.fuel).sum::<u64>() / tail.len() as u64;
+    let calls = frames.iter().map(|f| f.calls).max().unwrap_or(0);
+    let entities = frames.last().map_or(0, |f| f.entities);
+    Ok(Report {
+        fuel: Some(fuel),
+        extra: vec![
+            format!("  ms/bildruta medel {mean:.1} median {median:.1} max {max:.1}"),
+            format!("  andra halvan medel {tail_mean:.1} ms"),
+            format!("  bransle/bildruta {fuel_per} (andra halvan {tail_fuel})"),
+            format!("  {entities} entiteter, {calls} anrop/bildruta, 0 avvikelser"),
+            format!("  laddning {load_fuel} bransle"),
+        ],
+        ..Report::pass(format!(
+            "{} bildrutor, medel {mean:.1} ms, max {max:.0} ms",
+            frames.len()
+        ))
+    })
+}
+
+fn steps_lazy(files: &dyn Files) -> Result<Report> {
+    steps(files, ymer_script::WasmEngine::WasmiLazy)
+}
+
+fn steps_eager(files: &dyn Files) -> Result<Report> {
+    steps(files, ymer_script::WasmEngine::Wasmi)
 }
 
 /// En zstd-ram skriven av C-zstd på skrivbordet (se testet `zstd_fixture_is_current`).

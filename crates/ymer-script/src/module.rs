@@ -3,8 +3,9 @@
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::description::Description;
-use crate::engine::{Guest, WasmtimeGuest};
+use crate::engine::Guest;
 use crate::host::HostApi;
+use crate::trace::{RecordingHost, SharedTrace};
 
 /// Gränser per anrop in i modulen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +21,58 @@ impl Default for Limits {
         Limits {
             fuel: 1_000_000_000,
             max_memory_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
+/// Vilken wasm-motor som kör modulen. Modul-ABI:t och beteendet är detsamma (se `docs/abi.md`,
+/// "Engines"); det som skiljer är hastighet, starttid och bränslets exakta mått.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WasmEngine {
+    /// wasmtime med Cranelift (JIT). Native skrivbord.
+    Wasmtime,
+    /// wasmi, hela modulen översätts vid laddning (långsam start, jämn körning).
+    Wasmi,
+    /// wasmi, varje funktion översätts första gången den anropas (snabb start; de första
+    /// anropen betalar översättningen).
+    WasmiLazy,
+}
+
+impl WasmEngine {
+    /// Är motorn inbyggd i det här bygget (cargo-funktionerna `wasmtime`, `wasmi`)?
+    pub fn available(self) -> bool {
+        match self {
+            WasmEngine::Wasmtime => cfg!(feature = "wasmtime"),
+            WasmEngine::Wasmi | WasmEngine::WasmiLazy => cfg!(feature = "wasmi"),
+        }
+    }
+}
+
+impl WasmEngine {
+    /// Motorn som miljövariabeln `YMER_WASM_ENGINE` (`wasmtime`, `wasmi`, `wasmi-lazy`) väljer,
+    /// om den är satt till en inbyggd motor.
+    pub fn from_env() -> Option<WasmEngine> {
+        let engine = match std::env::var("YMER_WASM_ENGINE").ok()?.as_str() {
+            "wasmtime" => WasmEngine::Wasmtime,
+            "wasmi" => WasmEngine::Wasmi,
+            "wasmi-lazy" => WasmEngine::WasmiLazy,
+            _ => return None,
+        };
+        engine.available().then_some(engine)
+    }
+}
+
+impl Default for WasmEngine {
+    /// `YMER_WASM_ENGINE` om den är satt (för att köra en hel testsvit med en annan motor),
+    /// annars wasmtime om den finns, annars wasmi med lat översättning.
+    fn default() -> Self {
+        if let Some(engine) = WasmEngine::from_env() {
+            return engine;
+        }
+        if cfg!(feature = "wasmtime") {
+            WasmEngine::Wasmtime
+        } else {
+            WasmEngine::WasmiLazy
         }
     }
 }
@@ -88,6 +141,8 @@ pub struct SystemOutput {
 pub struct GameModule {
     guest: Box<dyn Guest>,
     description: Description,
+    /// Pågående inspelning (se [`crate::trace`]).
+    trace: Option<SharedTrace>,
 }
 
 impl GameModule {
@@ -97,7 +152,22 @@ impl GameModule {
     }
 
     pub fn load_with_limits(wasm: &[u8], limits: Limits) -> Result<GameModule> {
-        Self::from_guest(Box::new(WasmtimeGuest::new(wasm, &limits)?))
+        Self::load_with_engine(wasm, limits, WasmEngine::default())
+    }
+
+    /// Laddar med en vald wasm-motor. Fel om motorn inte är inbyggd i det här bygget.
+    pub fn load_with_engine(wasm: &[u8], limits: Limits, engine: WasmEngine) -> Result<GameModule> {
+        let guest: Box<dyn Guest> = match engine {
+            #[cfg(feature = "wasmtime")]
+            WasmEngine::Wasmtime => Box::new(crate::engine::WasmtimeGuest::new(wasm, &limits)?),
+            #[cfg(feature = "wasmi")]
+            WasmEngine::Wasmi => Box::new(crate::engine::WasmiGuest::new(wasm, &limits, false)?),
+            #[cfg(feature = "wasmi")]
+            WasmEngine::WasmiLazy => Box::new(crate::engine::WasmiGuest::new(wasm, &limits, true)?),
+            #[allow(unreachable_patterns)]
+            other => bail!("wasm-motorn {other:?} är inte inbyggd i det här bygget"),
+        };
+        Self::from_guest(guest)
     }
 
     fn from_guest(mut guest: Box<dyn Guest>) -> Result<GameModule> {
@@ -109,7 +179,11 @@ impl GameModule {
         let packed = guest.describe()?;
         let json = read_packed(guest.as_mut(), packed)?;
         let description = Description::from_json(&json)?;
-        Ok(GameModule { guest, description })
+        Ok(GameModule {
+            guest,
+            description,
+            trace: None,
+        })
     }
 
     pub fn description(&self) -> &Description {
@@ -121,7 +195,47 @@ impl GameModule {
     /// Värden ägs av modulen (wasm-motorns lagring kräver `'static`); den som kör
     /// ett spel sätter en ny ögonblicksbild före varje bildruta.
     pub fn set_host(&mut self, host: Box<dyn HostApi>) {
+        let host: Box<dyn HostApi> = match &self.trace {
+            Some(trace) => Box::new(RecordingHost {
+                inner: host,
+                trace: trace.clone(),
+            }),
+            None => host,
+        };
         self.guest.set_host(host);
+    }
+
+    /// Börjar spela in modulens anrop och värdens svar (se [`crate::trace`]). Ska anropas innan
+    /// något system körts, och före nästa [`GameModule::set_host`]; inspelningen kan sedan
+    /// spelas upp mot en nyss laddad modul med [`crate::trace::replay`].
+    pub fn start_trace(&mut self) {
+        self.trace = Some(crate::trace::new_trace());
+    }
+
+    /// Markerar början på en bildruta i inspelningen (`entities`: världens storlek).
+    pub fn trace_frame(&mut self, frame: u32, entities: u32) {
+        if let Some(t) = &self.trace {
+            t.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .frame(frame, entities);
+        }
+    }
+
+    /// Avslutar inspelningen och ger den som bytes (`None` om ingen pågick).
+    pub fn finish_trace(&mut self) -> Option<Vec<u8>> {
+        self.trace.take().map(crate::trace::finish)
+    }
+
+    fn record(&self, f: impl FnOnce(&mut crate::trace::TraceWriter)) {
+        if let Some(t) = &self.trace {
+            f(&mut t.lock().unwrap_or_else(|p| p.into_inner()));
+        }
+    }
+
+    /// Bränsle som modulen förbrukat sedan den laddades: ungefär antal wasm-instruktioner. Mäts
+    /// av motorn; wasmtime och wasmi räknar inte exakt lika.
+    pub fn fuel_spent(&self) -> u64 {
+        self.guest.fuel_spent()
     }
 
     /// Hämtar och tömmer loggmeddelanden som modulen skickat via `ymer.log`.
@@ -140,7 +254,10 @@ impl GameModule {
         if !self.guest.has_spawned() {
             return Ok(());
         }
-        self.guest.spawned(token, entity)
+        self.record(|t| t.spawned(token, entity));
+        let result = self.guest.spawned(token, entity);
+        self.record(|t| t.result(result.as_ref().ok().map(|()| &[][..])));
+        result
     }
 
     /// Har modulen exporten `ymer_ui`? (Se `docs/abi.md`.)
@@ -155,6 +272,13 @@ impl GameModule {
         if !self.guest.has_ui() {
             return Ok(None);
         }
+        self.record(|t| t.ui(dt, input));
+        let result = self.run_ui_inner(dt, input);
+        self.record(|t| t.result(result.as_ref().ok().map(Vec::as_slice)));
+        result.map(Some)
+    }
+
+    fn run_ui_inner(&mut self, dt: f32, input: &[u8]) -> Result<Vec<u8>> {
         let in_len = u32::try_from(input.len()).context("UI-indatat är för stort")?;
         let ptr = self.guest.alloc(in_len)?;
         self.guest.write_memory(ptr, input)?;
@@ -164,15 +288,28 @@ impl GameModule {
         freed?;
         let (optr, olen) = unpack(packed);
         if olen == 0 {
-            return Ok(Some(Vec::new()));
+            return Ok(Vec::new());
         }
         let blob = self.guest.read_memory(optr, olen)?;
         self.guest.dealloc(optr, olen)?;
-        Ok(Some(blob))
+        Ok(blob)
     }
 
     /// Kör system `id` med en rows-blob (se [`crate::rows`]).
     pub fn run_system(&mut self, id: u32, dt: f32, rows: &[u8]) -> Result<SystemOutput> {
+        let blob = self.run_system_raw(id, dt, rows)?;
+        parse_output(&self.description, &blob, rows.len())
+    }
+
+    /// Som [`GameModule::run_system`], men ger utdata-blobben otolkad.
+    pub(crate) fn run_system_raw(&mut self, id: u32, dt: f32, rows: &[u8]) -> Result<Vec<u8>> {
+        self.record(|t| t.system(id, dt, rows));
+        let result = self.run_system_inner(id, dt, rows);
+        self.record(|t| t.result(result.as_ref().ok().map(Vec::as_slice)));
+        result
+    }
+
+    fn run_system_inner(&mut self, id: u32, dt: f32, rows: &[u8]) -> Result<Vec<u8>> {
         let name = self
             .description
             .system(id)
@@ -196,7 +333,7 @@ impl GameModule {
         let (optr, olen) = unpack(packed);
         let blob = self.guest.read_memory(optr, olen)?;
         self.guest.dealloc(optr, olen)?;
-        parse_output(&self.description, &blob, rows.len())
+        Ok(blob)
     }
 }
 

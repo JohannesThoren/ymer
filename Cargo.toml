@@ -40,7 +40,9 @@ crc32fast = "1.5"
 serde_json = "1.0"
 wasmtime = "48.0"
 # Ren Rust-tolk för plattformar utan JIT (3DS). `wat` för provfallens små testmoduler.
-wasmi = { version = "2.0", default-features = false, features = ["std", "validate", "wat"] }
+# `auto-dispatch` krävs: utan den använder wasmi svansanrop även i byggen där LLVM inte
+# garanterar dem (dev med debug-assertions), och en lång loop spränger stacken.
+wasmi = { version = "2.0", default-features = false, features = ["std", "validate", "wat", "auto-dispatch"] }
 wasmtime-wasi = "48.0"
 anyhow = "1.0"
 web-time = "1"

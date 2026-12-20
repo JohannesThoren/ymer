@@ -71,10 +71,12 @@ static ALLOC: Counting = Counting;
 
 const SD_WASM: &str = "sdmc:/3ds/askr/askr_module.wasm";
 const SD_PAK: &str = "sdmc:/3ds/askr/game.pak";
+const SD_TRACE: &str = "sdmc:/3ds/askr/askr-100.trace.zst";
 const REPORT: &str = "sdmc:/ymer-testbed.txt";
 
 static EMBEDDED_WASM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/askr_module.wasm"));
 static EMBEDDED_PAK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/game.pak"));
+static EMBEDDED_TRACE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/askr-100.trace.zst"));
 
 struct Console3ds;
 
@@ -101,6 +103,9 @@ impl Files for Console3ds {
     }
     fn game_pak(&self) -> Option<Vec<u8>> {
         sd_or_embedded(SD_PAK, EMBEDDED_PAK)
+    }
+    fn askr_trace(&self) -> Option<Vec<u8>> {
+        sd_or_embedded(SD_TRACE, EMBEDDED_TRACE)
     }
 }
 
@@ -171,6 +176,7 @@ fn describe(name: &str, run: &Run) -> Vec<String> {
     if let Some(linear) = r.linear_bytes {
         lines.push(format!("  linjart minne {}", kb(linear)));
     }
+    lines.extend(r.extra.iter().cloned());
     lines
 }
 
@@ -261,6 +267,10 @@ fn main() {
             source_note(SD_WASM, EMBEDDED_WASM)
         ),
         format!("game.pak: {}", source_note(SD_PAK, EMBEDDED_PAK)),
+        format!(
+            "inspelning: {}",
+            source_note(SD_TRACE, EMBEDDED_TRACE)
+        ),
         format!("rapport: {REPORT}"),
         String::new(),
         "Tryck pa ett test pa undre skarmen.".to_string(),

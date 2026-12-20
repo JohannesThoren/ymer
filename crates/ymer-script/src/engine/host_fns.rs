@@ -1,34 +1,9 @@
-//! Gräns mot wasm-motorn. Inget wasmtime-typer lämnar den här modulen.
-
-use anyhow::{Result, anyhow, bail};
-use wasmtime::{
-    Caller, Config, Engine, Extern, Instance, Linker, Memory, Module, Store, StoreLimits,
-    StoreLimitsBuilder, TypedFunc,
-};
-
-use crate::host::{HostApi, NoHost};
-use crate::module::{Limits, LogMessage};
-
-/// Det modulen behöver av en wasm-motor. Varje anrop får en egen bränslebudget.
-pub(crate) trait Guest {
-    fn abi_version(&mut self) -> Result<u32>;
-    fn alloc(&mut self, len: u32) -> Result<u32>;
-    fn dealloc(&mut self, ptr: u32, len: u32) -> Result<()>;
-    fn describe(&mut self) -> Result<u64>;
-    fn run_system(&mut self, id: u32, dt: f32, ptr: u32, len: u32) -> Result<u64>;
-    /// Finns den valfria exporten `ymer_ui`?
-    fn has_ui(&self) -> bool;
-    /// Anropar `ymer_ui`. Får bara anropas när `has_ui` är sant.
-    fn run_ui(&mut self, dt: f32, ptr: u32, len: u32) -> Result<u64>;
-    /// Finns den valfria exporten `ymer_spawned` (E-8)?
-    fn has_spawned(&self) -> bool;
-    /// Anropar `ymer_spawned(token, entity)`. Får bara anropas när `has_spawned` är sant.
-    fn spawned(&mut self, token: u32, entity: u32) -> Result<()>;
-    fn write_memory(&mut self, ptr: u32, data: &[u8]) -> Result<()>;
-    fn read_memory(&mut self, ptr: u32, len: u32) -> Result<Vec<u8>>;
-    fn take_logs(&mut self) -> Vec<LogMessage>;
-    fn set_host(&mut self, host: Box<dyn HostApi>);
-}
+// Delad källkod för wasm-motorernas värdfunktioner (modul-ABI:t, `docs/abi.md`).
+//
+// Filen tas in med `include!` i `wasmtime_guest.rs` och `wasmi_guest.rs`. De två motorerna har
+// nästan samma API (`Linker::func_wrap`, `Caller`, `Extern::Memory`, bränsle), så samma text
+// kompileras mot båda. Varje modul definierar före `include!`: `Caller`, `Extern`, `Linker`,
+// `StoreLimits`, `WResult<T>`, `werr(..)`, `out_of_fuel()` och `wt(..)`.
 
 struct Host {
     logs: Vec<LogMessage>,
@@ -36,21 +11,6 @@ struct Host {
     logs_dropped: u64,
     api: Box<dyn HostApi>,
     limits: StoreLimits,
-}
-
-pub(crate) struct WasmtimeGuest {
-    store: Store<Host>,
-    fuel: u64,
-    memory: Memory,
-    f_version: TypedFunc<(), u32>,
-    f_alloc: TypedFunc<u32, u32>,
-    f_dealloc: TypedFunc<(u32, u32), ()>,
-    f_describe: TypedFunc<(), u64>,
-    f_run: TypedFunc<(u32, f32, u32, u32), u64>,
-    /// Valfri: moduler utan gränssnitt saknar `ymer_ui`.
-    f_ui: Option<TypedFunc<(f32, u32, u32), u64>>,
-    /// Valfri (E-8): `ymer_spawned(token, entity)`.
-    f_spawned: Option<TypedFunc<(u32, u32), ()>>,
 }
 
 const MAX_LOG_BYTES: usize = 8192;
@@ -63,33 +23,26 @@ const MAX_VALUE_BYTES: u32 = 1024 * 1024;
 const BYTES_PER_FUEL: u64 = 1;
 
 /// Drar bränsle för `bytes` kopierade bytes; slut bränsle ger samma trap som annars.
-fn charge_copy(c: &mut Caller<'_, Host>, bytes: usize) -> wasmtime::Result<()> {
+fn charge_copy(c: &mut Caller<'_, Host>, bytes: usize) -> WResult<()> {
     let cost = (bytes as u64).div_ceil(BYTES_PER_FUEL);
     let left = c.get_fuel()?;
     if left < cost {
         c.set_fuel(0)?;
-        return Err(wasmtime::Trap::OutOfFuel.into());
+        return Err(out_of_fuel());
     }
     c.set_fuel(left - cost)
 }
 
-impl WasmtimeGuest {
-    pub(crate) fn new(wasm: &[u8], limits: &Limits) -> Result<Self> {
-        let mut cfg = Config::new();
-        cfg.consume_fuel(true);
-        let engine = Engine::new(&cfg).map_err(|e| wt(e, "motor"))?;
-        let module =
-            Module::new(&engine, wasm).map_err(|e| wt(e, "kunde inte kompilera modulen"))?;
-        let mut linker: Linker<Host> = Linker::new(&engine);
-        linker
-            .func_wrap(
+/// `ymer.log(level, ptr, len)`: meddelandet hamnar i `Host::logs` (högst `MAX_LOG_ENTRIES`).
+fn link_log(linker: &mut Linker<Host>) -> WResult<()> {
+    linker.func_wrap(
                 "ymer",
                 "log",
                 |mut caller: Caller<'_, Host>,
                  level: u32,
                  ptr: u32,
                  len: u32|
-                 -> wasmtime::Result<()> {
+                 -> WResult<()> {
                     if caller.data().logs.len() >= MAX_LOG_ENTRIES {
                         caller.data_mut().logs_dropped += 1;
                         return Ok(());
@@ -109,72 +62,13 @@ impl WasmtimeGuest {
                     caller.data_mut().logs.push(LogMessage { level, text });
                     Ok(())
                 },
-            )
-            .map_err(|e| wt(e, "linker"))?;
-        link_host_api(&mut linker)?;
-        let host = Host {
-            logs: Vec::new(),
-            logs_dropped: 0,
-            api: Box::new(NoHost),
-            limits: StoreLimitsBuilder::new()
-                .memory_size(limits.max_memory_bytes)
-                .memories(1)
-                .tables(4)
-                .table_elements(100_000)
-                .instances(1)
-                .build(),
-        };
-        let mut store = Store::new(&engine, host);
-        store.limiter(|h| &mut h.limits);
-        store.set_fuel(limits.fuel).map_err(|e| wt(e, "set_fuel"))?;
-        let instance: Instance = linker.instantiate(&mut store, &module).map_err(|e| {
-            wt(
-                e,
-                "kunde inte instansiera modulen (saknas importer eller fastnade start?)",
-            )
-        })?;
-        let memory = instance
-            .get_memory(&mut store, "memory")
-            .ok_or_else(|| anyhow!("modulen exporterar inte `memory`"))?;
-        let f_version = export(&instance, &mut store, "ymer_abi_version")?;
-        let f_alloc = export(&instance, &mut store, "alloc")?;
-        let f_dealloc = export(&instance, &mut store, "dealloc")?;
-        let f_describe = export(&instance, &mut store, "ymer_describe")?;
-        let f_run = export(&instance, &mut store, "ymer_run_system")?;
-        let f_ui = if instance.get_export(&mut store, "ymer_ui").is_some() {
-            Some(export(&instance, &mut store, "ymer_ui")?)
-        } else {
-            None
-        };
-        let f_spawned = if instance.get_export(&mut store, "ymer_spawned").is_some() {
-            Some(export(&instance, &mut store, "ymer_spawned")?)
-        } else {
-            None
-        };
-        Ok(Self {
-            store,
-            fuel: limits.fuel,
-            memory,
-            f_version,
-            f_alloc,
-            f_dealloc,
-            f_describe,
-            f_run,
-            f_ui,
-            f_spawned,
-        })
-    }
-
-    fn refuel(&mut self) -> Result<()> {
-        self.store
-            .set_fuel(self.fuel)
-            .map_err(|e| wt(e, "set_fuel"))
-    }
+            )?;
+    Ok(())
 }
 
 /// ABI v2: tid, slump, tangentbord och mus. Alla anrop går till `Host::api`.
 fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
-    let r: wasmtime::Result<()> = (|| {
+    let r: WResult<()> = (|| {
         linker.func_wrap("ymer", "time_seconds", |c: Caller<'_, Host>| -> f64 {
             c.data().api.time_seconds()
         })?;
@@ -200,13 +94,13 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
         linker.func_wrap(
             "ymer",
             "mouse_position",
-            |mut c: Caller<'_, Host>, out: u32| -> wasmtime::Result<()> {
+            |mut c: Caller<'_, Host>, out: u32| -> WResult<()> {
                 let [x, y] = c.data().api.mouse_position();
                 let mut bytes = [0u8; 8];
                 bytes[..4].copy_from_slice(&x.to_le_bytes());
                 bytes[4..].copy_from_slice(&y.to_le_bytes());
                 let Some(Extern::Memory(m)) = c.get_export("memory") else {
-                    return Err(wasmtime::Error::msg(
+                    return Err(werr(
                         "mouse_position: modulen saknar memory",
                     ));
                 };
@@ -216,7 +110,7 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
                         dst.copy_from_slice(&bytes);
                         Ok(())
                     }
-                    None => Err(wasmtime::Error::msg(format!(
+                    None => Err(werr(format!(
                         "mouse_position: pekaren {out} ligger utanför modulens minne"
                     ))),
                 }
@@ -238,9 +132,9 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
 }
 
 /// Skriver `bytes` till modulens minne vid `out`. En pekare utanför minnet ger en trap.
-fn put_guest(c: &mut Caller<'_, Host>, out: u32, bytes: &[u8], what: &str) -> wasmtime::Result<()> {
+fn put_guest(c: &mut Caller<'_, Host>, out: u32, bytes: &[u8], what: &str) -> WResult<()> {
     let Some(Extern::Memory(m)) = c.get_export("memory") else {
-        return Err(wasmtime::Error::msg(format!(
+        return Err(werr(format!(
             "{what}: modulen saknar memory"
         )));
     };
@@ -253,7 +147,7 @@ fn put_guest(c: &mut Caller<'_, Host>, out: u32, bytes: &[u8], what: &str) -> wa
             dst.copy_from_slice(bytes);
             Ok(())
         }
-        None => Err(wasmtime::Error::msg(format!(
+        None => Err(werr(format!(
             "{what}: pekaren {out} ligger utanför modulens minne"
         ))),
     }
@@ -265,7 +159,7 @@ fn f32s_le(values: &[f32]) -> Vec<u8> {
 
 /// ABI-tillägg E-14 (`mouse_pressed`, `mouse_wheel`, `ui_has_pointer`, `screen_to_world`) och
 /// E-13 (`text_input`).
-fn link_pointer(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+fn link_pointer(linker: &mut Linker<Host>) -> WResult<()> {
     linker.func_wrap(
         "ymer",
         "mouse_pressed",
@@ -274,7 +168,7 @@ fn link_pointer(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "mouse_wheel",
-        |mut c: Caller<'_, Host>, out: u32| -> wasmtime::Result<()> {
+        |mut c: Caller<'_, Host>, out: u32| -> WResult<()> {
             let wheel = c.data().api.mouse_wheel();
             put_guest(&mut c, out, &f32s_le(&wheel), "mouse_wheel")
         },
@@ -282,7 +176,7 @@ fn link_pointer(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "text_input",
-        |mut c: Caller<'_, Host>, out: u32, cap: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, out: u32, cap: u32| -> WResult<i32> {
             let text = c.data().api.text_input();
             write_out(&mut c, text.as_bytes(), out, cap, "text_input")
         },
@@ -293,7 +187,7 @@ fn link_pointer(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "screen_to_world",
-        |mut c: Caller<'_, Host>, x: f32, y: f32, out: u32| -> wasmtime::Result<u32> {
+        |mut c: Caller<'_, Host>, x: f32, y: f32, out: u32| -> WResult<u32> {
             let Some(point) = c.data().api.screen_to_world(x, y) else {
                 return Ok(0);
             };
@@ -310,16 +204,16 @@ fn guest_bytes(
     ptr: u32,
     len: u32,
     what: &str,
-) -> wasmtime::Result<Vec<u8>> {
+) -> WResult<Vec<u8>> {
     let Some(Extern::Memory(m)) = c.get_export("memory") else {
-        return Err(wasmtime::Error::msg(format!(
+        return Err(werr(format!(
             "{what}: modulen saknar memory"
         )));
     };
     let start = ptr as usize;
     let range = start..start.saturating_add(len as usize);
     let Some(src) = m.data(&*c).get(range) else {
-        return Err(wasmtime::Error::msg(format!(
+        return Err(werr(format!(
             "{what}: pekaren {ptr} (längd {len}) ligger utanför modulens minne"
         )));
     };
@@ -334,7 +228,7 @@ fn guest_key(
     ptr: u32,
     len: u32,
     what: &str,
-) -> wasmtime::Result<Option<String>> {
+) -> WResult<Option<String>> {
     // Längden kontrolleras före kopieringen; en för lång nyckel är en ogiltig nyckel.
     if len > MAX_KEY_BYTES {
         return Ok(None);
@@ -343,14 +237,14 @@ fn guest_key(
 }
 
 /// ABI-tillägg: `storage_read`, `storage_write`, `storage_remove` (se `docs/abi.md`).
-fn link_storage(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+fn link_storage(linker: &mut Linker<Host>) -> WResult<()> {
     use crate::host::StorageFault;
     const MISSING: i32 = -1;
     const TOO_SMALL: i32 = -2;
     linker.func_wrap(
         "ymer",
         "storage_read",
-        |mut c: Caller<'_, Host>, kp: u32, kl: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, kp: u32, kl: u32, out: u32, cap: u32| -> WResult<i32> {
             let Some(key) = guest_key(&mut c, kp, kl, "storage_read")? else {
                 return Ok(StorageFault::InvalidKey.code());
             };
@@ -370,7 +264,7 @@ fn link_storage(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
                 return Ok(TOO_SMALL);
             }
             let Some(Extern::Memory(m)) = c.get_export("memory") else {
-                return Err(wasmtime::Error::msg("storage_read: modulen saknar memory"));
+                return Err(werr("storage_read: modulen saknar memory"));
             };
             charge_copy(&mut c, value.len())?;
             let start = out as usize;
@@ -382,7 +276,7 @@ fn link_storage(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
                     dst.copy_from_slice(&value);
                     Ok(len)
                 }
-                None => Err(wasmtime::Error::msg(format!(
+                None => Err(werr(format!(
                     "storage_read: pekaren {out} ligger utanför modulens minne"
                 ))),
             }
@@ -391,7 +285,7 @@ fn link_storage(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "storage_write",
-        |mut c: Caller<'_, Host>, kp: u32, kl: u32, vp: u32, vl: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, kp: u32, kl: u32, vp: u32, vl: u32| -> WResult<i32> {
             let Some(key) = guest_key(&mut c, kp, kl, "storage_write")? else {
                 return Ok(StorageFault::InvalidKey.code());
             };
@@ -408,7 +302,7 @@ fn link_storage(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "storage_remove",
-        |mut c: Caller<'_, Host>, kp: u32, kl: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, kp: u32, kl: u32| -> WResult<i32> {
             let Some(key) = guest_key(&mut c, kp, kl, "storage_remove")? else {
                 return Ok(StorageFault::InvalidKey.code());
             };
@@ -431,7 +325,7 @@ fn guest_asset_path(
     len: u32,
     prefix: bool,
     what: &str,
-) -> wasmtime::Result<Option<String>> {
+) -> WResult<Option<String>> {
     // Längden kontrolleras före kopieringen.
     if len as usize > crate::host::MAX_ASSET_PATH_BYTES {
         return Ok(None);
@@ -450,7 +344,7 @@ fn write_out(
     out: u32,
     cap: u32,
     what: &str,
-) -> wasmtime::Result<i32> {
+) -> WResult<i32> {
     const TOO_SMALL: i32 = -2;
     let Ok(len) = i32::try_from(bytes.len()) else {
         return Ok(-4);
@@ -462,7 +356,7 @@ fn write_out(
         return Ok(TOO_SMALL);
     }
     let Some(Extern::Memory(m)) = c.get_export("memory") else {
-        return Err(wasmtime::Error::msg(format!(
+        return Err(werr(format!(
             "{what}: modulen saknar memory"
         )));
     };
@@ -476,18 +370,18 @@ fn write_out(
             dst.copy_from_slice(bytes);
             Ok(len)
         }
-        None => Err(wasmtime::Error::msg(format!(
+        None => Err(werr(format!(
             "{what}: pekaren {out} ligger utanför modulens minne"
         ))),
     }
 }
 
 /// ABI-tillägg E-1: `texture_id` (se `docs/abi.md`). Ett ogiltigt namn ger 0, ingen trap.
-fn link_textures(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+fn link_textures(linker: &mut Linker<Host>) -> WResult<()> {
     linker.func_wrap(
         "ymer",
         "texture_id",
-        |mut c: Caller<'_, Host>, np: u32, nl: u32| -> wasmtime::Result<u32> {
+        |mut c: Caller<'_, Host>, np: u32, nl: u32| -> WResult<u32> {
             let Some(name) = guest_asset_path(&mut c, np, nl, false, "texture_id")? else {
                 return Ok(0);
             };
@@ -503,7 +397,7 @@ fn guest_scene_path(
     ptr: u32,
     len: u32,
     what: &str,
-) -> wasmtime::Result<Option<crate::host::ScenePath>> {
+) -> WResult<Option<crate::host::ScenePath>> {
     // Längden kontrolleras före kopieringen (`storage:` plus en nyckel ryms inom gränsen).
     if len as usize > crate::host::MAX_ASSET_PATH_BYTES {
         return Ok(None);
@@ -515,12 +409,12 @@ fn guest_scene_path(
 }
 
 /// ABI-tillägg E-10: `scene_load`, `scene_save`, `scene_spawn`, `scene_current`.
-fn link_scenes(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+fn link_scenes(linker: &mut Linker<Host>) -> WResult<()> {
     const INVALID: i32 = -3;
     linker.func_wrap(
         "ymer",
         "scene_load",
-        |mut c: Caller<'_, Host>, pp: u32, pl: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32| -> WResult<i32> {
             let Some(path) = guest_scene_path(&mut c, pp, pl, "scene_load")? else {
                 return Ok(INVALID);
             };
@@ -530,7 +424,7 @@ fn link_scenes(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "scene_save",
-        |mut c: Caller<'_, Host>, pp: u32, pl: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32| -> WResult<i32> {
             // Bara lagringen går att skriva till.
             let Some(path @ crate::host::ScenePath::Storage(_)) =
                 guest_scene_path(&mut c, pp, pl, "scene_save")?
@@ -543,7 +437,7 @@ fn link_scenes(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "scene_spawn",
-        |mut c: Caller<'_, Host>, pp: u32, pl: u32, parent: u32| -> wasmtime::Result<u32> {
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32, parent: u32| -> WResult<u32> {
             let Some(path) = guest_scene_path(&mut c, pp, pl, "scene_spawn")? else {
                 return Ok(0);
             };
@@ -553,7 +447,7 @@ fn link_scenes(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "scene_current",
-        |mut c: Caller<'_, Host>, out: u32, cap: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, out: u32, cap: u32| -> WResult<i32> {
             let name = c.data().api.scene_current();
             write_out(&mut c, name.as_bytes(), out, cap, "scene_current")
         },
@@ -562,13 +456,13 @@ fn link_scenes(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
 }
 
 /// ABI-tillägg E-18: `launch_arg`, `unix_seconds`, `platform` (se `docs/abi.md`).
-fn link_launch(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+fn link_launch(linker: &mut Linker<Host>) -> WResult<()> {
     const MISSING: i32 = -1;
     const INVALID: i32 = -3;
     linker.func_wrap(
         "ymer",
         "launch_arg",
-        |mut c: Caller<'_, Host>, kp: u32, kl: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, kp: u32, kl: u32, out: u32, cap: u32| -> WResult<i32> {
             // Längden kontrolleras före kopieringen.
             if kl as usize > crate::host::MAX_LAUNCH_KEY_BYTES {
                 return Ok(INVALID);
@@ -603,7 +497,7 @@ fn guest_text(
     len: u32,
     max: usize,
     what: &str,
-) -> wasmtime::Result<Option<String>> {
+) -> WResult<Option<String>> {
     if len as usize > max {
         return Ok(None);
     }
@@ -616,7 +510,7 @@ fn guest_url(
     ptr: u32,
     len: u32,
     what: &str,
-) -> wasmtime::Result<Option<String>> {
+) -> WResult<Option<String>> {
     let url = guest_text(c, ptr, len, crate::host::MAX_URL_BYTES, what)?;
     Ok(url.filter(|u| crate::host::url_scheme(u).is_some()))
 }
@@ -630,7 +524,7 @@ fn deliver(
     out: u32,
     cap: u32,
     what: &str,
-) -> wasmtime::Result<i32> {
+) -> WResult<i32> {
     const NOTHING: i32 = -1;
     const TOO_SMALL: i32 = -2;
     let len = match peeked {
@@ -652,7 +546,7 @@ fn deliver(
         _ => false,
     };
     if !in_memory {
-        return Err(wasmtime::Error::msg(format!(
+        return Err(werr(format!(
             "{what}: pekaren {out} (längd {len}) ligger utanför modulens minne"
         )));
     }
@@ -661,12 +555,12 @@ fn deliver(
 }
 
 /// ABI-tillägg E-11: `net_connect`, `net_state`, `net_send`, `net_recv`, `net_close`.
-fn link_net(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+fn link_net(linker: &mut Linker<Host>) -> WResult<()> {
     const TOO_LARGE: i32 = -4;
     linker.func_wrap(
         "ymer",
         "net_connect",
-        |mut c: Caller<'_, Host>, up: u32, ul: u32| -> wasmtime::Result<u32> {
+        |mut c: Caller<'_, Host>, up: u32, ul: u32| -> WResult<u32> {
             let Some(url) = guest_url(&mut c, up, ul, "net_connect")? else {
                 return Ok(0);
             };
@@ -681,7 +575,7 @@ fn link_net(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "net_send",
-        |mut c: Caller<'_, Host>, h: u32, p: u32, l: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, h: u32, p: u32, l: u32| -> WResult<i32> {
             if l as usize > crate::host::MAX_NET_FRAME_BYTES {
                 return Ok(TOO_LARGE);
             }
@@ -692,7 +586,7 @@ fn link_net(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "net_recv",
-        |mut c: Caller<'_, Host>, h: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, h: u32, out: u32, cap: u32| -> WResult<i32> {
             let peeked = c.data_mut().api.net_peek(h);
             deliver(
                 &mut c,
@@ -734,7 +628,7 @@ fn parse_headers(json: &str) -> Option<Vec<(String, String)>> {
 }
 
 /// ABI-tillägg E-12: `http_start`, `http_poll`, `http_cancel`.
-fn link_http(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+fn link_http(linker: &mut Linker<Host>) -> WResult<()> {
     use crate::host::{MAX_HTTP_BODY_BYTES, MAX_HTTP_HEADERS_BYTES, MAX_HTTP_METHOD_BYTES};
     linker.func_wrap(
         "ymer",
@@ -748,7 +642,7 @@ fn link_http(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
          hl: u32,
          bp: u32,
          bl: u32|
-         -> wasmtime::Result<u32> {
+         -> WResult<u32> {
             // Alla längder kontrolleras före någon kopiering.
             if ml as usize > MAX_HTTP_METHOD_BYTES
                 || ul as usize > crate::host::MAX_URL_BYTES
@@ -778,7 +672,7 @@ fn link_http(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "http_poll",
-        |mut c: Caller<'_, Host>, id: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, id: u32, out: u32, cap: u32| -> WResult<i32> {
             let peeked = c.data_mut().api.http_peek(id);
             deliver(
                 &mut c,
@@ -798,13 +692,13 @@ fn link_http(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
 
 /// ABI-tillägg E-15: `overlap_aabb`, `raycast`, `move_aabb` (se `docs/abi.md`, "Collision").
 /// Ogiltiga argument (inte ändliga, negativ halv storlek, nollriktning) når aldrig värden.
-fn link_collision(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+fn link_collision(linker: &mut Linker<Host>) -> WResult<()> {
     const INVALID: i32 = -3;
     fn finite(v: &[f32]) -> bool {
         v.iter().all(|x| x.is_finite())
     }
     /// Varje fråga kostar bränsle per kolliderare den går igenom.
-    fn charge_query(c: &mut Caller<'_, Host>) -> wasmtime::Result<()> {
+    fn charge_query(c: &mut Caller<'_, Host>) -> WResult<()> {
         let n = c.data().api.collider_count();
         charge_copy(c, n)
     }
@@ -818,7 +712,7 @@ fn link_collision(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
          hy: f32,
          out: u32,
          cap: u32|
-         -> wasmtime::Result<i32> {
+         -> WResult<i32> {
             if !finite(&[x, y, hx, hy]) || hx < 0.0 || hy < 0.0 {
                 return Ok(INVALID);
             }
@@ -843,7 +737,7 @@ fn link_collision(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
          dy: f32,
          max: f32,
          out: u32|
-         -> wasmtime::Result<u32> {
+         -> WResult<u32> {
             let len = (dx * dx + dy * dy).sqrt();
             if !finite(&[ox, oy, dx, dy, max]) || max < 0.0 || len <= 0.0 || !len.is_finite() {
                 return Ok(0);
@@ -875,7 +769,7 @@ fn link_collision(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
          dx: f32,
          dy: f32,
          out: u32|
-         -> wasmtime::Result<i32> {
+         -> WResult<i32> {
             if !finite(&[x, y, hx, hy, dx, dy]) || hx < 0.0 || hy < 0.0 {
                 return Ok(INVALID);
             }
@@ -889,12 +783,12 @@ fn link_collision(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
 }
 
 /// ABI-tillägg E-17: `mods_list`, `mods_digest`, `mods_set_enabled` (se `docs/abi.md`, "Mods").
-fn link_mods(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+fn link_mods(linker: &mut Linker<Host>) -> WResult<()> {
     const INVALID: i32 = -3;
     linker.func_wrap(
         "ymer",
         "mods_list",
-        |mut c: Caller<'_, Host>, out: u32, cap: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, out: u32, cap: u32| -> WResult<i32> {
             let json = c.data().api.mods_list();
             write_out(&mut c, json.as_bytes(), out, cap, "mods_list")
         },
@@ -902,7 +796,7 @@ fn link_mods(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "mods_digest",
-        |mut c: Caller<'_, Host>, out: u32| -> wasmtime::Result<u32> {
+        |mut c: Caller<'_, Host>, out: u32| -> WResult<u32> {
             let (count, digest) = c.data().api.mods_digest();
             put_guest(&mut c, out, &digest, "mods_digest")?;
             Ok(count)
@@ -911,7 +805,7 @@ fn link_mods(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "mods_set_enabled",
-        |mut c: Caller<'_, Host>, ip: u32, il: u32, on: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, ip: u32, il: u32, on: u32| -> WResult<i32> {
             let Some(id) = guest_text(
                 &mut c,
                 ip,
@@ -929,14 +823,14 @@ fn link_mods(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
 }
 
 /// ABI-tillägg E-2: `asset_read`, `asset_exists`, `asset_list` (se `docs/abi.md`).
-fn link_assets(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+fn link_assets(linker: &mut Linker<Host>) -> WResult<()> {
     const MISSING: i32 = -1;
     const INVALID: i32 = -3;
     const TOO_LARGE: i32 = -4;
     linker.func_wrap(
         "ymer",
         "asset_read",
-        |mut c: Caller<'_, Host>, pp: u32, pl: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32, out: u32, cap: u32| -> WResult<i32> {
             let Some(path) = guest_asset_path(&mut c, pp, pl, false, "asset_read")? else {
                 return Ok(INVALID);
             };
@@ -952,7 +846,7 @@ fn link_assets(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "asset_exists",
-        |mut c: Caller<'_, Host>, pp: u32, pl: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32| -> WResult<i32> {
             let Some(path) = guest_asset_path(&mut c, pp, pl, false, "asset_exists")? else {
                 return Ok(INVALID);
             };
@@ -962,7 +856,7 @@ fn link_assets(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ymer",
         "asset_list",
-        |mut c: Caller<'_, Host>, pp: u32, pl: u32, out: u32, cap: u32| -> wasmtime::Result<i32> {
+        |mut c: Caller<'_, Host>, pp: u32, pl: u32, out: u32, cap: u32| -> WResult<i32> {
             let Some(prefix) = guest_asset_path(&mut c, pp, pl, true, "asset_list")? else {
                 return Ok(INVALID);
             };
@@ -981,136 +875,3 @@ fn link_assets(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     Ok(())
 }
 
-fn export<P, R>(inst: &Instance, store: &mut Store<Host>, name: &str) -> Result<TypedFunc<P, R>>
-where
-    P: wasmtime::WasmParams,
-    R: wasmtime::WasmResults,
-{
-    inst.get_typed_func(&mut *store, name).map_err(|e| {
-        wt(
-            e,
-            &format!("modulen saknar export `{name}` med rätt signatur"),
-        )
-    })
-}
-
-fn wt(e: wasmtime::Error, what: &str) -> anyhow::Error {
-    anyhow!("{what}: {e:#}")
-}
-
-fn trap_context(e: wasmtime::Error, what: &str) -> anyhow::Error {
-    if matches!(
-        e.downcast_ref::<wasmtime::Trap>(),
-        Some(wasmtime::Trap::OutOfFuel)
-    ) {
-        anyhow!("{what}: bränslet tog slut (gränsen för anropet överskreds)")
-    } else {
-        anyhow!("{what}: modulen kraschade (trap): {e:#}")
-    }
-}
-
-impl Guest for WasmtimeGuest {
-    fn abi_version(&mut self) -> Result<u32> {
-        self.refuel()?;
-        self.f_version
-            .call(&mut self.store, ())
-            .map_err(|e| trap_context(e, "ymer_abi_version"))
-    }
-
-    fn alloc(&mut self, len: u32) -> Result<u32> {
-        self.refuel()?;
-        self.f_alloc
-            .call(&mut self.store, len)
-            .map_err(|e| trap_context(e, "alloc"))
-    }
-
-    fn dealloc(&mut self, ptr: u32, len: u32) -> Result<()> {
-        self.refuel()?;
-        self.f_dealloc
-            .call(&mut self.store, (ptr, len))
-            .map_err(|e| trap_context(e, "dealloc"))
-    }
-
-    fn describe(&mut self) -> Result<u64> {
-        self.refuel()?;
-        self.f_describe
-            .call(&mut self.store, ())
-            .map_err(|e| trap_context(e, "ymer_describe"))
-    }
-
-    fn run_system(&mut self, id: u32, dt: f32, ptr: u32, len: u32) -> Result<u64> {
-        self.refuel()?;
-        self.f_run
-            .call(&mut self.store, (id, dt, ptr, len))
-            .map_err(|e| trap_context(e, "ymer_run_system"))
-    }
-
-    fn has_ui(&self) -> bool {
-        self.f_ui.is_some()
-    }
-
-    fn run_ui(&mut self, dt: f32, ptr: u32, len: u32) -> Result<u64> {
-        self.refuel()?;
-        let f = self
-            .f_ui
-            .as_ref()
-            .ok_or_else(|| anyhow!("modulen saknar export `ymer_ui`"))?;
-        f.call(&mut self.store, (dt, ptr, len))
-            .map_err(|e| trap_context(e, "ymer_ui"))
-    }
-
-    fn has_spawned(&self) -> bool {
-        self.f_spawned.is_some()
-    }
-
-    fn spawned(&mut self, token: u32, entity: u32) -> Result<()> {
-        self.refuel()?;
-        let f = self
-            .f_spawned
-            .as_ref()
-            .ok_or_else(|| anyhow!("modulen saknar export `ymer_spawned`"))?;
-        f.call(&mut self.store, (token, entity))
-            .map_err(|e| trap_context(e, "ymer_spawned"))
-    }
-
-    fn write_memory(&mut self, ptr: u32, data: &[u8]) -> Result<()> {
-        let start = ptr as usize;
-        let end = start.checked_add(data.len());
-        match end.and_then(|end| self.memory.data_mut(&mut self.store).get_mut(start..end)) {
-            Some(dst) => {
-                dst.copy_from_slice(data);
-                Ok(())
-            }
-            None => bail!("alloc gav ptr {ptr} som inte rymmer {} bytes", data.len()),
-        }
-    }
-
-    fn read_memory(&mut self, ptr: u32, len: u32) -> Result<Vec<u8>> {
-        let start = ptr as usize;
-        match self
-            .memory
-            .data(&self.store)
-            .get(start..start.saturating_add(len as usize))
-        {
-            Some(src) => Ok(src.to_vec()),
-            None => bail!("modulen pekar utanför sitt minne (ptr {ptr}, len {len})"),
-        }
-    }
-
-    fn take_logs(&mut self) -> Vec<LogMessage> {
-        let data = self.store.data_mut();
-        let mut logs = std::mem::take(&mut data.logs);
-        let dropped = std::mem::take(&mut data.logs_dropped);
-        if dropped > 0 {
-            logs.push(LogMessage {
-                level: 1,
-                text: format!("{dropped} loggmeddelanden kastades (gräns {MAX_LOG_ENTRIES})"),
-            });
-        }
-        logs
-    }
-
-    fn set_host(&mut self, host: Box<dyn HostApi>) {
-        self.store.data_mut().api = host;
-    }
-}

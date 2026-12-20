@@ -1894,6 +1894,7 @@ dependencies = [
  "ymer-mod",
  "ymer-pak",
  "ymer-scene",
+ "ymer-script",
  "ymer-ui",
 ]
 
@@ -1908,6 +1909,17 @@ dependencies = [
  "serde",
  "serde_json",
  "ymer-core",
+]
+
+[[package]]
+name = "ymer-script"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "serde",
+ "serde_json",
+ "wasmi",
 ]
 
 [[package]]

@@ -743,6 +743,33 @@ Guest side: `ymer_core::guest::Key`, host side: `ymer_core::keys`. The host matc
 `key_pressed` is true again for held editing keys when the window system repeats them
 (`Input::repeat`), so a held Backspace in a module's own text box keeps deleting.
 
+## Engines
+
+The ABI does not depend on the wasm engine. `ymer-script` has two, behind the same internal
+`Guest` trait and with the same host functions (`crates/ymer-script/src/engine/host_fns.rs` is
+compiled against both): **wasmtime** (cargo feature `wasmtime`, default; JIT, desktop) and
+**wasmi** (feature `wasmi`; a pure-Rust interpreter for platforms without JIT such as the
+Nintendo 3DS). `ymer_script::WasmEngine` selects one: `Wasmtime`, `Wasmi` (the whole module is
+translated at load) or `WasmiLazy` (each function is translated on its first call: faster start,
+the first calls pay). `WasmEngine::default()` is wasmtime when it is built in, otherwise
+`WasmiLazy`; the environment variable `YMER_WASM_ENGINE` (`wasmtime`, `wasmi`, `wasmi-lazy`)
+overrides it, so that a whole test suite can be run on the other engine.
+`GameRuntime::load_with_engine` loads the game and its mod modules with a chosen engine.
+
+Same on both: exports and imports, traps (a trap or exhausted fuel fails the call, the next call
+starts with a full budget), the memory limit (`Limits::max_memory_bytes`, one memory, at most 4
+tables of 100 000 elements; a refused `memory.grow` returns -1), the host's copy charges and the
+module's results (proved for Askr by `ymer-runtime`'s test `engine_parity`: 300 frames with the
+same world state, and a recording replayed byte for byte). Different: **fuel is the engine's own
+measure.** wasmtime charges about one unit per wasm operator; wasmi charges its own costs (for
+Askr about 3.3 times as many units per frame). A module that is near `Limits::fuel` on one engine
+can run out on the other. With `WasmiLazy`, translating a function on its first call costs time
+but no fuel.
+
+`ymer_script::trace` records a module's calls and the host's answers
+(`GameModule::start_trace`) and replays them against a freshly loaded module without a world
+(`trace::replay`); the 3DS test bench uses it to measure the module's share of a frame.
+
 ## Versioning
 
 Engine components in system lists and spawn commands are additive in the same way: a v1 module

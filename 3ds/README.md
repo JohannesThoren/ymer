@@ -119,9 +119,14 @@ körning läggs till i `sdmc:/ymer-testbed.txt`.
 
 Fallen ligger i `crates/ymer-probe` och körs också på skrivbordet:
 `cargo test -p ymer-probe --release --test cases -- --nocapture`.
-`askr_module.wasm` och `game.pak` bäddas in av `build.rs`
-(`YMER_TESTBED_WASM`, `YMER_TESTBED_PAK`); filer i `sdmc:/3ds/askr/`
-vinner vid körning. Varje nytt hinder som löses för 3DS ska få ett fall
+`askr_module.wasm`, `game.pak` och en inspelning av Askrs första 100
+bildrutor (`askr-100.trace.zst`, skriven av `cargo test -p ymer-runtime
+--release --test engine_parity`) bäddas in av `build.rs`
+(`YMER_TESTBED_WASM`, `YMER_TESTBED_PAK`, `YMER_TESTBED_TRACE`); filer i
+`sdmc:/3ds/askr/` vinner vid körning. Posterna "askr: 100 steg" spelar upp
+inspelningen med `ymer_script::GameModule` på wasmi: modulens del av varje
+bildruta (alla system och UI:t; värdsvaren ur inspelningen), utan ECS,
+radbygge och rendering, och kräver samma utdata som wasmtime gav. Varje nytt hinder som löses för 3DS ska få ett fall
 här, så att regressioner syns på konsolen.
 
 `ymer-pak` bygger utan C-zstd på 3DS (`zstd-sys` går inte igenom GCC 16):

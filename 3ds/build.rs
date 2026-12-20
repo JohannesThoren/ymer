@@ -1,7 +1,7 @@
 //! Bäddar in testbänkens indata (`ymer-testbed`), så att `.3dsx`-filen räcker utan att något
 //! läggs på SD-kortet. Filer på SD-kortet vinner ändå vid körning (se `ymer-testbed.rs`).
 //!
-//! `YMER_TESTBED_WASM` och `YMER_TESTBED_PAK` pekar ut filerna; standard är Askrs modul ur
+//! `YMER_TESTBED_WASM`, `YMER_TESTBED_PAK` och `YMER_TESTBED_TRACE` pekar ut filerna; standard är Askrs modul ur
 //! Ymers målkatalog och paketet som Askrs e2e `e9_scenario` exporterar. Saknas en fil bäddas en
 //! tom in, och fallet hoppas över (SKIP) på konsolen.
 
@@ -35,5 +35,12 @@ fn main() {
         "YMER_TESTBED_PAK",
         "../target/tmp/askr-e9/flyttad/game.pak",
         "game.pak",
+    );
+    // Askrs 100 första bildrutor, inspelade med wasmtime ur samma game.pak av ymer-runtimes
+    // test `engine_parity` (`cargo test -p ymer-runtime --release --test engine_parity`).
+    embed(
+        "YMER_TESTBED_TRACE",
+        "../target/tmp/askr-trace/askr-100.trace.zst",
+        "askr-100.trace.zst",
     );
 }

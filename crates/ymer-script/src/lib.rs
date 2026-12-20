@@ -1,8 +1,8 @@
 //! Kör spelmoduler: Rust kompilerad till `wasm32`, laddad av runtimen.
 //!
 //! Värdsidan av modul-ABI v1 och v2 (se `docs/abi.md`). Wasm-motorn ligger bakom
-//! egenskapen [`engine::Guest`], så att wasmtime kan bytas mot t.ex. wasmi utan att
-//! det publika API:t ändras.
+//! egenskapen `engine::Guest`, med två implementationer: wasmtime (funktionen `wasmtime`,
+//! standard) och wasmi (funktionen `wasmi`, ren Rust, för 3DS). Se [`WasmEngine`].
 
 pub mod description;
 mod engine;
@@ -10,6 +10,7 @@ pub mod engine_components;
 pub mod host;
 pub mod module;
 pub mod rows;
+pub mod trace;
 
 pub use description::{
     ComponentDesc, Description, FieldDesc, FieldType, QueryDesc, Scalar, SystemDesc,
@@ -26,4 +27,6 @@ pub use host::{
     PLATFORM_WEB, RayHit, SCENE_STORAGE_PREFIX, ScenePath, StorageFault, url_scheme,
     valid_asset_path, valid_launch_key, valid_mod_id, valid_storage_key,
 };
-pub use module::{Command, GameModule, Limits, LogMessage, SystemOutput, UiInput, encode_ui_input};
+pub use module::{
+    Command, GameModule, Limits, LogMessage, SystemOutput, UiInput, WasmEngine, encode_ui_input,
+};

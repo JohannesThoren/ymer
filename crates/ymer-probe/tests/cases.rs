@@ -21,7 +21,22 @@ impl Files for Desk {
         )
     }
     fn game_pak(&self) -> Option<Vec<u8>> {
-        std::env::var("YMER_PROBE_PAK").ok().and_then(|p| std::fs::read(p).ok())
+        read_env_or(
+            "YMER_PROBE_PAK",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../target/tmp/askr-e9/flyttad/game.pak"
+            ),
+        )
+    }
+    fn askr_trace(&self) -> Option<Vec<u8>> {
+        read_env_or(
+            "YMER_PROBE_TRACE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../target/tmp/askr-trace/askr-100.trace.zst"
+            ),
+        )
     }
 }
 
@@ -31,6 +46,9 @@ fn every_case_passes_or_skips_on_the_desktop() {
     for case in cases() {
         let report = run_case(&case, &Desk);
         println!("{:<28} {:?} {}", case.name, report.verdict, report.detail);
+        for line in &report.extra {
+            println!("{line}");
+        }
         if report.verdict == Verdict::Fail {
             failed.push(format!("{}: {}", case.name, report.detail));
         }
@@ -72,6 +90,9 @@ fn garbage_wasm_is_a_failure_not_a_panic() {
         }
         fn game_pak(&self) -> Option<Vec<u8>> {
             Some(b"inte ett pak".to_vec())
+        }
+        fn askr_trace(&self) -> Option<Vec<u8>> {
+            Some(b"inte zstd".to_vec())
         }
     }
     for case in cases().iter().filter(|c| c.name.starts_with("askr") || c.name == "pak: game.pak") {

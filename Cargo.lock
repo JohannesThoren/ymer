@@ -5121,6 +5121,7 @@ dependencies = [
  "ymer-mod",
  "ymer-pak",
  "ymer-scene",
+ "ymer-script",
  "ymer-ui",
  "zstd",
 ]
@@ -5187,6 +5188,7 @@ dependencies = [
  "ymer-scene",
  "ymer-script",
  "ymer-ui",
+ "zstd",
 ]
 
 [[package]]
@@ -5211,6 +5213,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "wasmi",
  "wasmtime",
  "ymer-scene",
 ]

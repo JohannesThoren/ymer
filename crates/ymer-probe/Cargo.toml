@@ -17,6 +17,8 @@ bevy_ecs = { workspace = true }
 ymer-mod = { path = "../ymer-mod", default-features = false, features = ["pak-pure", "art"] }
 anyhow = { workspace = true }
 wasmi = { workspace = true }
+# GameModule med wasmi-motorn och uppspelning av inspelade bildrutor (ymer_script::trace).
+ymer-script = { path = "../ymer-script", default-features = false, features = ["wasmi"] }
 
 [dev-dependencies]
 zstd = { workspace = true }

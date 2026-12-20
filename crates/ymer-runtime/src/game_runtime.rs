@@ -24,7 +24,7 @@ use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
 use ymer_script::rows::{RowsBuilder, parse_rows};
 use ymer_script::{
     Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, Limits, QueryDesc, ScenePath,
-    StorageFault, SystemDesc, UiInput, encode_ui_input,
+    StorageFault, SystemDesc, UiInput, WasmEngine, encode_ui_input,
 };
 use ymer_ui::Document;
 
@@ -926,6 +926,8 @@ struct Spawn {
 }
 
 pub struct GameRuntime {
+    /// Wasm-motorn för spelmodulen och modmodulerna.
+    engine: WasmEngine,
     manifest: GameManifest,
     rng: Arc<AtomicU64>,
     module: GameModule,
@@ -986,6 +988,16 @@ impl GameRuntime {
     /// sig själv; se [`GameRuntime::mod_status`]. Mods ska redan ligga i `source` som
     /// filer (`OverlayAssets`); här läses bara deras moduler.
     pub fn load_with_mods(source: Arc<dyn AssetSource>, mods: &[ModPack]) -> Result<GameRuntime> {
+        Self::load_with_engine(source, mods, WasmEngine::default())
+    }
+
+    /// Som [`GameRuntime::load_with_mods`], med en vald wasm-motor för spelmodulen och
+    /// modmodulerna (se [`WasmEngine`]; ABI och beteende är desamma).
+    pub fn load_with_engine(
+        source: Arc<dyn AssetSource>,
+        mods: &[ModPack],
+        engine: WasmEngine,
+    ) -> Result<GameRuntime> {
         let text = source
             .read_to_string(MANIFEST_FILE)
             .with_context(|| format!("kunde inte läsa {MANIFEST_FILE}"))?;
@@ -994,7 +1006,7 @@ impl GameRuntime {
         let wasm = source
             .read(&manifest.module)
             .with_context(|| format!("kunde inte läsa spelmodulen {:?}", manifest.module))?;
-        let module = GameModule::load(&wasm)
+        let module = GameModule::load_with_engine(&wasm, Limits::default(), engine)
             .with_context(|| format!("kunde inte ladda spelmodulen {:?}", manifest.module))?;
 
         let mut registry = TypeRegistry::new();
@@ -1021,6 +1033,7 @@ impl GameRuntime {
             manifest.net.clone(),
         )));
         let mut runtime = GameRuntime {
+            engine,
             manifest,
             rng: Arc::new(AtomicU64::new(DEFAULT_SEED)),
             module,
@@ -1133,7 +1146,7 @@ impl GameRuntime {
             .find(|(p, _)| p == path)
             .map(|(_, bytes)| bytes.as_slice())
             .with_context(|| format!("the module file {path:?} is not in the mod"))?;
-        let module = GameModule::load_with_limits(wasm, limits)
+        let module = GameModule::load_with_engine(wasm, limits, self.engine)
             .with_context(|| format!("could not load the module {path:?}"))?;
 
         // Granska allt innan något registreras.
@@ -1354,6 +1367,11 @@ impl GameRuntime {
 
     pub fn module(&self) -> &GameModule {
         &self.module
+    }
+
+    /// Spelmodulen, t.ex. för att spela in dess anrop (`GameModule::start_trace`).
+    pub fn module_mut(&mut self) -> &mut GameModule {
+        &mut self.module
     }
 
     pub fn manifest(&self) -> &GameManifest {
