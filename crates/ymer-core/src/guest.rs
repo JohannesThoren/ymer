@@ -1495,6 +1495,8 @@ pub mod test_host {
         pub mouse_buttons: Vec<MouseButton>,
         /// Värdens lagring (`guest::storage`), nyckel till värde.
         pub storage: std::collections::BTreeMap<String, Vec<u8>>,
+        /// Lagringen fallerar: `storage_read` ger -6 (ett diskfel).
+        pub storage_fails: bool,
         /// Spelets filer (`guest::assets`), sökväg till innehåll.
         pub assets: std::collections::BTreeMap<String, Vec<u8>>,
         /// Texturnamn i den ordning `texture_id` gav ut dem (handtag = position + 1).
@@ -1741,6 +1743,7 @@ pub mod test_host {
             return -3;
         }
         with(|h| match h.storage.get(key) {
+            _ if h.storage_fails => -6,
             None => -1,
             Some(v) if out.is_empty() => v.len() as i32,
             Some(v) if v.len() > out.len() => -2,

@@ -81,24 +81,38 @@ fn raw_remove(key: &str) -> i32 {
 }
 
 /// The value stored under `key`. `None` when there is none, and also when the key is
-/// invalid or the host has no storage.
+/// invalid or the host has no storage; use [`read_result`] to tell those apart.
 pub fn read(key: &str) -> Option<Vec<u8>> {
+    read_result(key).ok().flatten()
+}
+
+/// The value stored under `key`: `Ok(None)` when there is none, `Err` when the key is
+/// invalid or the storage failed (or the host has none), so that a caller does not take a
+/// failed read for a missing value and write over it.
+pub fn read_result(key: &str) -> Result<Option<Vec<u8>>, StorageError> {
     let mut buf = vec![0u8; 512];
     let mut n = raw_read(key, &mut buf);
     if n == -2 {
         // Too small: a call with an empty buffer reports the size, then read again.
         let size = raw_read(key, &mut []);
         if size < 0 {
-            return None;
+            return read_code(size);
         }
         buf = vec![0u8; size as usize];
         n = raw_read(key, &mut buf);
     }
     if n < 0 {
-        return None;
+        return read_code(n);
     }
     buf.truncate(n as usize);
-    Some(buf)
+    Ok(Some(buf))
+}
+
+fn read_code(code: i32) -> Result<Option<Vec<u8>>, StorageError> {
+    match code {
+        -1 => Ok(None),
+        code => Err(StorageError::from_code(code)),
+    }
 }
 
 /// Stores `value` under `key`, replacing an earlier value.
@@ -142,6 +156,19 @@ mod tests {
         let big: Vec<u8> = (0..100_000u32).map(|i| i as u8).collect();
         write("big", &big).unwrap();
         assert_eq!(read("big"), Some(big));
+    }
+
+    #[test]
+    fn read_result_tells_missing_from_failed() {
+        test_host::reset();
+        assert_eq!(read_result("save"), Ok(None));
+        write("save", b"hi").unwrap();
+        assert_eq!(read_result("save"), Ok(Some(b"hi".to_vec())));
+        assert_eq!(read_result("a/b"), Err(StorageError::InvalidKey));
+        test_host::set(|h| h.storage_fails = true);
+        assert_eq!(read_result("save"), Err(StorageError::Unavailable));
+        // `read` säger fortfarande bara "inget".
+        assert_eq!(read("save"), None);
     }
 
     #[test]
