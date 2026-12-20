@@ -32,7 +32,8 @@
 ; är, och det är precis den sortens detalj som går sönder tyst.
 .fvec mvp[4]            ; modell * vy * projektion
 .fvec model[4]          ; modellens rotation och skala; rad 3 oanvänd
-.fvec params[4]         ; rad 0 = riktning mot ljuset, rad 1 = materialfärg
+.fvec params[4]         ; rad 0 = riktning mot ljuset, rad 1 = materialfärg,
+                        ; rad 2.x = 1 för oupplyst (gränssnitt), annars 0
 
 ; --- konstanter --------------------------------------------------------
 ;   x = 0.09  (himmelstermen)
@@ -40,6 +41,15 @@
 ;   z = 0.0   (för max mot noll)
 ;   w = 1.0
 .constf konstanter(0.09, 0.82, 0.0, 1.0)
+;   x = 1/2.2 (gamma, se slutet av main)
+.constf gamma(0.45454545, 0.0, 0.0, 0.0)
+
+; --- picasso-regel -----------------------------------------------------
+; En uniform (.fvec eller .constf) får bara stå som FÖRSTA källoperand
+; (i mad: som andra). Står den sist avvisar picasso raden med "invalid
+; source2 register". Därför står operanderna i dp3, max, mad och mul
+; nedan i den ordning de gör; matematiken är densamma. Prova efter
+; varje ändring: picasso -o /tmp/ymer.shbin assets/ymer.v.pica
 
 ; --- in och ut ---------------------------------------------------------
 .alias inpos v0
@@ -68,17 +78,42 @@
     mul r0.xyz, r1.xxx, r0
 
     ; diffuse = max(dot(n, to_light), 0)
-    dp3 r2.x, r0, params[0]
-    max r2.x, r2.x, konstanter.zzzz
+    dp3 r2.x, params[0], r0
+    max r2.x, konstanter.zzzz, r2.x
 
     ; light = 0.09 * (1 + n.y) + 0.82 * diffuse
     add r3.x, konstanter.wwww, r0.yyyy
     mul r3.x, konstanter.xxxx, r3.x
-    mad r3.x, konstanter.yyyy, r2.x, r3.x
+    mad r3.x, r2.x, konstanter.yyyy, r3.x
 
-    ; Färgen ut: materialet dämpat av ljuset. Alfan lämnas orörd — ett
-    ; halvgenomskinligt objekt ska inte bli mer genomskinligt i skuggan.
-    mul outclr, r3.xxxx, params[1]
+    ; Oupplyst (gränssnittet): light = light + unlit * (1 - light), så
+    ; unlit = 1 ger exakt 1 och unlit = 0 lämnar ljuset orört.
+    add r4.x, konstanter.wwww, -r3.xxxx
+    mad r3.x, r4.x, params[2].xxxx, r3.x
+
+    ; Materialet dämpat av ljuset, fortfarande linjärt.
+    mul r5, params[1], r3.xxxx
+
+    ; Till skärmens gamma. Skrivbordet räknar linjärt och låter en
+    ; sRGB-yta koda vid utskriften; PICA har ingen sådan, så kodningen
+    ; görs här: c^(1/2.2) = ex2(lg2(c) / 2.2), en komponent i taget
+    ; (lg2 och ex2 räknar bara på en skalär). Utan det blir allt för
+    ; mörkt, gränssnittet tydligast. Texturbytes är redan sRGB, och
+    ; eftersom (a*b)^g = a^g * b^g blir kombinatorns textur gånger
+    ; kodad färg detsamma som att koda produkten. 2.2 är en
+    ; approximation av sRGB-kurvan; skillnaden syns bara nära svart.
+    lg2 r6.x, r5.xxxx
+    mul r6.x, gamma.xxxx, r6.x
+    ex2 outclr.x, r6.xxxx
+    lg2 r6.x, r5.yyyy
+    mul r6.x, gamma.xxxx, r6.x
+    ex2 outclr.y, r6.xxxx
+    lg2 r6.x, r5.zzzz
+    mul r6.x, gamma.xxxx, r6.x
+    ex2 outclr.z, r6.xxxx
+
+    ; Alfan lämnas orörd — ett halvgenomskinligt objekt ska inte bli mer
+    ; genomskinligt i skuggan, och alfa gammakodas inte.
     mov outclr.w, params[1].w
 
     mov outuv, inuv

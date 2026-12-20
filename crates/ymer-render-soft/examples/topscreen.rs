@@ -43,8 +43,9 @@ fn main() -> anyhow::Result<()> {
         100.0,
     );
     let view =
-        ymer_core::glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.0, 0.5, 0.0), Vec3::Y)
-            .inverse();
+        // `look_at_mat4` ger redan vymatrisen (värld till kamera); en
+        // `.inverse()` här ger kamerans placering i stället.
+        ymer_core::glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.0, 0.5, 0.0), Vec3::Y);
     list.view_proj = projection * view;
 
     list.items.push(DrawItem::new(

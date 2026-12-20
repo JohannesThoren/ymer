@@ -12,6 +12,11 @@ edition = "2024"
 # Motorns delade ordförråd. Ingenting här drar in wgpu.
 ymer-core = { path = "../crates/ymer-core" }
 ymer-gfx = { path = "../crates/ymer-gfx" }
+# Texturtiling, matrisordning, indexsmalning. Ren aritmetik, testad på
+# skrivbordet (`cargo test -p ymer-pica` i rot-workspacen).
+ymer-pica = { path = "../crates/ymer-pica" }
+# `Backend::render` returnerar `anyhow::Result`.
+anyhow = "1.0"
 
 # Ingen av dem finns på crates.io — rust3ds publicerar inte dit. Bara
 # `cargo-3ds` gör det, och den är ett verktyg och inte ett beroende.
@@ -22,6 +27,8 @@ citro3d-macros = { git = "https://github.com/rust3ds/citro3d-rs.git" }
 [profile.release]
 opt-level = "s"
 lto = true
+panic = "abort"
 
-[package.metadata.cargo-3ds]
-romfs_dir = "romfs"
+[profile.dev]
+panic = "abort"
+

@@ -14,11 +14,15 @@
 //! Se `README.md` i samma mapp för vad som krävs och vad som ännu är
 //! oprövat.
 
-#![feature(allocator_api)]
+// `Vec::with_capacity_in` (linjärminnet) behöver ingen feature-flagga
+// längre på nightly-2026-12-06; `allocator_api` gav en varning om det.
 
 mod backend;
 
 use backend::{Citro3dBackend, Screen};
+
+// `clear` är en metod på traiten `Target`, som måste vara i scope.
+use citro3d::render::Target as _;
 
 use ctru::prelude::*;
 use ctru::services::gfx::{RawFrameBuffer, Screen as _, TopScreen3D};
@@ -50,14 +54,28 @@ fn main() {
     // Övre skärmen. Vi ritar bara vänster öga tills stereon är prövad.
     let top = TopScreen3D::from(&gfx.top_screen);
     let (mut left, _right) = top.split_mut();
-    let RawFrameBuffer { width: fb_w, height: fb_h, .. } = left.raw_framebuffer();
+    let RawFrameBuffer {
+        width: fb_w,
+        height: fb_h,
+        ..
+    } = left.raw_framebuffer();
     let mut target = renderer
         .instance_mut()
-        .render_target(fb_w, fb_h, left, Some(citro3d::render::DepthFormat::Depth24Stencil8))
+        .render_target(
+            fb_w,
+            fb_h,
+            left,
+            Some(citro3d::render::DepthFormat::Depth24Stencil8),
+        )
         .expect("inget rendermål");
 
     let (plane, cube, checker) = ladda(&mut renderer);
-    let clear = ymer_pica::color_word(Color::rgb(0.05, 0.06, 0.09));
+    // Övre skärmens framebuffer är BGR8 (24 bitar), och citro3d skickar
+    // klarfärgen orörd till GX_MemoryFill med 24 bitars bredd. Fyllningen
+    // tar de låga 24 bitarna och lägger dem i minnet som B, G, R — alltså
+    // vill den ha 0x00RRGGBB, inte 0xRRGGBBAA. Utan skiftet hamnar alfa i
+    // blått och blått i grönt.
+    let clear = ymer_pica::color_word(Color::rgb(0.05, 0.06, 0.09)) >> 8;
 
     let mut vinkel = 0.0f32;
     while apt.main_loop() {
@@ -103,8 +121,10 @@ fn scen(plane: MeshId, cube: MeshId, checker: TextureId, vinkel: f32) -> RenderL
         100.0,
     );
     let view =
-        ymer_core::glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.0, 0.5, 0.0), Vec3::Y)
-            .inverse();
+        // `look_at_mat4` ger redan vymatrisen (värld till kamera). En
+        // `.inverse()` här ger kamerans placering i stället, och scenen
+        // hamnar bakom eller runt kameran.
+        ymer_core::glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.0, 0.5, 0.0), Vec3::Y);
 
     let mut list = RenderList {
         view_proj: projection * view,

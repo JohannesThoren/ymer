@@ -2,5 +2,9 @@
 # std, så den byggs ur källkoden med -Z build-std. Det kräver nightly
 # och komponenten rust-src.
 [toolchain]
-channel = "nightly"
+#
+# Låst till ett datum. Nyare nightly (efter 2026-12-06) bryter std för
+# 3DS (`exit_code` i std:s plattformslager); äldre (t.ex. 2026-06-01)
+# saknar `allocator_ext`, som ctru-rs behöver. Se CLAUDE.md.
+channel = "nightly-2026-12-06"
 components = ["rust-src", "rustfmt", "clippy"]

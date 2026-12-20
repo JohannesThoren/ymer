@@ -12,18 +12,24 @@ brew install --cask devkitpro-pacman          # macOS
 sudo dkp-pacman -S 3ds-dev                    # libctru, citro3d, picasso, 3dslink
 
 # Rust-sidan
-cargo install cargo-3ds
+cargo install cargo-3ds                        # 0.1.5 är prövad
 ```
 
-`rust-toolchain.toml` ber om nightly med `rust-src`; `armv6k-nintendo-3ds`
-är tier 3, så std byggs ur källkoden med `-Z build-std`. Det sköts av
-`.cargo/config.toml` och behöver inget av dig.
+Utan `dkp-pacman` (t.ex. i en sandlåda) går `opt/devkitpro` att packa upp
+ur Docker Hub-avbildningen `devkitpro/devkitarm` utan Docker; receptet står
+i `CLAUDE.md` i den här mappen. Prövat med devkitARM 16.1 och picasso 2.7.2.
+
+`rust-toolchain.toml` låser **`nightly-2026-12-06`** med `rust-src`. Nyare
+nightly bryter std för 3DS, äldre saknar `allocator_ext` som ctru-rs
+behöver. `armv6k-nintendo-3ds` är tier 3, så std byggs ur källkoden med
+`-Z build-std`; det sköts av `.cargo/config.toml` och behöver inget av dig.
 
 Samma fil pekar ut `DEVKITPRO=/opt/devkitpro`, för `citro3d-macros` läser
 den variabeln med `env!` — vid kompilering, inte vid körning — och
 devkitPro sätter den bara i skalprofilen. Ligger devkitPro någon
 annanstans hos dig räcker det att exportera variabeln i skalet: ett värde
-som redan finns vinner över filens.
+som redan finns vinner över filens. `picasso` och `arm-none-eabi-*` måste
+ligga i `PATH` (`$DEVKITPRO/tools/bin` och `$DEVKITARM/bin`).
 
 ## Bygga och köra
 
@@ -33,7 +39,8 @@ cargo 3ds build --release        # ger ymer-3ds.3dsx
 cargo 3ds run --release          # via 3dslink till en konsol i nätverket
 ```
 
-För Citra/Azahar: öppna `target/armv6k-nintendo-3ds/release/ymer-3ds.3dsx`.
+För Citra/Azahar: öppna `target/armv6k-nintendo-3ds/release/ymer-3ds.3dsx`
+(eller under `$CARGO_TARGET_DIR` om den är satt).
 
 ## Vad demon visar
 
@@ -69,29 +76,31 @@ laddas, med ett meddelande, i stället för att tyst tappa geometri.
 
 ## Oprövat
 
-Fortfarande inte kompilerat — devkitPro är blockerat från miljön koden
-skrevs i. Men API:t är sedan dess läst ur `rust3ds`-källkoden och inte
-bara ur dokumentationen, så listan är kortare än den var. Det som
-bekräftats: `Matrix4::from_rows` (tar `[FVec4; 4]`), `draw_elements`
-(kräver `Vec<I, LinearAllocator>`), `Info::add` (äger bufferten),
-`TextureParameters::new_2d`, `Face`, `texenv`-kedjan och
-`bind_vertex_uniform` (`From<&Matrix4>` finns).
+**Bygger, men har aldrig körts.** `cargo 3ds build --release` ger en
+`.3dsx` (2026-12-20, nightly-2026-12-06, devkitARM 16.1) och `cargo 3ds
+clippy` är tyst, och shadern assembleras med `picasso`. Det är allt som är
+visat. Ingenting nedan är prövat på hårdvara eller i emulator, och inget
+räknas som fungerande förrän det är det.
+
+Det API:t som bekräftats av kompilatorn: `Matrix4::from_rows` (tar
+`[FVec4; 4]`), `draw_elements` (kräver `Vec<I, LinearAllocator>`),
+`Info::add` (äger bufferten), `TextureParameters::new_2d`, `Face`,
+`texenv`-kedjan, `bind_vertex_uniform` (tar matrisen by value),
+`Program::get_vertex_uniform`, `Library::get` (ger `Option`) och
+`Frame<'a>`-livstiden.
 
 | Vad | Var | Varför osäkert |
 |---|---|---|
-| Skärmrotationen | `Screen::projection` och `Screen::ortho` | Jag lägger på ett kvarts varv för hand. citro3d har `ScreenOrientation` och `AspectRatio` som kanske gör det åt en — då blir bilden vriden två gånger. Syns direkt: scenen ligger på högkant. |
-| Djuptestet | hela `draw` | citro3d:s standardläge används. Motorn vill ha tre lägen (testa+skriv, bara testa, strunta i). Genomskinligt och gränssnitt kan därför hamna fel i djupled. |
+| Skärmrotationen | `SCREEN_TURNS` i `backend.rs` | Tre kvartsvarv, för det blev rätt på hårdvara i en tidigare, opushad version. Här oprövat. Ligger scenen på högkant eller upp och ner är det talet som ska ändras. |
+| Djupleden | `pica_depth` och `UI_DEPTH` | DirectX-z läggs om till PICA:s -w..0 (z' = z - w) så att det stämmer med citro3d:s `DepthMap(-1, 0)` och `GPU_GREATER`. Härlett ur citro3d-källan, inte sett. Syns ingenting alls, börja här. Motorns tre djuplägen (testa+skriv, bara testa, strunta i) finns inte. |
+| Klarfärgen | `main.rs`, `>> 8` | BGR8 och 24-bitars minnesfyllning, läst ur `libcitro3d.a`. Är bakgrunden blågrön i stället för mörkt blågrå är skiftet fel. |
+| Gammakodningen | slutet av `ymer.v.pica` | Vertexfärgen kodas med 1/2.2 efter ljuset. Ser allt urblekt ut kodas det två gånger. |
 | UV:ns v-riktning | `ymer_pica::tile_rgba8` | Ingen vändning görs. Kommer texturerna upp och ner är det raden som skriver `out[to..]` som ska läsa `height - 1 - y`. |
 | Byteordningen ABGR | samma funktion | Dokumentationen säger `Rgba8`; hårdvaran lagrar ABGR. Är rött och blått utbytta är det de fyra raderna. |
-| Alfablandning | `draw` | Ingen blandning sätts upp. Listen i skärmrymd har alfa 0.85 och blir troligen ogenomskinlig. |
+| Alfablandning | `draw` | Ingen blandning sätts upp utöver citro3d:s standard. Listen i skärmrymd har alfa 0.85. |
 
-Ordningen i tabellen är den jag skulle felsöka i. Skärmrotationen avgör
-om något ritas alls; resten avgör om det ritas *rätt*.
-
-En sak till som inte går att veta utan hårdvara: shadern i
-`assets/ymer.v.pica` är skriven men aldrig assemblerad. `picasso` är
-noggrann med swizzles och registerbredder, så räkna med ett par
-rättningar där första gången.
+Ordningen i tabellen är den jag skulle felsöka i. Rotationen och djupleden
+avgör om något ritas alls; resten avgör om det ritas *rätt*.
 
 ## När det inte startar
 

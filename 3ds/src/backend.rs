@@ -20,8 +20,8 @@
 //! laddas, inte när den ritas.
 //!
 //! **Skärmen är roterad.** Framebufferten är 240x400, inte 400x240.
-//! `citro3d::math::Projection` känner till det genom `AspectRatio` och
-//! `ScreenOrientation`.
+//! Rotationen läggs på för hand i `Screen::projection`/`Screen::ortho`
+//! (`SCREEN_TURNS`), liksom PICA:s djupled (z i -w..0, se `pica_depth`).
 
 use std::collections::HashMap;
 
@@ -29,7 +29,6 @@ use citro3d::attrib;
 use citro3d::buffer;
 use citro3d::macros::include_shader;
 use citro3d::math::{FVec4, Matrix4};
-use citro3d::render::Target;
 use citro3d::texenv;
 use citro3d::texture;
 use citro3d::{Instance, shader};
@@ -104,24 +103,36 @@ pub struct Citro3dBackend {
 impl Citro3dBackend {
     /// Startar GPU:n och laddar shadern.
     pub fn new(width: u32, height: u32) -> Result<Self, Box<dyn std::error::Error>> {
-        let instance = Instance::new()?;
+        // `citro3d::Error` har varken `Display` eller `std::error::Error`,
+        // så `?` går inte rakt av. Felet skrivs med `{:?}` i stället.
+        let fel = |err: citro3d::Error| -> Box<dyn std::error::Error> { format!("{err:?}").into() };
+
+        let instance = Instance::new().map_err(fel)?;
 
         let library = shader::Library::from_bytes(SHADER)?;
-        let program = shader::Program::new(library.get(0)?)?;
+        // `Library::get` ger `Option`, inte `Result`.
+        let entry = library.get(0).ok_or("shaderbiblioteket saknar program 0")?;
+        let program = shader::Program::new(entry)?;
 
         let uniforms = Uniforms {
-            mvp: program.get_uniform("mvp")?,
-            model: program.get_uniform("model")?,
-            params: program.get_uniform("params")?,
+            mvp: program.get_vertex_uniform("mvp").map_err(fel)?,
+            model: program.get_vertex_uniform("model").map_err(fel)?,
+            params: program.get_vertex_uniform("params").map_err(fel)?,
         };
 
         // Layouten måste stämma med `.alias` i shadern: v0 position,
         // v1 normal, v2 uv. Går de isär ritas geometrin med normalerna
         // som koordinater, vilket ser ut som att meshen exploderat.
         let mut attr_info = attrib::Info::new();
-        attr_info.add_loader(attrib::Register::V0, attrib::Format::Float, 3)?;
-        attr_info.add_loader(attrib::Register::V1, attrib::Format::Float, 3)?;
-        attr_info.add_loader(attrib::Register::V2, attrib::Format::Float, 2)?;
+        attr_info
+            .add_loader(attrib::Register::V0, attrib::Format::Float, 3)
+            .map_err(fel)?;
+        attr_info
+            .add_loader(attrib::Register::V1, attrib::Format::Float, 3)
+            .map_err(fel)?;
+        attr_info
+            .add_loader(attrib::Register::V2, attrib::Format::Float, 2)
+            .map_err(fel)?;
 
         Ok(Self {
             instance,
@@ -164,7 +175,15 @@ impl Resources {
     /// Skilt från [`Backend::render`], som inte får något mål: på en 3DS
     /// äger anroparen skärmarna, och samma lista ritas ofta till både
     /// övre och undre skärmen.
-    pub fn draw(&self, frame: &mut citro3d::render::Frame, list: &RenderList, screen: Screen) {
+    ///
+    /// `Frame<'a>` kräver att allt som binds lever i `'a`, därav att
+    /// `self` lånas lika länge som framen.
+    pub fn draw<'a>(
+        &'a self,
+        frame: &mut citro3d::render::Frame<'a>,
+        list: &RenderList,
+        screen: Screen,
+    ) {
         frame.bind_program(&self.program);
         frame.set_attr_info(&self.attr_info);
 
@@ -188,26 +207,27 @@ impl Resources {
         let projection = screen.projection(list.view_proj);
 
         for item in list.items.iter().chain(&list.sprite_items) {
-            self.draw_item(frame, item, projection, light);
+            self.draw_item(frame, item, projection, light, false);
         }
         for item in &list.overlay_items {
-            self.draw_item(frame, item, projection, light);
+            self.draw_item(frame, item, projection, light, false);
         }
 
         // Gränssnittet i skärmrymd: transformen är redan pixlar, så bara
         // den ortografiska matrisen läggs på.
         let ortho = screen.ortho();
         for item in &list.ui_items {
-            self.draw_item(frame, item, ortho, light);
+            self.draw_item(frame, item, ortho, light, true);
         }
     }
 
-    fn draw_item(
-        &self,
-        frame: &mut citro3d::render::Frame,
+    fn draw_item<'a>(
+        &'a self,
+        frame: &mut citro3d::render::Frame<'a>,
         item: &DrawItem,
         camera: Mat4,
         light: Vec3,
+        unlit: bool,
     ) {
         let Some(mesh) = self.meshes.get(item.mesh.0 as usize) else {
             return;
@@ -216,17 +236,18 @@ impl Resources {
         let mvp = ymer_pica::rows(camera * item.transform);
         let model = ymer_pica::normal_rows(item.transform);
 
-        frame.bind_vertex_uniform(self.uniforms.mvp, &matrix(mvp));
+        frame.bind_vertex_uniform(self.uniforms.mvp, matrix(mvp));
         frame.bind_vertex_uniform(
             self.uniforms.model,
-            &matrix([model[0], model[1], model[2], [0.0, 0.0, 0.0, 1.0]]),
+            matrix([model[0], model[1], model[2], [0.0, 0.0, 0.0, 1.0]]),
         );
         frame.bind_vertex_uniform(
             self.uniforms.params,
-            &matrix([
+            matrix([
                 [light.x, light.y, light.z, 0.0],
                 [item.color.r, item.color.g, item.color.b, item.color.a],
-                [0.0; 4],
+                // Gränssnittet är oupplyst, som skrivbordets skärmrymdspass.
+                [if unlit { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
                 [0.0; 4],
             ]),
         );
@@ -235,7 +256,7 @@ impl Resources {
             frame.bind_texture(texture::Index::Texture0, texture);
         }
 
-        let _ = frame.draw_elements(buffer::Primitive::Triangles, &mesh.info, &mesh.indices);
+        frame.draw_elements(buffer::Primitive::Triangles, &mesh.info, &mesh.indices);
     }
 }
 
@@ -246,6 +267,8 @@ impl Resources {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Top,
+    /// Ingen ritar ännu till undre skärmen; där bor konsolen.
+    #[allow(dead_code)]
     Bottom,
 }
 
@@ -264,14 +287,15 @@ impl Screen {
         }
     }
 
-    /// Scenens kamera, med skärmens rotation pålagd.
+    /// Scenens kamera, med skärmens rotation och PICA:s djupled pålagda.
     ///
-    /// `RenderList::view_proj` är byggd för en vanlig skärm. Rotationen
-    /// läggs på här i stället för att smyga in i varje spel.
+    /// `RenderList::view_proj` är byggd för en vanlig skärm med
+    /// DirectX-djup (z från 0 vid near till w vid far). Rotationen och
+    /// djupomläggningen läggs på här i stället för att smyga in i varje
+    /// spel.
     fn projection(self, view_proj: Mat4) -> Mat4 {
-        let rotation = Mat4::from_rotation_z(core::f32::consts::FRAC_PI_2);
         let _ = self.aspect();
-        rotation * view_proj
+        rotation() * pica_depth() * view_proj
     }
 
     /// Gränssnittets matris: pixlar in, klippkoordinater ut, roterad.
@@ -279,14 +303,51 @@ impl Screen {
         let (width, height) = self.size();
         // Samma handbyggda matris som motorns skärmrymdspass: x 0..bredd
         // till -1..1, y 0..höjd till 1..-1. Sedan skärmens kvartsvarv.
+        //
+        // Djupet plattas till en konstant: platta som ritas med en kub har
+        // z = ±0.5, och halva kuben hade annars klippts bort. UI_DEPTH
+        // ligger strax innanför near, så gränssnittet vinner djuptestet
+        // mot scenen och hamnar inte exakt på klippgränsen.
         let pixels = Mat4::from_cols_array_2d(&[
             [2.0 / width as f32, 0.0, 0.0, 0.0],
             [0.0, -2.0 / height as f32, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [-1.0, 1.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [-1.0, 1.0, UI_DEPTH, 1.0],
         ]);
-        Mat4::from_rotation_z(core::f32::consts::FRAC_PI_2) * pixels
+        rotation() * pica_depth() * pixels
     }
+}
+
+/// Gränssnittets djup i DirectX-led (0 = near). Se [`Screen::ortho`].
+const UI_DEPTH: f32 = 1.0e-3;
+
+/// Kvartsvarv som skärmens rotation kräver.
+///
+/// Framebufferten är 240x400 och ligger på sidan. Tre kvartsvarv (270°)
+/// är det som gav rätt bild på riktig hårdvara i en tidigare, aldrig
+/// pushad version av den här koden (här stod tidigare ett kvartsvarv).
+/// OBEKRÄFTAT för just den här koden: inte kört på hårdvara.
+const SCREEN_TURNS: f32 = 3.0;
+
+fn rotation() -> Mat4 {
+    Mat4::from_rotation_z(SCREEN_TURNS * core::f32::consts::FRAC_PI_2)
+}
+
+/// DirectX-djup till PICA200-djup.
+///
+/// PICA klipper på -w <= z <= 0, inte 0 <= z <= w. citro3d ställer in
+/// `C3D_DepthMap(true, -1.0, 0.0)` (djupvärde = -z/w) och djuptestet
+/// `GPU_GREATER`, så near ska hamna på -w (djup 1) och far på 0 (djup 0).
+/// Det blir z' = z - w. Utan den här raden ligger hela scenen utanför
+/// klippvolymen och ingenting ritas. `clear(.., 0)` i `main` matchar:
+/// djup 0 är längst bort.
+fn pica_depth() -> Mat4 {
+    Mat4::from_cols_array_2d(&[
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, -1.0, 1.0],
+    ])
 }
 
 impl Backend for Citro3dBackend {
@@ -348,8 +409,11 @@ impl Backend for Citro3dBackend {
             }
         };
 
-        let params =
-            texture::TextureParameters::new_2d(width as u16, height as u16, texture::ColorFormat::Rgba8);
+        let params = texture::TextureParameters::new_2d(
+            width as u16,
+            height as u16,
+            texture::ColorFormat::Rgba8,
+        );
         let Ok(mut texture) = texture::Texture::new(params) else {
             eprintln!("kunde inte skapa texturen \"{label}\"");
             return TextureId(id);
