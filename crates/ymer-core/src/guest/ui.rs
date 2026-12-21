@@ -105,15 +105,99 @@ pub struct UiNode {
     /// Färdiga `"fält":värde`-par i JSON.
     fields: Vec<(&'static str, String)>,
     children: Vec<UiNode>,
+    /// Färdig JSON för hela noden (se [`UiNode::prebuilt`]); då skrivs bara den.
+    ready: Option<UiFragment>,
+}
+
+/// En nod med barn som färdig JSON, billig att klona. Skapas med [`UiNode::to_fragment`] och
+/// läggs in i ett träd med [`UiNode::prebuilt`]; [`UiMemo`] sköter båda.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiFragment(std::rc::Rc<str>);
+
+/// Minns en färdigbyggd nod så länge dess indata är desamma (P5). `ymer_ui` körs varje bildruta;
+/// en del av UI:t som är en ren funktion av `key` behöver bara byggas när `key` ändrats:
+///
+/// ```ignore
+/// let node = memo.node(&view.gold, |gold| UiNode::label(&gold.to_string()));
+/// ```
+///
+/// Nyckeln måste täcka allt som `build` läser, annars visas gammal data.
+#[derive(Clone, Debug)]
+pub struct UiMemo<K> {
+    last: Option<(K, UiFragment)>,
+}
+
+impl<K> Default for UiMemo<K> {
+    fn default() -> Self {
+        UiMemo { last: None }
+    }
+}
+
+impl<K: Clone + PartialEq> UiMemo<K> {
+    /// Noden för `key`: den minnade om nyckeln är densamma som sist, annars `build(key)`.
+    pub fn node(&mut self, key: &K, build: impl FnOnce(&K) -> UiNode) -> UiNode {
+        match &self.last {
+            Some((k, ready)) if k == key => UiNode::prebuilt(ready),
+            _ => {
+                let ready = build(key).to_fragment();
+                let node = UiNode::prebuilt(&ready);
+                self.last = Some((key.clone(), ready));
+                node
+            }
+        }
+    }
 }
 
 fn num(v: f32) -> String {
-    // JSON har inga NaN eller oändligheter.
-    if v.is_finite() {
-        format!("{v}")
-    } else {
-        "0".to_string()
+    let mut o = String::new();
+    write_num(&mut o, v);
+    o
+}
+
+/// Skriver `v` som JSON-tal, exakt som `Display` (`format!("{v}")`) gör, men heltal under 2^24
+/// utan formatmaskineriet: i en wasm-tolk (3DS) kostar `format!` för ett flyttal tusentals
+/// instruktioner, och nästan alla tal i ett UI-träd är heltal. JSON har inga NaN eller
+/// oändligheter; de blir 0.
+fn write_num(o: &mut String, v: f32) {
+    if !v.is_finite() {
+        o.push('0');
+        return;
     }
+    // Under 2^24 är varje heltal exakt, och `Display` skriver det kortaste som läses tillbaka
+    // till samma värde, alltså just heltalets siffror (och "-0" för negativ nolla).
+    if v.abs() < 16_777_216.0 && v == v.trunc() {
+        if v.is_sign_negative() {
+            o.push('-');
+        }
+        let mut n = v.abs() as u32;
+        let mut digits = [0u8; 10];
+        let mut i = digits.len();
+        loop {
+            i -= 1;
+            digits[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        for &d in &digits[i..] {
+            o.push(d as char);
+        }
+        return;
+    }
+    use core::fmt::Write as _;
+    let _ = write!(o, "{v}");
+}
+
+/// `[a,b]` med två tal.
+fn pair(a: f32, b: f32) -> String {
+    let mut o = String::with_capacity(12);
+    o.push('[');
+    write_num(&mut o, a);
+    o.push(',');
+    write_num(&mut o, b);
+    o.push(']');
+    o
 }
 
 fn quoted(s: &str) -> String {
@@ -128,6 +212,22 @@ impl UiNode {
             kind,
             fields: Vec::new(),
             children: Vec::new(),
+            ready: None,
+        }
+    }
+
+    /// Noden med barn som färdig JSON.
+    pub fn to_fragment(&self) -> UiFragment {
+        let mut o = String::new();
+        self.write(&mut o);
+        UiFragment(o.into())
+    }
+
+    /// En nod ur färdig JSON. Den är klar: fält och barn som sätts efteråt har ingen verkan.
+    pub fn prebuilt(fragment: &UiFragment) -> Self {
+        UiNode {
+            ready: Some(fragment.clone()),
+            ..Self::new("")
         }
     }
 
@@ -196,26 +296,32 @@ impl UiNode {
     }
     /// Förskjutning från ankaret.
     pub fn offset(self, x: f32, y: f32) -> Self {
-        self.set("offset", format!("[{},{}]", num(x), num(y)))
+        self.set("offset", pair(x, y))
     }
     pub fn size(self, width: Size, height: Size) -> Self {
         let axis = |s: Size| match s {
             Size::Auto => quoted("auto"),
             Size::Fill => quoted("fill"),
             Size::Px(v) => num(v),
-            Size::Percent(p) => quoted(&format!("{}%", num(p))),
+            Size::Percent(p) => {
+                let mut t = num(p);
+                t.push('%');
+                quoted(&t)
+            }
         };
-        self.set("size", format!("[{},{}]", axis(width), axis(height)))
+        let mut o = String::from("[");
+        o.push_str(&axis(width));
+        o.push(',');
+        o.push_str(&axis(height));
+        o.push(']');
+        self.set("size", o)
     }
     /// Lika på alla sidor.
     pub fn padding(self, all: f32) -> Self {
         self.set("padding", num(all))
     }
     pub fn padding_xy(self, horizontal: f32, vertical: f32) -> Self {
-        self.set(
-            "padding",
-            format!("[{},{}]", num(horizontal), num(vertical)),
-        )
+        self.set("padding", pair(horizontal, vertical))
     }
     /// Mellanrum mellan barn.
     pub fn gap(self, gap: f32) -> Self {
@@ -287,16 +393,14 @@ impl UiNode {
     }
     /// Bakgrundsbild delad i nio: texturnamn, bildens storlek i pixlar och kantbredd.
     pub fn nine_slice(self, image: &str, width: f32, height: f32, border: f32) -> Self {
-        self.set(
-            "nine_slice",
-            format!(
-                "{{\"image\":{},\"size\":[{},{}],\"border\":{}}}",
-                quoted(image),
-                num(width),
-                num(height),
-                num(border)
-            ),
-        )
+        let mut o = String::from("{\"image\":");
+        json_str(&mut o, image);
+        o.push_str(",\"size\":");
+        o.push_str(&pair(width, height));
+        o.push_str(",\"border\":");
+        write_num(&mut o, border);
+        o.push('}');
+        self.set("nine_slice", o)
     }
     pub fn child(mut self, child: UiNode) -> Self {
         self.children.push(child);
@@ -308,6 +412,10 @@ impl UiNode {
     }
 
     fn write(&self, o: &mut String) {
+        if let Some(ready) = &self.ready {
+            o.push_str(&ready.0);
+            return;
+        }
         o.push_str("{\"kind\":");
         json_str(o, self.kind);
         for (name, json) in &self.fields {
@@ -389,6 +497,8 @@ pub struct UiCtx {
     clicked: Vec<String>,
     /// E-13: textfält vars värde ändrades: `(id, nytt värde)`.
     changed: Vec<(String, String)>,
+    /// P5: runtimen har kvar modulens förra träd, så `=` räcker om det är detsamma.
+    may_keep: bool,
 }
 
 impl UiCtx {
@@ -399,6 +509,7 @@ impl UiCtx {
             scale,
             clicked,
             changed: Vec::new(),
+            may_keep: false,
         }
     }
 
@@ -440,13 +551,21 @@ impl UiCtx {
                 changed.push((id, value));
             }
         }
+        // P5: flaggor (bit 0: förra trädet finns kvar); en äldre värd skickar inte ordet.
+        let may_keep =
+            !b.is_empty() && u32::from_le_bytes(take(&mut b, 4)?.try_into().unwrap()) & 1 != 0;
         Ok(UiCtx {
+            may_keep,
             dt,
             viewport: [w, h],
             scale,
             clicked,
             changed,
         })
+    }
+
+    pub(super) fn may_keep(&self) -> bool {
+        self.may_keep
     }
 
     /// E-13: textfältet `id`s nya värde, om spelaren ändrade det sedan förra bildrutan.
@@ -519,6 +638,92 @@ mod tests {
             .node(UiNode::bar(0.5).fill("#ffffff"))
             .node(UiNode::panel().child(UiNode::spacer()));
         assert_eq!(a, b);
+    }
+
+    /// P5 (3DS): talen skrivs utan `format!` när de är heltal (den vanliga fallet i UI:n:
+    /// storlekar, förskjutningar, typsnitt), men texten är exakt den `Display` ger, så JSON:en
+    /// är byte för byte densamma som förut.
+    #[test]
+    fn numbers_are_written_exactly_as_display_writes_them() {
+        let mut values = vec![
+            0.0f32,
+            -0.0,
+            1.0,
+            -1.0,
+            7.0,
+            10.0,
+            176.0,
+            -10.0,
+            1280.0,
+            0.5,
+            0.25,
+            -0.75,
+            1.5,
+            12.345,
+            1e-7,
+            3.0e9,
+            -2.5e10,
+            16_777_215.0,
+            16_777_216.0,
+            16_777_217.0,
+            123_456_789.0,
+            f32::MAX,
+            f32::MIN,
+            f32::MIN_POSITIVE,
+            f32::EPSILON,
+        ];
+        for i in -3000..3000 {
+            values.push(i as f32);
+            values.push(i as f32 / 8.0);
+            values.push(i as f32 * 0.1);
+        }
+        for v in values {
+            let mut fast = String::new();
+            write_num(&mut fast, v);
+            assert_eq!(fast, format!("{v}"), "{v:?}");
+        }
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut o = String::new();
+            write_num(&mut o, v);
+            assert_eq!(o, "0");
+        }
+    }
+
+    #[test]
+    fn a_prebuilt_node_is_written_like_the_node_it_came_from() {
+        let build = || {
+            UiNode::panel()
+                .id("hp")
+                .offset(3.0, 4.5)
+                .child(UiNode::label("50 \"hp\""))
+        };
+        let ready = UiNode::prebuilt(&build().to_fragment());
+        assert_eq!(
+            Ui::new().node(ready.clone()).finish_json(),
+            Ui::new().node(build()).finish_json()
+        );
+        assert_eq!(
+            Ui::new().node(UiNode::row().child(ready)).finish_json(),
+            Ui::new().node(UiNode::row().child(build())).finish_json()
+        );
+    }
+
+    #[test]
+    fn a_memo_builds_only_when_the_key_changes() {
+        let mut memo = UiMemo::default();
+        let mut built = 0;
+        let mut texts = Vec::new();
+        for hp in [5, 5, 5, 4, 4, 5] {
+            let node = memo.node(&hp, |hp| {
+                built += 1;
+                UiNode::label(&hp.to_string())
+            });
+            texts.push(Ui::new().node(node).finish_json());
+        }
+        assert_eq!(built, 3);
+        assert_eq!(texts[0], texts[2]);
+        assert_ne!(texts[2], texts[3]);
+        assert_eq!(texts[5], texts[0]);
     }
 
     #[test]

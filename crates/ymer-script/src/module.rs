@@ -140,7 +140,8 @@ pub struct SystemOutput {
 
 pub struct GameModule {
     guest: Box<dyn Guest>,
-    description: Description,
+    /// Delad, så att runtimen kan hålla den under ett anrop utan att klona hela beskrivningen.
+    description: std::sync::Arc<Description>,
     /// Pågående inspelning (se [`crate::trace`]).
     trace: Option<SharedTrace>,
     /// Tid i modulens anrop (inklusive värdfunktionerna de anropar) sedan laddningen.
@@ -180,7 +181,7 @@ impl GameModule {
         );
         let packed = guest.describe()?;
         let json = read_packed(guest.as_mut(), packed)?;
-        let description = Description::from_json(&json)?;
+        let description = std::sync::Arc::new(Description::from_json(&json)?);
         Ok(GameModule {
             guest,
             description,
@@ -191,6 +192,11 @@ impl GameModule {
 
     pub fn description(&self) -> &Description {
         &self.description
+    }
+
+    /// Beskrivningen som delad referens (billig att klona).
+    pub fn description_arc(&self) -> std::sync::Arc<Description> {
+        std::sync::Arc::clone(&self.description)
     }
 
     /// Byter ut det värden modulen når via importerna `time_seconds`, `random_u32`,

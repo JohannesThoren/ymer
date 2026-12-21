@@ -8,6 +8,7 @@ description = "Plattformsoberoende provfall för 3DS-testbänken (ymer-testbed):
 
 [dependencies]
 ymer-core = { workspace = true }
+ymer-gfx = { workspace = true }
 ymer-scene = { workspace = true }
 ymer-ui = { workspace = true }
 # Utan C-zstd: samma väg som på 3DS (ruzstd).

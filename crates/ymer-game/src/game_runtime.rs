@@ -17,7 +17,7 @@ use bevy_ecs::query::QueryBuilder;
 use ymer_core::keys;
 use ymer_core::{
     AssetSource, Camera, Collider, ConsoleLog, GlobalTransform, Input, LogLevel, RigidBody, Sprite,
-    Time, Transform, Ui,
+    TileLayer, Time, Transform, Ui,
 };
 use ymer_mod::ModPack;
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
@@ -76,7 +76,8 @@ pub mod codec {
     use ymer_script::{ComponentDesc, FieldType, Scalar};
 
     use ymer_core::{
-        Camera, Collider, Color, Quat, RigidBody, Sprite, Transform, Ui, UiAnchor, Vec2, Vec3,
+        Camera, Collider, Color, Quat, RigidBody, Sprite, TileLayer, Transform, Ui, UiAnchor, Vec2,
+        Vec3,
     };
 
     fn put(out: &mut Vec<u8>, xs: &[f32]) {
@@ -254,6 +255,72 @@ pub mod codec {
     /// Handtaget i en `Ui`-kolumn (byte 0 till 4).
     pub fn ui_source(bytes: &[u8]) -> u32 {
         take_u32(bytes, 0)
+    }
+
+    /// E-16: 584 byte: kolumner, rader, 16 handtag (`id_for` ger dem) och en byte per ruta. Ett
+    /// lager ur en scenfil som inte ryms i kolumnen är ett fel.
+    pub fn encode_tile_layer(
+        t: &TileLayer,
+        id_for: &mut dyn FnMut(&str) -> u32,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        ensure!(
+            t.textures.len() <= TileLayer::MAX_TEXTURES && t.cells.len() <= TileLayer::MAX_CELLS,
+            "TileLayer med {} bilder och {} rutor ryms inte i kolumnen (högst {} och {})",
+            t.textures.len(),
+            t.cells.len(),
+            TileLayer::MAX_TEXTURES,
+            TileLayer::MAX_CELLS
+        );
+        out.extend_from_slice(&t.columns.to_le_bytes());
+        out.extend_from_slice(&t.rows.to_le_bytes());
+        for i in 0..TileLayer::MAX_TEXTURES {
+            let id = t.textures.get(i).map_or(0, |name| id_for(name));
+            out.extend_from_slice(&id.to_le_bytes());
+        }
+        let end = out.len() + TileLayer::MAX_CELLS;
+        out.extend_from_slice(&t.cells);
+        out.resize(end, 0);
+        Ok(())
+    }
+
+    /// Tolkar exakt 584 byte; `name_of` slår upp handtagen. Oanvända platser sist (0) följer
+    /// inte med. Fler rutor än som ryms, eller en ruta vars bild inte finns, är ett fel.
+    pub fn decode_tile_layer(
+        bytes: &[u8],
+        name_of: &dyn Fn(u32) -> Result<String>,
+    ) -> Result<TileLayer> {
+        const CELLS: usize = 8 + 4 * TileLayer::MAX_TEXTURES;
+        ensure!(
+            bytes.len() == CELLS + TileLayer::MAX_CELLS,
+            "TileLayer förväntar {} bytes, fick {}",
+            CELLS + TileLayer::MAX_CELLS,
+            bytes.len()
+        );
+        let (columns, rows) = (take_u32(bytes, 0), take_u32(bytes, 4));
+        let count = columns.checked_mul(rows).map_or(usize::MAX, |n| n as usize);
+        ensure!(
+            count <= TileLayer::MAX_CELLS,
+            "TileLayer: {columns} x {rows} rutor ryms inte (högst {})",
+            TileLayer::MAX_CELLS
+        );
+        let handles: Vec<u32> = (0..TileLayer::MAX_TEXTURES)
+            .map(|i| take_u32(bytes, 8 + 4 * i))
+            .collect();
+        let used = handles.iter().rposition(|&h| h != 0).map_or(0, |i| i + 1);
+        let cells = bytes[CELLS..CELLS + count].to_vec();
+        if let Some(bad) = cells.iter().find(|&&c| usize::from(c) > used) {
+            bail!("TileLayer: en ruta har bild {bad}, men lagret har {used} bilder");
+        }
+        Ok(TileLayer {
+            columns,
+            rows,
+            textures: handles[..used]
+                .iter()
+                .map(|&h| name_of(h))
+                .collect::<Result<_>>()?,
+            cells,
+        })
     }
 
     /// Tolkar exakt 44 byte. Texturen ingår inte i ABI:t; anroparen anger den (den
@@ -854,6 +921,8 @@ enum Column {
     RigidBody,
     /// E-30: `ymer_core::Ui` (källan som handtag).
     Ui,
+    /// E-16: `ymer_core::TileLayer` (bilderna som handtag).
+    TileLayer,
 }
 
 /// Namnen i världen för en moduls komponenter, efter modulens komponentindex. Spelmodulens
@@ -895,6 +964,7 @@ impl Column {
             Column::Collider => world.register_component::<Collider>(),
             Column::RigidBody => world.register_component::<RigidBody>(),
             Column::Ui => world.register_component::<Ui>(),
+            Column::TileLayer => world.register_component::<TileLayer>(),
         }
     }
 
@@ -914,6 +984,7 @@ impl Column {
             "Collider" => Ok(Column::Collider),
             "RigidBody" => Ok(Column::RigidBody),
             "Ui" => Ok(Column::Ui),
+            "TileLayer" => Ok(Column::TileLayer),
             other => bail!("runtimen saknar kodning för motorkomponenten {other:?}"),
         }
     }
@@ -931,6 +1002,7 @@ enum RowUpdate {
     Collider(Collider),
     RigidBody(RigidBody),
     Ui(Ui),
+    TileLayer(TileLayer),
 }
 
 /// Komponenterna i ett spawn-kommando, sorterade efter ägare.
@@ -948,6 +1020,8 @@ struct Spawn {
     body: Option<RigidBody>,
     /// E-30: en skärm.
     ui: Option<Ui>,
+    /// E-16: ett rutlager.
+    tiles: Option<TileLayer>,
     /// E-1: texturnamnet ur `SpriteTexture`, läggs på spawnens `Sprite`.
     texture: Option<String>,
 }
@@ -958,6 +1032,8 @@ pub struct GameRuntime {
     manifest: GameManifest,
     rng: Arc<RngState>,
     module: GameModule,
+    /// Spelmodulens komponentnamn i världen.
+    names: Names,
     registry: TypeRegistry,
     world: World,
     source: Arc<dyn AssetSource>,
@@ -980,6 +1056,47 @@ pub struct GameRuntime {
     mod_catalog: SharedMods,
     /// E-33: frågornas bevy-frågor (arketypindex), per filter.
     queries: QueryCache,
+    /// Tiden per del av senaste bildrutan (se [`GameRuntime::frame_profile`]).
+    profile: Vec<PhaseTime>,
+}
+
+/// En del av en bildruta och vad den kostade: `module_ms` är tid i modulen (anrop med
+/// värdfunktioner), `engine_ms` resten (rader, kommandon, ögonblicksbilder, UI-tolkning).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhaseTime {
+    pub name: String,
+    pub engine_ms: f64,
+    pub module_ms: f64,
+    /// Modulens bränsle i den här delen (se `GameModule::fuel_spent`).
+    pub fuel: u64,
+}
+
+/// Mäter en del av bildrutan: väggklocka minus den tid modulen räknat.
+struct PhaseClock {
+    start: std::time::Instant,
+    module: Duration,
+    fuel: u64,
+}
+
+impl PhaseClock {
+    fn start(module: &GameModule) -> Self {
+        PhaseClock {
+            start: std::time::Instant::now(),
+            module: module.module_time(),
+            fuel: module.fuel_spent(),
+        }
+    }
+
+    fn stop(self, name: impl Into<String>, module: &GameModule) -> PhaseTime {
+        let total = self.start.elapsed();
+        let in_module = module.module_time().saturating_sub(self.module);
+        PhaseTime {
+            name: name.into(),
+            engine_ms: total.saturating_sub(in_module).as_secs_f64() * 1000.0,
+            module_ms: in_module.as_secs_f64() * 1000.0,
+            fuel: module.fuel_spent().saturating_sub(self.fuel),
+        }
+    }
 }
 
 /// Läget för en modmodul.
@@ -1063,6 +1180,7 @@ impl GameRuntime {
             engine,
             manifest,
             rng: Arc::new(RngState::new(DEFAULT_SEED)),
+            names: Names::game(module.description()),
             module,
             registry,
             world,
@@ -1083,6 +1201,7 @@ impl GameRuntime {
                 choices: Box::new(crate::mods::MemoryModChoices::default()),
             })),
             queries: QueryCache::default(),
+            profile: Vec::new(),
         };
         runtime.load_mods(mods);
 
@@ -1451,8 +1570,13 @@ impl GameRuntime {
         net_lock(&self.net).pump();
         let net = Arc::clone(&self.net);
         // E-15: en ögonblicksbild av kolliderarna; alla system i bildrutan ser samma.
+        let mut profile = Vec::new();
+        let clock = PhaseClock::start(&self.module);
         self.ids.prune(&self.world);
+        profile.push(clock.stop("(ids prune)", &self.module));
+        let clock = PhaseClock::start(&self.module);
         let collision = Arc::new(self.collision_world());
+        profile.push(clock.stop("(kollisionsbild)", &self.module));
         let host = |key_prefix: Option<String>| FrameHost {
             time,
             delta: dt,
@@ -1475,14 +1599,15 @@ impl GameRuntime {
             key_prefix,
         };
         self.module.set_host(Box::new(host(None)));
-        let mut systems: Vec<SystemDesc> = self.module.description().systems.clone();
+        let desc = self.module.description_arc();
+        let mut systems: Vec<&SystemDesc> = desc.systems.iter().collect();
         systems.sort_by_key(|s| s.id);
-        let names = Names::game(self.module.description());
-        for sys in &systems {
+        for sys in systems {
+            let clock = PhaseClock::start(&self.module);
             let result = run_one(
                 &mut self.world,
                 &mut self.module,
-                &names,
+                &self.names,
                 sys,
                 dt,
                 &mut self.ids,
@@ -1491,6 +1616,7 @@ impl GameRuntime {
             drain_logs(&mut self.world, &mut self.module, "module");
             result.with_context(|| format!("systemet {:?} (id {})", sys.name, sys.id))?;
             apply_scene_spawns(&mut self.world, &self.registry, &mut self.ids, &self.scenes);
+            profile.push(clock.stop(sys.name.clone(), &self.module));
         }
 
         // Modmoduler efter spelets, i mod-id-ordning. Ett fel stänger av just den modulen.
@@ -1498,9 +1624,10 @@ impl GameRuntime {
         for (index, instance) in self.mods.iter_mut().enumerate() {
             let prefix = format!("mod.{}.", instance.id);
             instance.module.set_host(Box::new(host(Some(prefix))));
-            let mut systems: Vec<SystemDesc> = instance.module.description().systems.clone();
+            let desc = instance.module.description_arc();
+            let mut systems: Vec<&SystemDesc> = desc.systems.iter().collect();
             systems.sort_by_key(|s| s.id);
-            for sys in &systems {
+            for sys in systems {
                 let result = run_one(
                     &mut self.world,
                     &mut instance.module,
@@ -1529,12 +1656,23 @@ impl GameRuntime {
             self.disable_mod(index, why);
         }
 
+        let clock = PhaseClock::start(&self.module);
         let ui = self.run_ui(dt);
         drain_logs(&mut self.world, &mut self.module, "module");
+        profile.push(clock.stop("(ymer_ui + UI)", &self.module));
+        let clock = PhaseClock::start(&self.module);
         self.apply_scene_requests();
         // Det modulen köade den här bildrutan skickas nu.
         net_lock(&self.net).pump();
+        profile.push(clock.stop("(scener, nät)", &self.module));
+        self.profile = profile;
         ui
+    }
+
+    /// Vad senaste bildrutan kostade, del för del (spelets system i körordning plus motorns
+    /// egna steg inom parentes). Tom före första `step`. Mätningen kostar några `Instant::now`.
+    pub fn frame_profile(&self) -> &[PhaseTime] {
+        &self.profile
     }
 
     /// Anropar `ymer_ui` med klicken sedan förra bildrutan och byter ut UI-trädet. Ett
@@ -1573,17 +1711,25 @@ impl GameRuntime {
         } else {
             1.0
         };
-        let blob = encode_ui_input(&UiInput {
+        // E-30: trädets toppnoder får ankaret från skärmen de hör till.
+        let anchor = module_screen(&mut self.world).unwrap_or_default();
+        // P5: har runtimen kvar förra trädet, tolkat med samma ankare, får modulen svara `=`.
+        // Tas ur tillståndet, så att ett fel nedan gör att nästa svar måste vara ett helt träd.
+        let kept = lock(&self.ui).module_anchor.take() == Some(anchor);
+        let mut blob = encode_ui_input(&UiInput {
             viewport,
             scale,
             clicked: &clicked,
             changed: &changed,
         });
+        blob.extend_from_slice(&u32::from(kept).to_le_bytes());
         let out = self.module.run_ui(dt, &blob).context("ymer_ui")?;
-        // E-30: trädets toppnoder får ankaret från skärmen de hör till.
-        let anchor = module_screen(&mut self.world).unwrap_or_default();
         let nodes = match out {
             None => return Ok(()),
+            Some(same) if kept && same == b"=" => {
+                lock(&self.ui).module_anchor = Some(anchor);
+                return Ok(());
+            }
             Some(json) if json.is_empty() => None,
             Some(json) => Some(
                 parse_ui_tree_anchored(&json, anchor_of(anchor))
@@ -1591,7 +1737,10 @@ impl GameRuntime {
                     .children,
             ),
         };
-        lock(&self.ui).module_nodes = nodes;
+        let mut ui = lock(&self.ui);
+        ui.module_nodes = nodes;
+        ui.module_anchor = Some(anchor);
+        ui.composed = None;
         Ok(())
     }
 
@@ -1866,18 +2015,28 @@ fn parent_ref(world: &World, ids: &AbiIds, id: u32) -> Result<Option<Entity>> {
     }
 }
 
-/// En fråga i ett system, klar att kodas: kolumner och de entiteter som matchar.
-struct QueryPlan {
+/// Det som är detsamma varje gång ett system körs: frågans kolumner och filter, uppslagna ur
+/// modulens beskrivning en gång (P5; se [`QueryCache::prepared`]).
+struct Prepared {
     query: QueryDesc,
     columns: Vec<usize>,
     cols: Vec<Column>,
     /// Bit i närvaromasken per kolumn (`optional`), annars `None`.
     bits: Vec<Option<u32>>,
+    /// Har kolumnen ett entitetsfält? Då skrivs den alltid tillbaka: det rensar också en
+    /// referens till en entitet som inte finns längre.
+    refs: Vec<bool>,
+    payload_size: usize,
+    filter: FilterKey,
+}
+
+/// En förberedd fråga i den här bildrutan: entiteterna som matchar och deras del av bloben.
+struct QueryPlan<'a> {
+    prep: &'a Prepared,
     /// Närvaromasken som skickades, per rad.
     masks: Vec<u32>,
     handles: Vec<Entity>,
     ids: Vec<u32>,
-    payload_size: usize,
     /// Frågans del av input- (och output-) blobben.
     range: std::ops::Range<usize>,
 }
@@ -1895,6 +2054,7 @@ fn has(e: &EntityRef, c: &Column) -> bool {
         Column::Collider => e.contains::<Collider>(),
         Column::RigidBody => e.contains::<RigidBody>(),
         Column::Ui => e.contains::<Ui>(),
+        Column::TileLayer => e.contains::<TileLayer>(),
     }
 }
 
@@ -1960,20 +2120,49 @@ struct FilterKey {
 struct QueryCache {
     world: Option<bevy_ecs::world::WorldId>,
     states: HashMap<FilterKey, QueryState<Entity>>,
+    /// Förberedda frågor per modul och system. Modulen känns igen på sin beskrivning, som hålls
+    /// vid liv här så att adressen inte kan återanvändas.
+    prepared: HashMap<(usize, u32), PreparedSystem>,
 }
 
+type PreparedSystem = (Arc<ymer_script::Description>, Arc<Vec<Prepared>>);
+
 impl QueryCache {
-    /// Entiteterna som matchar `filter`, i `Entity`-ordning (som när hela världen skannades).
-    fn matching(&mut self, world: &mut World, filter: &Filter) -> Vec<Entity> {
+    /// Systemets frågor, förberedda första gången. Komponent-id:n hör till världen, så en ny
+    /// värld gör om allt.
+    fn prepared(
+        &mut self,
+        world: &mut World,
+        desc: &Arc<ymer_script::Description>,
+        names: &Names,
+        sys: &SystemDesc,
+    ) -> Result<Arc<Vec<Prepared>>> {
         if self.world != Some(world.id()) {
             self.states.clear();
+            self.prepared.clear();
             self.world = Some(world.id());
         }
-        let key = filter.key(world);
-        let state = match self.states.entry(key) {
-            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
-            std::collections::hash_map::Entry::Vacant(v) => {
-                let key = v.key();
+        let key = (Arc::as_ptr(desc) as usize, sys.id);
+        if let Some((_, ready)) = self.prepared.get(&key) {
+            return Ok(Arc::clone(ready));
+        }
+        let ready = sys
+            .queries()
+            .into_iter()
+            .map(|query| prepare(world, desc, names, sys, query))
+            .collect::<Result<Vec<_>>>()?;
+        let ready = Arc::new(ready);
+        self.prepared
+            .insert(key, (Arc::clone(desc), Arc::clone(&ready)));
+        Ok(ready)
+    }
+
+    /// Entiteterna som matchar `filter`, i `Entity`-ordning (som när hela världen skannades).
+    fn matching(&mut self, world: &mut World, filter: &FilterKey) -> Vec<Entity> {
+        let state = match self.states.contains_key(filter) {
+            true => self.states.get_mut(filter).expect("finns"),
+            false => {
+                let key = filter;
                 let mut b = QueryBuilder::<Entity>::new(world);
                 for &id in &key.with {
                     b.with_id(id);
@@ -1999,7 +2188,7 @@ impl QueryCache {
                     }
                 }
                 let state = b.build();
-                v.insert(state)
+                self.states.entry(key.clone()).or_insert(state)
             }
         };
         state.update_archetypes(world);
@@ -2017,6 +2206,73 @@ fn query_label(q: &QueryDesc) -> String {
     }
 }
 
+/// Slår upp en frågas kolumner och filter i modulens beskrivning.
+fn prepare(
+    world: &mut World,
+    desc: &ymer_script::Description,
+    names: &Names,
+    sys: &SystemDesc,
+    query: QueryDesc,
+) -> Result<Prepared> {
+    let columns = desc.query_columns(sys, &query)?;
+    let cols: Vec<Column> = columns
+        .iter()
+        .map(|&id| Column::of(desc, names, id))
+        .collect::<Result<_>>()?;
+    // Bit i närvaromasken per kolumn (bara `optional`-kolumner har en).
+    let bits: Vec<Option<u32>> = columns
+        .iter()
+        .map(|&id| {
+            let name = desc.component(id).map(|c| c.name.as_str()).unwrap_or("");
+            query
+                .optional
+                .iter()
+                .position(|o| o == name)
+                .map(|b| b as u32)
+        })
+        .collect();
+    let named = |list: &[String]| -> Result<Vec<Column>> {
+        list.iter()
+            .map(|n| Column::of(desc, names, desc.query_component(sys, &query, n)?))
+            .collect()
+    };
+    let filter = Filter {
+        required: columns
+            .iter()
+            .zip(&bits)
+            .filter(|(_, bit)| bit.is_none())
+            .map(|(&id, _)| Column::of(desc, names, id))
+            .collect::<Result<_>>()?,
+        with: named(&query.with)?,
+        without: named(&query.without)?,
+        legacy_empty: sys.queries.is_none() && columns.is_empty(),
+    }
+    .key(world);
+    let sizes = columns
+        .iter()
+        .map(|&i| desc.component(i).map_or(0, |c| c.size_bytes()));
+    let payload_size = sizes.sum::<usize>() + if query.has_mask() { 4 } else { 0 };
+    let refs = columns
+        .iter()
+        .map(|&id| {
+            desc.component(id).is_some_and(|c| {
+                c.fields
+                    .iter()
+                    .any(|f| f.ty == ymer_script::FieldType::Entity)
+            })
+        })
+        .collect();
+    Ok(Prepared {
+        query,
+        columns,
+        cols,
+        bits,
+        refs,
+        payload_size,
+        filter,
+    })
+}
+
 fn run_one(
     world: &mut World,
     module: &mut GameModule,
@@ -2026,52 +2282,25 @@ fn run_one(
     ids: &mut AbiIds,
     queries: &mut QueryCache,
 ) -> Result<()> {
-    let desc = module.description().clone();
+    // Delad referens: att klona hela beskrivningen kostade över hälften av motorns tid per
+    // system (mätt 2026-12-21, `askr_profile`).
+    let desc = module.description_arc();
 
-    // Bygg varje fråga: kolumner, matchande entiteter i Entity-ordning (stabil mellan körningar).
-    let mut plans = Vec::new();
+    // Bygg varje fråga: matchande entiteter i Entity-ordning (stabil mellan körningar).
+    let prepared = queries.prepared(world, &desc, names, sys)?;
+    let mut plans = Vec::with_capacity(prepared.len());
     let mut input = Vec::new();
-    for query in sys.queries() {
-        let columns = desc.query_columns(sys, &query)?;
-        let cols: Vec<Column> = columns
-            .iter()
-            .map(|&id| Column::of(&desc, names, id))
-            .collect::<Result<_>>()?;
-        // Bit i närvaromasken per kolumn (bara `optional`-kolumner har en).
-        let bits: Vec<Option<u32>> = columns
-            .iter()
-            .map(|&id| {
-                let name = desc.component(id).map(|c| c.name.as_str()).unwrap_or("");
-                query
-                    .optional
-                    .iter()
-                    .position(|o| o == name)
-                    .map(|b| b as u32)
-            })
-            .collect();
-        let named = |list: &[String]| -> Result<Vec<Column>> {
-            list.iter()
-                .map(|n| Column::of(&desc, names, desc.query_component(sys, &query, n)?))
-                .collect()
-        };
-        let filter = Filter {
-            required: columns
-                .iter()
-                .zip(&bits)
-                .filter(|(_, bit)| bit.is_none())
-                .map(|(&id, _)| Column::of(&desc, names, id))
-                .collect::<Result<_>>()?,
-            with: named(&query.with)?,
-            without: named(&query.without)?,
-            legacy_empty: sys.queries.is_none() && columns.is_empty(),
-        };
-        let handles = queries.matching(world, &filter);
-        let mask_size = if query.has_mask() { 4 } else { 0 };
-        let payload_size: usize = mask_size
-            + columns
-                .iter()
-                .map(|&i| desc.component(i).map_or(0, |c| c.size_bytes()))
-                .sum::<usize>();
+    for prep in prepared.iter() {
+        let Prepared {
+            query,
+            columns,
+            cols,
+            bits,
+            payload_size,
+            ..
+        } = prep;
+        let payload_size = *payload_size;
+        let handles = queries.matching(world, &prep.filter);
         let mut builder = RowsBuilder::new();
         let mut row_ids = Vec::with_capacity(handles.len());
         let mut masks = Vec::with_capacity(handles.len());
@@ -2079,7 +2308,7 @@ fn run_one(
             let e = world.entity(entity);
             let mut payload = Vec::with_capacity(payload_size);
             let mut mask = 0u32;
-            for (col, bit) in cols.iter().zip(&bits) {
+            for (col, bit) in cols.iter().zip(bits) {
                 if let Some(bit) = bit
                     && has(&e, col)
                 {
@@ -2089,7 +2318,7 @@ fn run_one(
             if query.has_mask() {
                 payload.extend_from_slice(&mask.to_le_bytes());
             }
-            for ((col, &id), bit) in cols.iter().zip(&columns).zip(&bits) {
+            for ((col, &id), bit) in cols.iter().zip(columns).zip(bits) {
                 if bit.is_some_and(|b| mask & (1 << b) == 0) {
                     let size = desc.component(id).map_or(0, |c| c.size_bytes());
                     payload.resize(payload.len() + size, 0);
@@ -2147,6 +2376,14 @@ fn run_one(
                         let id = textures_lock(&ids.textures).id_for(&ui.source);
                         codec::encode_ui(ui, id, &mut payload);
                     }
+                    Column::TileLayer => {
+                        let mut textures = textures_lock(&ids.textures);
+                        codec::encode_tile_layer(
+                            e.get::<TileLayer>().context("TileLayer saknas")?,
+                            &mut |name| textures.id_for(name),
+                            &mut payload,
+                        )?;
+                    }
                 }
             }
             let id = ids.id_of(entity);
@@ -2157,14 +2394,10 @@ fn run_one(
         let start = input.len();
         input.extend_from_slice(&builder.finish());
         plans.push(QueryPlan {
-            query,
-            columns,
-            cols,
-            bits,
+            prep,
             masks,
             handles,
             ids: row_ids,
-            payload_size,
             range: start..input.len(),
         });
     }
@@ -2172,9 +2405,10 @@ fn run_one(
     // En entitet får finnas i högst en fråga som skriver en viss kolumn.
     for (i, a) in plans.iter().enumerate() {
         for b in &plans[i + 1..] {
-            for name in a.query.writes.iter().filter(|w| b.query.writes.contains(w)) {
+            let (qa, qb) = (&a.prep.query, &b.prep.query);
+            for name in qa.writes.iter().filter(|w| qb.writes.contains(w)) {
                 // En optional-kolumn som entiteten saknar skrivs inte, så den krockar inte.
-                let col = Column::of(&desc, names, desc.query_component(sys, &a.query, name)?)?;
+                let col = Column::of(&desc, names, desc.query_component(sys, qa, name)?)?;
                 let clash = a
                     .handles
                     .iter()
@@ -2184,8 +2418,8 @@ fn run_one(
                         "system {:?}: entitet {} finns i frågorna {:?} och {:?}, som båda skriver {name:?}",
                         sys.name,
                         a.ids[pos],
-                        a.query.name,
-                        b.query.name
+                        qa.name,
+                        qb.name
                     );
                 }
             }
@@ -2197,13 +2431,17 @@ fn run_one(
     // Validera allt innan världen ändras.
     let mut row_updates = Vec::new();
     for plan in &plans {
-        let label = query_label(&plan.query);
-        let rows = parse_rows(&output.rows[plan.range.clone()], plan.payload_size)
+        let prep = plan.prep;
+        let label = query_label(&prep.query);
+        let rows = parse_rows(&output.rows[plan.range.clone()], prep.payload_size)
             .with_context(|| format!("output{label}"))?;
         ensure!(
             rows.len() == plan.handles.len(),
             "modulen ändrade antalet rader{label}"
         );
+        // P5: det modulen fick. En kolumn som kommer tillbaka orörd behöver varken tolkas eller
+        // skrivas; de flesta system skriver få fält per bildruta.
+        let sent = parse_rows(&input[plan.range.clone()], prep.payload_size)?;
         for (row, (id, payload)) in rows.iter().enumerate() {
             ensure!(
                 *id == plan.ids[row],
@@ -2211,13 +2449,21 @@ fn run_one(
             );
             let entity = plan.handles[row];
             // Masken är bara indata; en saknad optional-kolumn skrivs aldrig tillbaka.
-            let mut at = if plan.query.has_mask() { 4 } else { 0 };
-            for ((col, &cid), bit) in plan.cols.iter().zip(&plan.columns).zip(&plan.bits) {
+            let mut at = if prep.query.has_mask() { 4 } else { 0 };
+            for (((col, &cid), bit), refs) in prep
+                .cols
+                .iter()
+                .zip(&prep.columns)
+                .zip(&prep.bits)
+                .zip(&prep.refs)
+            {
                 let comp = desc.component(cid).context("komponent saknas")?;
                 let size = comp.size_bytes();
                 let bytes = &payload[at..at + size];
+                let same = !refs && *bytes == sent[row].1[at..at + size];
                 at += size;
-                if !plan.query.writes.contains(&comp.name)
+                if same
+                    || !prep.query.writes.contains(&comp.name)
                     || bit.is_some_and(|b| plan.masks[row] & (1 << b) == 0)
                 {
                     continue;
@@ -2243,6 +2489,7 @@ fn run_one(
                         Column::Collider => RowUpdate::Collider(codec::decode_collider(bytes)?),
                         Column::RigidBody => RowUpdate::RigidBody(codec::decode_rigid_body(bytes)?),
                         Column::Ui => RowUpdate::Ui(decode_ui(ids, bytes)?),
+                        Column::TileLayer => RowUpdate::TileLayer(decode_tiles(ids, bytes)?),
                         Column::SpriteTexture => {
                             let id = u32::from_le_bytes(bytes.try_into().context("SpriteTexture")?);
                             RowUpdate::SpriteTexture(textures_lock(&ids.textures).name_of(id)?)
@@ -2298,6 +2545,7 @@ fn run_one(
                                 spawn.body = Some(codec::decode_rigid_body(bytes)?)
                             }
                             Column::Ui => spawn.ui = Some(decode_ui(ids, bytes)?),
+                            Column::TileLayer => spawn.tiles = Some(decode_tiles(ids, bytes)?),
                             Column::SpriteTexture => {
                                 let id = u32::from_le_bytes(
                                     bytes.as_slice().try_into().context("SpriteTexture")?,
@@ -2421,6 +2669,13 @@ fn run_one(
                     *u = new;
                 }
             }
+            RowUpdate::TileLayer(new) => {
+                if let Some(mut t) = world.get_mut::<TileLayer>(entity)
+                    && *t != new
+                {
+                    *t = new;
+                }
+            }
             RowUpdate::Parent(new) => {
                 let current = world.get::<ChildOf>(entity).map(|c| c.0);
                 if current != new {
@@ -2451,7 +2706,8 @@ fn run_one(
                 && spawn.camera.is_none()
                 && spawn.collider.is_none()
                 && spawn.body.is_none()
-                && spawn.ui.is_none())
+                && spawn.ui.is_none()
+                && spawn.tiles.is_none())
         {
             entity.insert(spawn.dynamic);
         }
@@ -2477,6 +2733,9 @@ fn run_one(
         if let Some(u) = spawn.ui {
             entity.insert(u);
         }
+        if let Some(t) = spawn.tiles {
+            entity.insert(t);
+        }
     }
     // Despawn tar barnen med sig (bevys ChildOf/Children).
     for e in despawns {
@@ -2500,6 +2759,14 @@ fn decode_ui(ids: &AbiIds, bytes: &[u8]) -> Result<Ui> {
         .name_of(codec::ui_source(bytes))
         .context("Ui.source")?;
     codec::decode_ui(bytes, source)
+}
+
+/// E-16: en `TileLayer`-kolumn eller -spawn; bildernas handtag blir namn.
+fn decode_tiles(ids: &AbiIds, bytes: &[u8]) -> Result<TileLayer> {
+    let textures = textures_lock(&ids.textures);
+    codec::decode_tile_layer(bytes, &|id| {
+        textures.name_of(id).context("TileLayer.textures")
+    })
 }
 
 fn drain_logs(world: &mut World, module: &mut GameModule, source: &str) {

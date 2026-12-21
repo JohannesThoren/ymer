@@ -266,8 +266,8 @@ impl TypeRegistry {
 /// Registrerar motorns egna komponenter.
 pub fn register_builtin_types(registry: &mut TypeRegistry) {
     use ymer_core::{
-        Camera, Collider, EntityName, MeshInstance, RigidBody, Sprite, SpriteAnimation, Transform,
-        Ui,
+        Camera, Collider, EntityName, MeshInstance, RigidBody, Sprite, SpriteAnimation, TileLayer,
+        Transform, Ui,
     };
 
     registry
@@ -280,7 +280,9 @@ pub fn register_builtin_types(registry: &mut TypeRegistry) {
         .register::<Collider>("Collider")
         .register::<RigidBody>("RigidBody")
         // E-30: en skärm (HUD, meny ...) med sitt UI-träd.
-        .register::<Ui>("Ui");
+        .register::<Ui>("Ui")
+        // E-16: golv och väggar som en entitet.
+        .register::<TileLayer>("TileLayer");
 }
 
 /// Tar bort alla entiteter som registret känner igen – alltså scenen –

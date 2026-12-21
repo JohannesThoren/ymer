@@ -117,6 +117,19 @@ fn build() -> Vec<ComponentDesc> {
             default: serde_json::Value::Null,
             public: false,
         },
+        // E-16: ett rutnät av bilder som en entitet (`ymer_core::TileLayer`): handtag från
+        // `texture_id` och en byte per ruta (0 tom, n = bild n), fyra per ord.
+        ComponentDesc {
+            name: "TileLayer".into(),
+            fields: vec![
+                field("columns", u32_),
+                field("rows", u32_),
+                field("textures", FieldType::Array(Scalar::U32, 16)),
+                field("cells", FieldType::Array(Scalar::U32, 128)),
+            ],
+            default: serde_json::Value::Null,
+            public: false,
+        },
     ]
 }
 

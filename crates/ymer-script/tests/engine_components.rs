@@ -342,5 +342,27 @@ fn ui_is_engine_component_7() {
             ("anchor", FieldType::Scalar(Scalar::U32)),
         ]
     );
-    assert_eq!(t.len(), 8, "new engine components are added last");
+}
+
+#[test]
+fn tile_layer_is_engine_component_8() {
+    // E-16: columns, rows, 16 texture handles and one byte per cell for at most 512 cells.
+    let t = engine_components();
+    assert_eq!(ymer_script::engine_component_index("TileLayer"), Some(8));
+    assert_eq!(t[8].size_bytes(), 584);
+    let fields: Vec<(&str, FieldType)> = t[8]
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.ty))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("columns", FieldType::Scalar(Scalar::U32)),
+            ("rows", FieldType::Scalar(Scalar::U32)),
+            ("textures", FieldType::Array(Scalar::U32, 16)),
+            ("cells", FieldType::Array(Scalar::U32, 128)),
+        ]
+    );
+    assert_eq!(t.len(), 9, "new engine components are added last");
 }

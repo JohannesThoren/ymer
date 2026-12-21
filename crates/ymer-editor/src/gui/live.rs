@@ -8,7 +8,7 @@ use bevy_ecs::resource::IsResource;
 use bevy_ecs::world::EntityRef;
 use ymer_core::{
     Camera, Collider, EntityName, GlobalTransform, Mat4, MeshInstance, RigidBody, Sprite,
-    SpriteAnimation, Transform, Vec2, Vec3,
+    SpriteAnimation, TileLayer, Transform, Vec2, Vec3,
 };
 use ymer_scene::{DynamicComponent, TypeRegistry};
 
@@ -90,7 +90,7 @@ pub struct LiveList {
 /// read as RON. A registered engine type missing here is read instead.
 type Has = fn(&EntityRef) -> bool;
 
-const ENGINE: [(&str, Has); 8] = [
+const ENGINE: [(&str, Has); 9] = [
     ("Camera", |e| e.contains::<Camera>()),
     ("Collider", |e| e.contains::<Collider>()),
     ("MeshInstance", |e| e.contains::<MeshInstance>()),
@@ -98,6 +98,7 @@ const ENGINE: [(&str, Has); 8] = [
     ("RigidBody", |e| e.contains::<RigidBody>()),
     ("Sprite", |e| e.contains::<Sprite>()),
     ("SpriteAnimation", |e| e.contains::<SpriteAnimation>()),
+    ("TileLayer", |e| e.contains::<TileLayer>()),
     ("Transform", |e| e.contains::<Transform>()),
 ];
 

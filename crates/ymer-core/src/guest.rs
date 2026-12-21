@@ -20,7 +20,7 @@
 use std::cell::RefCell;
 
 pub mod ui;
-pub use ui::{Anchor, Ui, UiCtx, UiNode};
+pub use ui::{Anchor, Ui, UiCtx, UiMemo, UiNode};
 pub mod assets;
 pub mod http;
 pub mod mods;
@@ -185,7 +185,53 @@ pub const ENGINE_COMPONENTS: &[(&str, &[(&str, FieldType)])] = &[
             ("anchor", FieldType::U32),
         ],
     ),
+    // E-16: ett rutnät av bilder som en entitet. `textures` är handtag från `texture_id`
+    // (oanvända platser 0), `cells` en byte per ruta (0 tom, n = bild n), fyra per ord med den
+    // första i de lägsta bitarna; se [`tile_layer`].
+    (
+        "TileLayer",
+        &[
+            ("columns", FieldType::U32),
+            ("rows", FieldType::U32),
+            ("textures", FieldType::U32s(TILE_TEXTURES as u8)),
+            ("cells", FieldType::U32s((TILE_CELLS / 4) as u8)),
+        ],
+    ),
 ];
+
+/// Högsta antal bilder i ett `TileLayer`.
+pub const TILE_TEXTURES: usize = 16;
+/// Högsta antal rutor (kolumner x rader) i ett `TileLayer`.
+pub const TILE_CELLS: usize = 512;
+
+/// Fälten i ett `TileLayer` för en spawn: `columns` rutor per rad, högst [`TILE_TEXTURES`]
+/// texturhandtag och högst [`TILE_CELLS`] rutor radvis uppifrån (0 tom, `n` = `textures[n - 1]`).
+/// `None` om det inte ryms.
+pub fn tile_layer(
+    columns: usize,
+    textures: &[u32],
+    cells: &[u8],
+) -> Option<[(&'static str, Value); 4]> {
+    if columns == 0
+        || !cells.len().is_multiple_of(columns)
+        || cells.len() > TILE_CELLS
+        || textures.len() > TILE_TEXTURES
+    {
+        return None;
+    }
+    let mut handles = textures.to_vec();
+    handles.resize(TILE_TEXTURES, 0);
+    let mut words = vec![0u32; TILE_CELLS / 4];
+    for (i, &c) in cells.iter().enumerate() {
+        words[i / 4] |= u32::from(c) << (8 * (i % 4));
+    }
+    Some([
+        ("columns", Value::U32(columns as u32)),
+        ("rows", Value::U32((cells.len() / columns) as u32)),
+        ("textures", Value::U32s(handles)),
+        ("cells", Value::U32s(words)),
+    ])
+}
 
 /// Komponent-id med den här biten satt är ett index i [`ENGINE_COMPONENTS`].
 pub const ENGINE_FLAG: u32 = 0x8000_0000;
@@ -336,6 +382,8 @@ pub struct ModuleBuilder {
     systems: Vec<SystemDef>,
     /// Funktionen bakom exporten `ymer_ui` (se [`ModuleBuilder::ui`]).
     ui: Option<UiFn>,
+    /// P5: trädet som senast skickades i sin helhet, för svaret `=` (oförändrat).
+    last_ui: String,
 }
 
 type UiFn = Box<dyn FnMut(&mut UiCtx) -> Ui>;
@@ -346,6 +394,7 @@ impl Default for ModuleBuilder {
             components: Vec::new(),
             engine: engine_defs(),
             systems: Vec::new(),
+            last_ui: String::new(),
             ui: None,
         }
     }
@@ -523,12 +572,20 @@ impl ModuleBuilder {
 
     /// Kör UI-funktionen på en indata-blob och ger trädets JSON. Utan registrerad funktion
     /// blir det en tom vektor (inget UI). Ren funktion över bytes, som [`ModuleBuilder::run_system`].
+    ///
+    /// P5: om runtimen har kvar förra trädet (`docs/abi.md`, "UI export", flaggorna) och det nya
+    /// är detsamma blir svaret bara `=`, så att runtimen slipper tolka det igen.
     pub fn run_ui(&mut self, dt: f32, input: &[u8]) -> Result<Vec<u8>, String> {
         let Some(f) = self.ui.as_mut() else {
             return Ok(Vec::new());
         };
         let mut ctx = UiCtx::from_blob(dt, input)?;
-        Ok(f(&mut ctx).finish_json().into_bytes())
+        let json = f(&mut ctx).finish_json();
+        if ctx.may_keep() && same_bytes(json.as_bytes(), self.last_ui.as_bytes()) {
+            return Ok(b"=".to_vec());
+        }
+        self.last_ui.clone_from(&json);
+        Ok(json.into_bytes())
     }
 
     /// `Description` som kompakt JSON (se docs/abi.md).
@@ -689,8 +746,35 @@ pub fn query_index(queries: &[Rows], name: &str) -> usize {
         .unwrap_or_else(|| panic!("systemet har ingen fråga {name}"))
 }
 
+/// `a == b`, åtta byte i taget. `memcmp` i wasm32 går byte för byte, vilket i en tolk är det
+/// dyraste i en bildruta där UI-trädet är oförändrat (5 kB: 120 000 instruktioner) och märks i
+/// varje [`Rows::field`].
+fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    let word = |s: &[u8], i: usize| u64::from_le_bytes(s[i..i + 8].try_into().unwrap());
+    let half = |s: &[u8], i: usize| u32::from_le_bytes(s[i..i + 4].try_into().unwrap());
+    // Resten läses som ett helt ord som slutar i sista byten och överlappar det förra.
+    match n {
+        8.. => {
+            (0..n / 8).all(|i| word(a, 8 * i) == word(b, 8 * i)) && word(a, n - 8) == word(b, n - 8)
+        }
+        4.. => half(a, 0) == half(b, 0) && half(a, n - 4) == half(b, n - 4),
+        _ => a.iter().zip(b).all(|(x, y)| x == y),
+    }
+}
+
 fn json_str(o: &mut String, s: &str) {
     o.push('"');
+    // Snabbvägen (P5, 3DS): det vanliga är att inget behöver skyddas; då kopieras hela texten på
+    // en gång i stället för tecken för tecken. Samma bytes som den långsamma vägen.
+    if !s.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\') {
+        o.push_str(s);
+        o.push('"');
+        return;
+    }
     for ch in s.chars() {
         match ch {
             '"' => o.push_str("\\\""),
@@ -786,11 +870,11 @@ impl Rows<'_> {
         let mut col_off = self.head;
         for &ci in self.columns {
             let c = def_of(self.components, self.engine, ci);
-            if c.name == component {
+            if same_bytes(c.name.as_bytes(), component.as_bytes()) {
                 let (_, ty, off) = c
                     .fields
                     .iter()
-                    .find(|(n, _, _)| n == field)
+                    .find(|(n, _, _)| same_bytes(n.as_bytes(), field.as_bytes()))
                     .unwrap_or_else(|| panic!("komponenten {component} saknar fältet {field}"));
                 return Field {
                     offset: col_off + off,
@@ -802,11 +886,13 @@ impl Rows<'_> {
         panic!("komponenten {component} är ingen kolumn i det här systemet");
     }
 
+    #[inline(always)]
     fn row_start(&self, row: usize) -> usize {
         assert!(row < self.count, "rad {row} utanför 0..{}", self.count);
         4 + row * self.stride
     }
 
+    #[inline(always)]
     fn pos(&self, row: usize, f: Field, idx: usize, ok: bool, what: &str) -> usize {
         assert!(ok, "fältet har typ {}, inte {what}", f.ty.name());
         assert!(
@@ -817,10 +903,12 @@ impl Rows<'_> {
         self.row_start(row) + f.offset + idx * 4
     }
 
+    #[inline(always)]
     fn read_u32(&self, p: usize) -> u32 {
         u32::from_le_bytes(self.data[p..p + 4].try_into().unwrap())
     }
 
+    #[inline(always)]
     fn write_u32(&mut self, p: usize, v: u32) {
         self.data[p..p + 4].copy_from_slice(&v.to_le_bytes());
     }
@@ -2028,6 +2116,90 @@ macro_rules! declare_module {
 mod tests {
     use super::*;
 
+    /// P5: svaret `=` ges bara när runtimen säger att den har kvar förra trädet (sista ordet i
+    /// indatat, bit 0) och trädet är detsamma. Utan ordet (äldre runtime) skickas alltid allt.
+    #[test]
+    fn ui_answers_unchanged_only_when_the_runtime_offers_it() {
+        let text = std::rc::Rc::new(std::cell::RefCell::new("a".to_string()));
+        let shown = text.clone();
+        let mut m = ModuleBuilder::default();
+        m.ui(move |_| Ui::new().node(UiNode::label(&shown.borrow())));
+        let blob = |keep: Option<u32>| {
+            let mut b = Vec::new();
+            for v in [800.0f32, 600.0, 1.0] {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend(0u32.to_le_bytes()); // klick
+            b.extend(0u32.to_le_bytes()); // ändringar
+            if let Some(k) = keep {
+                b.extend(k.to_le_bytes());
+            }
+            b
+        };
+        let full = m.run_ui(0.0, &blob(Some(0))).unwrap();
+        assert!(full.len() > 1);
+        assert_eq!(m.run_ui(0.0, &blob(Some(1))).unwrap(), b"=");
+        assert_eq!(m.run_ui(0.0, &blob(Some(1))).unwrap(), b"=");
+        assert_eq!(m.run_ui(0.0, &blob(Some(0))).unwrap(), full);
+        assert_eq!(m.run_ui(0.0, &blob(None)).unwrap(), full);
+        *text.borrow_mut() = "b".into();
+        let new = m.run_ui(0.0, &blob(Some(1))).unwrap();
+        assert!(new.len() > 1 && new != full);
+        assert_eq!(m.run_ui(0.0, &blob(Some(1))).unwrap(), b"=");
+    }
+
+    #[test]
+    fn same_bytes_agrees_with_slice_equality() {
+        let text: Vec<u8> = (0..41u8).collect();
+        for n in 0..=text.len() {
+            assert!(same_bytes(&text[..n], &text.clone()[..n]), "{n}");
+            assert!(!same_bytes(&text[..n], &text) || n == text.len());
+            for i in 0..n {
+                let mut other = text[..n].to_vec();
+                other[i] ^= 0x80;
+                assert!(!same_bytes(&text[..n], &other), "{n} {i}");
+            }
+        }
+    }
+
+    /// `json_str` med och utan snabbvägen ger samma bytes (referensen skyddar tecken för tecken).
+    #[test]
+    fn json_strings_match_the_char_by_char_reference() {
+        fn reference(s: &str) -> String {
+            let mut o = String::from('"');
+            for ch in s.chars() {
+                match ch {
+                    '"' => o.push_str("\\\""),
+                    '\\' => o.push_str("\\\\"),
+                    '\n' => o.push_str("\\n"),
+                    '\r' => o.push_str("\\r"),
+                    '\t' => o.push_str("\\t"),
+                    c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+                    c => o.push(c),
+                }
+            }
+            o.push('"');
+            o
+        }
+        for s in [
+            "",
+            "hud:gold",
+            "Nivå 1",
+            "åäö ÅÄÖ ᚠᚢᚦ",
+            "a\"b",
+            "back\\slash",
+            "rad\nny",
+            "tab\t",
+            "\u{1}\u{1f}",
+            "assets/art/ui/row.png",
+            "#d4dced",
+        ] {
+            let mut o = String::new();
+            json_str(&mut o, s);
+            assert_eq!(o, reference(s), "{s:?}");
+        }
+    }
+
     #[test]
     fn dealloc_ignores_a_null_or_empty_block() {
         // Used to be `Box::from_raw(null)`: undefined behaviour.
@@ -2272,9 +2444,32 @@ mod tests {
                 ("SpriteTexture", 4),
                 ("Collider", 24),
                 ("RigidBody", 20),
-                ("Ui", 16)
+                ("Ui", 16),
+                ("TileLayer", 584)
             ]
         );
+    }
+
+    #[test]
+    fn a_tile_layer_packs_four_cells_per_word() {
+        let fields = tile_layer(3, &[7, 9], &[1, 2, 0, 2, 1, 1]).unwrap();
+        assert_eq!(fields[0], ("columns", Value::U32(3)));
+        assert_eq!(fields[1], ("rows", Value::U32(2)));
+        let Value::U32s(textures) = &fields[2].1 else {
+            panic!()
+        };
+        assert_eq!((textures.len(), &textures[..3]), (16, &[7, 9, 0][..]));
+        let Value::U32s(cells) = &fields[3].1 else {
+            panic!()
+        };
+        assert_eq!(
+            (cells.len(), &cells[..3]),
+            (128, &[0x0200_0201, 0x0101, 0][..])
+        );
+        // Ryms inte: för många rutor, för många bilder, en halv rad.
+        assert!(tile_layer(1, &[1], &[1; 513]).is_none());
+        assert!(tile_layer(1, &[1; 17], &[1]).is_none());
+        assert!(tile_layer(2, &[1], &[1; 3]).is_none());
     }
 
     #[test]

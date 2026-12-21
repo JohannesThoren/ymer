@@ -1927,6 +1927,7 @@ dependencies = [
  "wasmi",
  "ymer-core",
  "ymer-game",
+ "ymer-gfx",
  "ymer-mod",
  "ymer-pak",
  "ymer-scene",

@@ -138,6 +138,82 @@ sprites; ett rutlager (E-16 `TileLayer`, som mätningen 2026-12-09 sköt upp "ti
 att bara strömma in rummen nära spelaren är det som minskar motortiden. Hur stor motortiden är
 på 3DS visar "askr: GameRuntime 30 steg" (iteration 3).
 
+### P5, iteration 4: före och efter på PC (2026-12-22)
+
+Uppmätt på gamla 3DS före ändringarna (iteration 3, `fea1598`, "GameRuntime 30 steg", andra
+halvan): **294,6 ms/steg = modul 163,6 + motor 130,9**, 4,01 M bränsle/steg, första steget ca 6,9 s.
+Efter ändringarna finns bara PC-siffror; uppskattningarna nedan är inte mätta på konsolen.
+
+`askr_profile` med wasmi lat översättning, bildrutorna 50-99. "Efter" kör `YMER_PROFILE_ARGS=
+"tiles=layer"` (3DS-inställningen).
+
+| | före | efter | |
+|---|---:|---:|---:|
+| Modulen, wasmi-bränsle per steg | 4 015 659 | 733 219 | 5,5x |
+| Modulen, wasm-instruktioner per steg (wasmtime) | 1 217 722 | 292 375 | 4,2x |
+| Modulen, ms | 1,34 | 0,34 | 3,9x |
+| Motorn, ms | 1,25 | 0,09 | 14x |
+| Transformer + ritlista före varje bild, ms | 0,35 | 0,016 | 22x |
+| Första steget, wasmi-bränsle | 177 M | 26 M | 6,7x |
+| Entiteter | 2 495 | 47 | |
+
+**Uppskattning på 3DS:** motorn 131 ms / 14 = ca 9 ms. Modulen 31 ms räknat på bränslet (24 M/s),
+42 ms räknat på PC-tiden (164 / 3,9). Alltså 40-51 ms per steg: runt 20 Hz-gränsen (50 ms) *före* ritningen,
+och över delmålet 25 ms för modulen. "askr: GameRuntime 30 steg" ger svaret.
+
+Motorn per del (ms per bildruta):
+
+| Del | före | efter |
+|---|---:|---:|
+| `ymer_ui` + UI (tolkning av trädet) | 0,222 | 0,004 |
+| `net` | 0,097 | 0,012 |
+| `simulate` | 0,079 | 0,011 |
+| `stream_rooms` | 0,072 | 0,007 |
+| `progress` | 0,072 | 0,007 |
+| `actions` | 0,070 | 0,008 |
+| `net_send` | 0,063 | 0,010 |
+| `hud` | 0,061 | 0,009 |
+| `player_feedback` | 0,060 | 0,005 |
+| övrigt (10 system, kollisionsbild m.m.) | 0,456 | 0,017 |
+| **steget** | **1,252** | **0,090** |
+
+Modulen per system (wasmi-bränsle per bildruta):
+
+| System | före | efter |
+|---|---:|---:|
+| `ymer_ui` | 3 040 290 | 67 880 |
+| `player_feedback` | 322 417 | 58 554 |
+| `simulate` | 186 504 | 143 744 |
+| `hud` | 76 670 | 76 242 |
+| `progress` | 54 054 | 54 055 |
+| `bag_ui` | 47 805 | 47 226 |
+| `stream_rooms` | 44 666 | 43 349 |
+| de 12 andra | 243 253 | 242 169 |
+
+**Vad som kostade, och vad som gjordes:**
+
+- **Motorns tid i steget berodde inte på rutorna.** Den låg jämnt fördelad över systemen, också de
+  som inte läser någon entitet: `run_one` klonade hela modulens beskrivning per system (över hälften
+  av tiden), slog upp kolumner och filter på nytt och tolkade varje skrivbar kolumn även när modulen
+  lämnat den orörd. Nu delas beskrivningen, frågorna förbereds en gång och orörda kolumner hoppas över.
+- **Rutorna kostade i ritningens förarbete och i första steget.** Med rutlager (E-16, `TileLayer`,
+  `docs/abi.md`) är ett rum en entitet i stället för 273: 2 481 ritobjekt blir 271 (de som syns), i en
+  följd per textur. Att spawna rutorna var 150 av första stegets 177 M bränsle.
+- **Kollision:** ingen ändring behövdes. Askrs väggar är inga `Collider`; modulen frågar sitt eget rutnät.
+- **HUD:en byggdes om varje bildruta** fast inget ändrats. Varje del minns sin färdiga JSON
+  (`UiMemo`), och ett oförändrat träd besvaras med `=` så att motorn inte tolkar det igen. Trädet är
+  byte för byte detsamma som förut.
+- **`player_feedback`** sökte igenom bildnamnen som text för varje lager.
+
+**Första steget:** det som är kvar (26 M bränsle, ca 1,1 s plus översättning) är mest nivåbygget i
+`stream_rooms` (21 M). Ett tomt steg vid laddningen flyttar bara väntan: arbetet är nivåns, inte
+uppvärmning. Eager översättning kostar ca 3,4 s mer vid start (3 978 mot 556 ms) och är inte värd det.
+Förslag: kör första steget bakom laddskärmen (P6), och dela upp nivåbygget bara om 1-2 s stör.
+
+**Kvar till modulmålet 25 ms (ca 0,6 M bränsle):** 19 systemanrop kostar ca 12 000 bränsle styck även
+när de inget gör (0,23 M); nät- och kontosystemen (`net`, `net_send`, `account`) kan stängas av på 3DS;
+sedan `simulate`.
+
 ## Faser
 
 | Fas | Innehåll | Utgång | Tid |

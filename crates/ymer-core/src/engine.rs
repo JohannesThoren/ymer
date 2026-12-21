@@ -806,6 +806,43 @@ pub fn animate_sprites(time: Res<Time>, mut query: Query<(&mut Sprite, &mut Spri
     }
 }
 
+// --------------------------------------------------------------- rutlager
+
+/// E-16: ett rutnät av bilder som *en* entitet, för golv, väggar och annan bakgrund.
+///
+/// Rutorna är 1 x 1 i entitetens rymd (skala med `Transform`), nätet ligger centrerat kring
+/// entiteten och rad 0 är överst. De ritas som en [`Sprite`] per ruta hade gjorts, utom att
+/// lagret alltid ligger under alla sprites, rutorna ritas grupperade per textur (ett ritanrop
+/// var) och bara de som syns hamnar i ritlistan. Flera lager ritas i ordning efter djupet
+/// (`translation.z`, lägst först).
+///
+/// Tusentals rutor som egna entiteter kostar i transformer, sortering och ritlista varje
+/// bildruta; ett lager kostar bara rutorna i bild.
+#[derive(Component, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TileLayer {
+    pub columns: u32,
+    pub rows: u32,
+    /// Bilderna rutorna väljer bland (texturnamn, som i [`Sprite`]).
+    pub textures: Vec<String>,
+    /// En per ruta, radvis: 0 är tomt, `n` är `textures[n - 1]`. Rutor som saknas är tomma.
+    pub cells: Vec<u8>,
+}
+
+impl TileLayer {
+    /// Så många bilder ryms i kolumnen `TileLayer` i modulens ABI.
+    pub const MAX_TEXTURES: usize = 16;
+    /// Så många rutor ryms i kolumnen `TileLayer` i modulens ABI.
+    pub const MAX_CELLS: usize = 512;
+
+    /// Mitten på rutan i entitetens rymd.
+    pub fn cell_center(&self, col: u32, row: u32) -> Vec2 {
+        Vec2::new(
+            col as f32 - (self.columns as f32 - 1.0) / 2.0,
+            (self.rows as f32 - 1.0) / 2.0 - row as f32,
+        )
+    }
+}
+
 // ------------------------------------------------------------------- ui
 
 /// E-30: en skärm (HUD, väska, handlare, meny) som en entitet. Hela UI-trädet hör till

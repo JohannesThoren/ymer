@@ -128,6 +128,7 @@ the position below and never changes; new engine components are added last.
 | 5 | `Collider` | 0: `half_extents` `f32x3`, 12: `offset` `f32x3` (box around the entity's origin) | 24 |
 | 6 | `RigidBody` | 0: `velocity` `f32x3`, 12: `gravity_scale` `f32`, 16: `grounded` `bool` | 20 |
 | 7 | `Ui` | 0: `source` `u32` (handle from `texture_id`, 0 = the module's `ymer_ui` tree), 4: `visible` `bool`, 8: `layer` `i32`, 12: `anchor` `u32` (0 to 8) | 16 |
+| 8 | `TileLayer` | 0: `columns` `u32`, 4: `rows` `u32`, 8: `textures` `u32x16` (handles from `texture_id`, unused 0), 72: `cells` `u32x128` (one byte per cell, see "Tile layers") | 584 |
 
 Layout revisions (E-34): a module's description may carry `"engine_revision": 1` at its top
 level (next to `components` and `systems`; `ymer_core::guest` always writes it). A module
@@ -238,6 +239,31 @@ colliders); it sets `grounded` and zeroes the velocity along an axis where the b
   nothing else is validated. Writing `grounded` does nothing lasting (physics sets it).
 - A module that wants its own movement leaves `RigidBody` out and moves the entity's `Transform`
   with `move_aabb`.
+
+### Tile layers (`TileLayer`)
+
+E-16. A grid of images as **one** entity, for floors, walls and other backgrounds. Thousands of
+tiles as entities of their own cost transforms, sorting and render list work every frame; a layer
+costs only the tiles in view.
+
+- The cells are 1 x 1 in the entity's space (scale with `Transform`), the grid is centred on the
+  entity and row 0 is at the top: cell `(col, row)` has its centre at
+  `(col - (columns - 1) / 2, (rows - 1) / 2 - row)`.
+- `cells` is one byte per cell, row by row, four to a word with the first in the lowest bits:
+  0 is empty, `n` is `textures[n - 1]`. At most 512 cells and 16 images; a grid that does not fit,
+  or a cell whose image is missing, is an error from `GameRuntime::step`.
+- A layer is always drawn **below every sprite**, whatever its depth. Layers are drawn in order of
+  `translation.z`, lowest first. At the same depth all tiles with the same image follow each other in
+  the render list, so a backend can draw them with one call per image.
+- It has no part in collision. `Collider` and the collision queries see only entities with
+  `Collider`.
+- The runtime reads `TileLayer` in scenes with texture names
+  (`"TileLayer": (columns: 2, rows: 1, textures: ["floor.png"], cells: [1, 1])`).
+- Additive: a module that never names `TileLayer` sees no change. A module that does needs a runtime
+  that has it (older ones refuse the module at load with the unknown name). A module cannot call a
+  component of its own `TileLayer`.
+- Guest side: `guest::tile_layer(columns, &textures, &cells)` gives the fields for a spawn, or
+  `None` if the grid does not fit.
 
 ### Screens (`Ui`)
 
@@ -352,10 +378,14 @@ point), `u32 click_count`, then per click `u32 len` and `len` bytes of UTF-8: th
 clicked since the previous frame, in order. Then (E-13, additive; a guest that stops reading after
 the clicks still works) `u32 change_count`, and per change the id and the new value of a
 `text_field` the player edited since the previous frame, each as `u32 len` and UTF-8 bytes. A
-field appears at most once (its latest value), in the order of its first edit.
+field appears at most once (its latest value), in the order of its first edit. Last (additive) comes
+`u32 flags`: bit 0 means that the runtime still has the tree from the module's previous answer.
 
 **Output blob**: packed `(ptr << 32) | len` of UTF-8 JSON, freed with `dealloc` after reading.
-`len` 0 means no UI this frame. An invalid tree is an error from `GameRuntime::step` naming the node
+`len` 0 means no UI this frame. When bit 0 of `flags` was set, the module may answer with the single
+byte `=` instead of a tree that is byte for byte the same as its previous one: the runtime keeps what
+it has and does not parse it again. `=` without the flag is an invalid tree. The guest side does this
+by itself; an older module never answers `=`, and an older runtime never sets the flag. An invalid tree is an error from `GameRuntime::step` naming the node
 and field (`nodes[1].children[0] ("hp"): field "size": ...`); the previous tree stays on screen.
 
 ```json
@@ -407,6 +437,10 @@ field show its old text again. Focus follows the id across frames. While a field
 keyboard, `text_input` returns nothing (the field takes the text); key imports are unchanged.
 Guest side: `UiNode::text_field(id, value).placeholder(..).password(true)`. Headless:
 `GameRuntime::queue_ui_change(id, value)` and `pending_ui_changes()`.
+
+A tree that is a pure function of a few values need not be rebuilt every frame. Guest side:
+`UiMemo::node(&key, |key| ...)` builds a node when `key` changes and otherwise returns the finished
+JSON from last time.
 
 ## Host imports (module `"ymer"`)
 

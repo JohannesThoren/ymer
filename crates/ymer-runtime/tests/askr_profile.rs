@@ -5,6 +5,7 @@
 //!    wasmtime (ungefär wasm-instruktioner) och wasmi (3DS-motorns mått).
 //! 2. Entiteterna efter 100 bildrutor, grupperade efter sina komponenter (arketyper).
 //!
+//! `YMER_PROFILE_ARGS` ger spelet fler startargument, t.ex. `tiles=layer` (3DS-inställningen).
 //! Samma paket och start som `engine_parity` (`YMER_PARITY_PAK`, rummet, seed 11, tangent D).
 
 use std::collections::BTreeMap;
@@ -49,11 +50,19 @@ impl AssetSource for RunFirst {
     }
 }
 
-fn load(pak: PakArchive) -> GameRuntime {
-    let mut rt =
-        GameRuntime::load_with_engine(Arc::new(RunFirst(pak)), &[], WasmEngine::Wasmtime).unwrap();
+fn load(pak: PakArchive, engine: WasmEngine) -> GameRuntime {
+    let args = std::env::var("YMER_PROFILE_ARGS").unwrap_or_default();
+    load_with(pak, engine, &args)
+}
+
+fn load_with(pak: PakArchive, engine: WasmEngine, args: &str) -> GameRuntime {
+    let mut rt = GameRuntime::load_with_engine(Arc::new(RunFirst(pak)), &[], engine).unwrap();
     let mut launch = LaunchArgs::default();
     launch.set("seed", "11").unwrap();
+    for arg in args.split_whitespace() {
+        let (key, value) = arg.split_once('=').expect("namn=värde");
+        launch.set(key, value).unwrap();
+    }
     rt.set_launch_args(launch);
     rt.set_seed(11);
     rt
@@ -66,7 +75,7 @@ fn record(frames: usize) -> Option<(Vec<u8>, Vec<u8>, GameRuntime)> {
         return None;
     };
     let wasm = pak.read("askr_module.wasm").unwrap();
-    let mut rt = load(pak);
+    let mut rt = load(pak, WasmEngine::Wasmtime);
     rt.module_mut().start_trace();
     rt.world_mut().resource_mut::<Input>().press("KeyD");
     for frame in 0..frames {
@@ -202,4 +211,117 @@ fn where_askrs_frame_goes() {
         println!("| {count} | {k} | {} |", tex.join(", "));
     }
     println!("| **{total}** | | |");
+}
+
+/// Motorns del per system (`GameRuntime::frame_profile`), bildrutorna 50-99, med wasmi lat
+/// översättning som på 3DS. Plus det som inte är en del av steget: transformpropagering och
+/// ritlistan (fönstret och 3DS gör dem före varje bild).
+#[test]
+#[ignore = "mätning, körs för hand"]
+fn where_the_engine_time_goes() {
+    use bevy_ecs::system::RunSystemOnce;
+    const HALF: usize = FRAMES / 2;
+    let Ok(pak) = PakArchive::open(pak_path()) else {
+        eprintln!("HOPPAR ÖVER: {} saknas", pak_path().display());
+        return;
+    };
+    let mut rt = load(pak, WasmEngine::WasmiLazy);
+    rt.world_mut().resource_mut::<Input>().press("KeyD");
+    let mut sums: BTreeMap<String, (f64, f64, usize)> = BTreeMap::new();
+    let mut order: Vec<String> = Vec::new();
+    let (mut propagate, mut list_ms) = (0.0, 0.0);
+    let assets = ymer_render::Assets::default();
+    for frame in 0..FRAMES {
+        rt.step(1.0 / 60.0).unwrap();
+        rt.world_mut().resource_mut::<Input>().end_frame();
+        let t = std::time::Instant::now();
+        rt.world_mut()
+            .run_system_once(ymer_core::propagate_transforms)
+            .unwrap();
+        let p = t.elapsed().as_secs_f64() * 1000.0;
+        let t = std::time::Instant::now();
+        let list = ymer_runtime::build_render_list_sized(rt.world_mut(), 400, 240, &assets);
+        let l = t.elapsed().as_secs_f64() * 1000.0;
+        std::hint::black_box(list);
+        if frame < HALF {
+            continue;
+        }
+        propagate += p;
+        list_ms += l;
+        for phase in rt.frame_profile() {
+            if !sums.contains_key(&phase.name) {
+                order.push(phase.name.clone());
+            }
+            let e = sums.entry(phase.name.clone()).or_default();
+            e.0 += phase.engine_ms;
+            e.1 += phase.module_ms;
+            e.2 += 1;
+        }
+    }
+    let n = (FRAMES - HALF) as f64;
+    let mut rows: Vec<_> = sums.iter().collect();
+    rows.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
+    let engine: f64 = sums.values().map(|v| v.0).sum::<f64>() / n;
+    let module: f64 = sums.values().map(|v| v.1).sum::<f64>() / n;
+    println!(
+        "\nMotor per bildruta (PC, wasmi lat, bildrutorna {HALF}-{}):",
+        FRAMES - 1
+    );
+    println!("\n| Del | motor ms | andel | modul ms |");
+    println!("|---|---:|---:|---:|");
+    for (name, (e, m, _)) in rows {
+        println!(
+            "| {name} | {:.3} | {:.1} % | {:.3} |",
+            e / n,
+            100.0 * e / n / engine,
+            m / n
+        );
+    }
+    println!("| **steget** | **{engine:.3}** | | **{module:.3}** |");
+    println!(
+        "| (transformpropagering, före bild) | {:.3} | | |",
+        propagate / n
+    );
+    println!(
+        "| (ritlistan 400x240, före bild) | {:.3} | | |",
+        list_ms / n
+    );
+}
+
+/// Första steget (laddningsspiken) och ritningens förarbete, med en entitet per ruta och med
+/// rutlager (E-16, `--tiles layer`).
+#[test]
+#[ignore = "mätning, körs för hand"]
+fn first_step_and_render_prep() {
+    use bevy_ecs::system::RunSystemOnce;
+    let assets = ymer_render::Assets::default();
+    for args in ["", "tiles=layer"] {
+        let Ok(pak) = PakArchive::open(pak_path()) else {
+            eprintln!("HOPPAR ÖVER: {} saknas", pak_path().display());
+            return;
+        };
+        let mut rt = load_with(pak, WasmEngine::WasmiLazy, args);
+        let t = std::time::Instant::now();
+        rt.step(1.0 / 60.0).unwrap();
+        let first = t.elapsed().as_secs_f64() * 1000.0;
+        let fuel: u64 = rt.frame_profile().iter().map(|p| p.fuel).sum();
+        for _ in 0..60 {
+            rt.step(1.0 / 60.0).unwrap();
+        }
+        let mut total = 0.0;
+        let mut items = 0;
+        for _ in 0..50 {
+            let t = std::time::Instant::now();
+            rt.world_mut()
+                .run_system_once(ymer_core::propagate_transforms)
+                .unwrap();
+            let list = ymer_runtime::build_render_list_sized(rt.world_mut(), 400, 240, &assets);
+            total += t.elapsed().as_secs_f64() * 1000.0;
+            items = list.len();
+        }
+        println!(
+            "[{args}] första steget {first:.1} ms ({fuel} bränsle); transformer + ritlista {:.3} ms, {items} ritobjekt",
+            total / 50.0
+        );
+    }
 }

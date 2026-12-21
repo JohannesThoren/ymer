@@ -547,3 +547,92 @@ fn typing_in_a_text_field_reports_the_new_value_on_the_next_frame() {
     rt.step(0.016).unwrap();
     assert_eq!(doc(&rt).find("n").unwrap().kind.text(), Some("2"));
 }
+
+// ------------------------------------------------------------ P5: oförändrat UI-träd
+
+/// A module that answers `=` (the same tree as last time) whenever the runtime offers it (the
+/// input blob's last word has bit 0 set), otherwise the whole `tpl`. Its `"0"` text is counted up
+/// each time the whole tree is sent, so the text says how many times that happened.
+fn says_unchanged(tpl: &str) -> Vec<u8> {
+    let at = 2048 + tpl.find(r#""0""#).expect("template has a \"0\" text") + 1;
+    let body = format!(
+        r#"(if (result i64)
+             (i32.and (i32.load (i32.sub (i32.add (local.get $ptr) (local.get $len)) (i32.const 4)))
+                      (i32.const 1))
+             (then (i32.store8 (i32.const 1000) (i32.const 61))
+                   (i64.or (i64.shl (i64.const 1000) (i64.const 32)) (i64.const 1)))
+             (else (i32.store8 (i32.const {at})
+                      (i32.add (i32.load8_u (i32.const {at})) (i32.const 1)))
+                   (i64.or (i64.shl (i64.const 2048) (i64.const 32)) (i64.const {len}))))"#,
+        len = tpl.len()
+    );
+    module(&body, tpl.as_bytes())
+}
+
+#[test]
+fn an_unchanged_answer_keeps_the_previous_tree() {
+    let mut rt = runtime(says_unchanged(COUNTER));
+    // Första bildrutan har runtimen inget träd: flaggan är 0 och modulen skickar allt.
+    rt.step(0.016).unwrap();
+    let first = doc(&rt);
+    assert_eq!(first.find("n").unwrap().kind.text(), Some("1"));
+    // Sedan svarar modulen `=`, och dokumentet ligger kvar.
+    for _ in 0..3 {
+        rt.step(0.016).unwrap();
+        assert_eq!(doc(&rt), first);
+    }
+}
+
+#[test]
+fn an_unchanged_answer_that_was_not_offered_is_an_error() {
+    // `=` på första bildrutan: runtimen har inget träd att behålla.
+    let mut rt = runtime(fixed_ui("="));
+    let err = format!("{:#}", rt.step(0.016).unwrap_err());
+    assert!(err.contains("ymer_ui"), "{err}");
+}
+
+#[test]
+fn a_new_anchor_for_the_modules_screen_asks_for_the_whole_tree_again() {
+    use ymer_core::{Ui, UiAnchor};
+    let mut rt = runtime(says_unchanged(COUNTER));
+    let screen = rt
+        .world_mut()
+        .spawn(Ui {
+            visible: true,
+            anchor: UiAnchor::TopLeft,
+            ..Default::default()
+        })
+        .id();
+    rt.step(0.016).unwrap();
+    rt.step(0.016).unwrap();
+    let before = doc(&rt).find("n").unwrap().style.anchor;
+    rt.world_mut().get_mut::<Ui>(screen).unwrap().anchor = UiAnchor::BottomRight;
+    rt.step(0.016).unwrap();
+    let after = doc(&rt).find("n").unwrap().style.anchor;
+    assert_ne!(
+        before, after,
+        "ankaret ska följa skärmen även om trädet är oförändrat"
+    );
+}
+
+#[test]
+fn hiding_the_screen_hides_an_unchanged_tree() {
+    use ymer_core::Ui;
+    let mut rt = runtime(says_unchanged(COUNTER));
+    let screen = rt
+        .world_mut()
+        .spawn(Ui {
+            visible: true,
+            ..Default::default()
+        })
+        .id();
+    rt.step(0.016).unwrap();
+    rt.step(0.016).unwrap();
+    assert!(rt.ui_document().is_some());
+    rt.world_mut().get_mut::<Ui>(screen).unwrap().visible = false;
+    rt.step(0.016).unwrap();
+    assert!(rt.ui_document().is_none());
+    rt.world_mut().get_mut::<Ui>(screen).unwrap().visible = true;
+    rt.step(0.016).unwrap();
+    assert!(rt.ui_document().is_some());
+}

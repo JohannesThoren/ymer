@@ -47,6 +47,11 @@ pub(crate) struct UiShared {
     pub viewport: Option<[f32; 2]>,
     /// E-30: modulens senaste träd (toppnoderna), tolkat med sin skärms ankare.
     pub module_nodes: Option<Vec<Node>>,
+    /// P5: ankaret som `module_nodes` tolkades med, om modulens senaste svar godtogs. Då får
+    /// modulen svara `=` (samma träd) i stället för att skicka det igen.
+    pub module_anchor: Option<UiAnchor>,
+    /// P5: skärmarna som `document` byggdes av; `None` när det måste byggas om.
+    pub composed: Option<Vec<(Entity, Ui)>>,
     /// E-30: tolkade `.ui`-filer per (sökväg, ankare); `None` är en fil som inte gick att
     /// läsa (felet är redan loggat). Läses en gång per körning.
     pub files: HashMap<(String, UiAnchor), Option<Vec<Node>>>,
@@ -682,6 +687,10 @@ pub(crate) fn module_screen(world: &mut World) -> Option<UiAnchor> {
 /// loggas en gång i konsolen och hoppas över. Inget att rita ger `None`.
 pub(crate) fn compose_screens(world: &mut World, source: &dyn AssetSource, shared: &mut UiShared) {
     let screens = screens(world);
+    // P5: samma skärmar och samma träd ger samma dokument (`.ui`-filer läses en gång).
+    if shared.composed.as_ref() == Some(&screens) {
+        return;
+    }
     let has_fileless = screens.iter().any(|(_, ui)| ui.source.is_empty());
     let mut module = shared.module_nodes.clone();
     let mut layers: Vec<(i32, Vec<Node>)> = Vec::new();
@@ -733,4 +742,5 @@ pub(crate) fn compose_screens(world: &mut World, source: &dyn AssetSource, share
             layers.into_iter().flat_map(|(_, nodes)| nodes).collect(),
         )))
     };
+    shared.composed = Some(screens);
 }

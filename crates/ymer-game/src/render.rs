@@ -2,7 +2,9 @@
 //! backend ser en `World`; fönstret (wgpu), mjukvarurenderaren och 3DS-backenden ritar listan.
 
 use bevy_ecs::prelude::*;
-use ymer_core::{Camera, GlobalTransform, Mat4, MeshInstance, Vec3};
+use ymer_core::{
+    Camera, Color, GlobalTransform, Mat4, MeshId, MeshInstance, TextureId, TileLayer, Vec3,
+};
 use ymer_gfx::{Assets, DrawItem, RenderList};
 
 /// Kameran som ritas: högst `priority` vinner; vid lika den första frågan ger, som innan
@@ -107,6 +109,7 @@ fn build(
         .unwrap_or(Vec3::ZERO);
 
     let mut sprites: Vec<(f32, DrawItem)> = Vec::new();
+    list.sprite_items = tile_items(world, list.view_proj, quad, assets);
     let mut query = world.query::<(&ymer_core::Sprite, &GlobalTransform)>();
     for (sprite, global) in query.iter(world) {
         let scale = Mat4::from_scale(Vec3::new(sprite.size.x, sprite.size.y, 1.0));
@@ -129,7 +132,75 @@ fn build(
     // längst bort ritas först. Sorteringen sker här, inte i renderaren,
     // eftersom det är här kamerans position är känd.
     sprites.sort_by(|a, b| b.0.total_cmp(&a.0));
-    list.sprite_items = sprites.into_iter().map(|(_, item)| item).collect();
+    list.sprite_items
+        .extend(sprites.into_iter().map(|(_, item)| item));
 
     list
+}
+
+/// E-16: rutlagrens synliga rutor, underst i bilden: lagren i djupordning, och inom samma djup
+/// alla rutor med samma textur i följd (en backend kan rita dem i ett anrop).
+fn tile_items(world: &mut World, view_proj: Mat4, quad: MeshId, assets: &Assets) -> Vec<DrawItem> {
+    let mut query = world.query::<(&TileLayer, &GlobalTransform)>();
+    let mut items: Vec<(f32, TextureId, DrawItem)> = Vec::new();
+    for (layer, global) in query.iter(world) {
+        if layer.columns == 0 || layer.rows == 0 {
+            continue;
+        }
+        let textures: Vec<TextureId> = layer.textures.iter().map(|t| assets.texture(t)).collect();
+        let depth = global.translation().z;
+        let (cols, rows) = visible_cells(layer, view_proj * global.0);
+        for row in rows {
+            let start = (row * layer.columns) as usize;
+            for col in cols.clone() {
+                let cell = layer.cells.get(start + col as usize).copied().unwrap_or(0);
+                let Some(&texture) = usize::from(cell)
+                    .checked_sub(1)
+                    .and_then(|i| textures.get(i))
+                else {
+                    continue;
+                };
+                let center = layer.cell_center(col, row);
+                let mut transform = global.0;
+                transform.w_axis = global.0.transform_point3(center.extend(0.0)).extend(1.0);
+                items.push((
+                    depth,
+                    texture,
+                    DrawItem::new(quad, texture, transform, Color::WHITE),
+                ));
+            }
+        }
+    }
+    items.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.0.cmp(&b.1.0)));
+    items.into_iter().map(|(_, _, item)| item).collect()
+}
+
+/// Kolumnerna och raderna som kan synas: vyvolymens hörn räknas om till lagrets rymd och
+/// rektangeln runt dem gäller (i 2D exakt vyn, annars i överkant). Går vyn inte att invertera
+/// räknas alla rutor.
+fn visible_cells(layer: &TileLayer, to_clip: Mat4) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
+    let all = (0..layer.columns, 0..layer.rows);
+    let from_clip = to_clip.inverse();
+    let mut min = Vec3::INFINITY;
+    let mut max = Vec3::NEG_INFINITY;
+    for i in 0..8 {
+        let bit = |b: i32| if i & b != 0 { 1.0 } else { 0.0 };
+        let corner = Vec3::new(bit(1) * 2.0 - 1.0, bit(2) * 2.0 - 1.0, bit(4));
+        let p = from_clip.project_point3(corner);
+        if !p.is_finite() {
+            return all;
+        }
+        min = min.min(p);
+        max = max.max(p);
+    }
+    // Rutan `i` täcker [i, i + 1) räknat från lagrets kant.
+    let range = |from: f32, to: f32, count: u32| {
+        let clamp = |v: f32| v.clamp(0.0, count as f32) as u32;
+        clamp(from.floor())..clamp(to.ceil())
+    };
+    let (w, h) = (layer.columns as f32 / 2.0, layer.rows as f32 / 2.0);
+    (
+        range(min.x + w, max.x + w, layer.columns),
+        range(h - max.y, h - min.y, layer.rows),
+    )
 }

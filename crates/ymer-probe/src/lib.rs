@@ -148,6 +148,10 @@ pub fn cases() -> Vec<Case> {
             run: runtime_steps,
         },
         Case {
+            name: "askr: 30 steg, gamla rutor",
+            run: runtime_steps_tile_entities,
+        },
+        Case {
             name: "pak: zstd (ren Rust)",
             run: pak_zstd_pure,
         },
@@ -572,7 +576,12 @@ impl ymer_core::AssetSource for RunFirst {
 }
 
 /// Hela `GameRuntime` (ymer-game) med wasmi lat översättning, Askr i rummet med seed 11.
-fn askr_runtime(files: &dyn Files) -> Result<Option<ymer_game::game_runtime::GameRuntime>> {
+/// `tiles`: hur Askr bygger rummens rutor, `layer` (en entitet per rum, 3DS-inställningen) eller
+/// `entities` (en per ruta, som på skrivbordet).
+fn askr_runtime(
+    files: &dyn Files,
+    tiles: &str,
+) -> Result<Option<ymer_game::game_runtime::GameRuntime>> {
     let Some(bytes) = files.game_pak() else {
         return Ok(None);
     };
@@ -584,6 +593,7 @@ fn askr_runtime(files: &dyn Files) -> Result<Option<ymer_game::game_runtime::Gam
     )?;
     let mut launch = ymer_game::launch::LaunchArgs::default();
     launch.set("seed", "11")?;
+    launch.set("tiles", tiles)?;
     rt.set_launch_args(launch);
     rt.set_seed(11);
     Ok(Some(rt))
@@ -595,7 +605,7 @@ fn entity_count(rt: &mut ymer_game::game_runtime::GameRuntime) -> usize {
 }
 
 fn runtime_load(files: &dyn Files) -> Result<Report> {
-    let Some(mut rt) = askr_runtime(files)? else {
+    let Some(mut rt) = askr_runtime(files, "layer")? else {
         return Ok(Report::skip("game.pak saknas"));
     };
     let systems = rt.module().description().systems.len();
@@ -612,9 +622,20 @@ const RUNTIME_STEPS: usize = 30;
 /// Hela steget (ECS, rader, modulens system, kommandon, UI, kollision), inte bara modulens del:
 /// tid per steg, varav i modulen (anrop inklusive värdfunktioner) och i motorn (resten).
 fn runtime_steps(files: &dyn Files) -> Result<Report> {
-    let Some(mut rt) = askr_runtime(files)? else {
+    runtime_steps_with(files, "layer")
+}
+
+/// Samma steg med en entitet per golv- och väggruta, för jämförelsen med rutlagren.
+fn runtime_steps_tile_entities(files: &dyn Files) -> Result<Report> {
+    runtime_steps_with(files, "entities")
+}
+
+fn runtime_steps_with(files: &dyn Files, tiles: &str) -> Result<Report> {
+    let Some(mut rt) = askr_runtime(files, tiles)? else {
         return Ok(Report::skip("game.pak saknas"));
     };
+    let assets = ymer_gfx::Assets::default();
+    let mut draw = Vec::new();
     rt.world_mut()
         .resource_mut::<ymer_core::Input>()
         .press("KeyD");
@@ -633,6 +654,15 @@ fn runtime_steps(files: &dyn Files) -> Result<Report> {
         rt.world_mut()
             .resource_mut::<ymer_core::Input>()
             .end_frame();
+        // Det som ritningen gör före varje bild (P3): transformer och ritlistan för övre skärmen.
+        let start = std::time::Instant::now();
+        use bevy_ecs::system::RunSystemOnce as _;
+        rt.world_mut()
+            .run_system_once(ymer_core::propagate_transforms)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let list = ymer_game::render::build_render_list_sized(rt.world_mut(), 400, 240, &assets);
+        draw.push(start.elapsed().as_secs_f64() * 1000.0);
+        std::hint::black_box(list);
     }
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
     let half = RUNTIME_STEPS / 2;
@@ -645,14 +675,18 @@ fn runtime_steps(files: &dyn Files) -> Result<Report> {
         fuel: Some(fuel.iter().sum()),
         extra: vec![
             format!(
-                "  ms/steg medel {:.1} max {max:.1} andra halvan {:.1}",
-                mean(&total),
+                "  ms/steg andra halvan {:.1} (forsta steget {max:.0})",
                 mean(&total[half..])
             ),
             format!(
                 "  andra halvan: modul {:.1} ms, motor {:.1} ms",
                 mean(&module[half..]),
                 mean(&engine[half..])
+            ),
+            format!(
+                "  max andra halvan {:.1} ms; ritlista {:.1} ms",
+                total[half..].iter().copied().fold(0.0, f64::max),
+                mean(&draw[half..])
             ),
             format!("  bransle/steg andra halvan {fuel_tail}"),
             format!("  {entities} entiteter, {systems} system"),
