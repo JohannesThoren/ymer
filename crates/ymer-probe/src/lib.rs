@@ -92,6 +92,14 @@ pub fn run_case(case: &Case, files: &dyn Files) -> Report {
 pub fn cases() -> Vec<Case> {
     vec![
         Case {
+            name: "minne: storsta block",
+            run: largest_block,
+        },
+        Case {
+            name: "minne: totalt ledigt",
+            run: total_free,
+        },
+        Case {
             name: "wasmi-fib",
             run: wasmi_fib,
         },
@@ -154,6 +162,49 @@ pub fn cases() -> Vec<Case> {
     ]
 }
 
+/// Högsta mängd minnesfallen provar (på skrivbordet finns mer än så).
+const PROBE_LIMIT: usize = 256 * 1024 * 1024;
+
+/// Största sammanhängande block som går att allokera: fördubblar från 1 MiB tills det
+/// misslyckas, och letar sedan binärt mellan sista lyckade och första misslyckade (64 kB
+/// noggrannhet). Använder `try_reserve_exact`, så ett misslyckande är ett svar och ingen krasch.
+fn largest_block(_: &dyn Files) -> Result<Report> {
+    let fits = |n: usize| Vec::<u8>::new().try_reserve_exact(n).is_ok();
+    let mut ok = 0usize;
+    let mut size = 1024 * 1024;
+    while size <= PROBE_LIMIT && fits(size) {
+        ok = size;
+        size *= 2;
+    }
+    let mut bad = size.min(PROBE_LIMIT + 1);
+    while bad - ok > 64 * 1024 {
+        let mid = ok + (bad - ok) / 2;
+        if fits(mid) { ok = mid } else { bad = mid }
+    }
+    let note = if ok >= PROBE_LIMIT { " (taket)" } else { "" };
+    Ok(Report::pass(format!("{} kB i ett block{note}", ok / 1024)))
+}
+
+/// Allt ledigt minne: tar 256 kB-block tills det tar slut, räknar och lämnar tillbaka allt.
+fn total_free(_: &dyn Files) -> Result<Report> {
+    const CHUNK: usize = 256 * 1024;
+    let mut held: Vec<Vec<u8>> = Vec::new();
+    if held.try_reserve(PROBE_LIMIT / CHUNK).is_err() {
+        bail!("kunde inte reservera listan");
+    }
+    while held.len() * CHUNK < PROBE_LIMIT {
+        let mut block = Vec::new();
+        if block.try_reserve_exact(CHUNK).is_err() {
+            break;
+        }
+        held.push(block);
+    }
+    let total = held.len() * CHUNK;
+    drop(held);
+    let note = if total >= PROBE_LIMIT { " (taket)" } else { "" };
+    Ok(Report::pass(format!("{} kB ledigt{note}", total / 1024)))
+}
+
 /// Bränsle per anrop i fallen; långt över vad de behöver.
 const FUEL: u64 = 10_000_000_000;
 
@@ -200,7 +251,10 @@ fn wasmi_fib(_: &dyn Files) -> Result<Report> {
     let instance = Linker::<()>::new(&engine).instantiate_and_start(&mut store, &module)?;
     let fib: TypedFunc<u32, u32> = instance.get_typed_func(&store, "fib")?;
     let value = fib.call(&mut store, FIB_N)?;
-    ensure!(value == FIB_EXPECTED, "fib({FIB_N}) = {value}, väntade {FIB_EXPECTED}");
+    ensure!(
+        value == FIB_EXPECTED,
+        "fib({FIB_N}) = {value}, väntade {FIB_EXPECTED}"
+    );
     let fuel = used_fuel(&store)?;
     Ok(Report {
         fuel: Some(fuel),
@@ -281,7 +335,10 @@ fn wasmi_host_calls(_: &dyn Files) -> Result<Report> {
     let run: TypedFunc<u32, u32> = instance.get_typed_func(&store, "run")?;
     run.call(&mut store, HOST_CALLS)?;
     let calls = *store.data();
-    ensure!(calls == u64::from(HOST_CALLS), "{calls} anrop, väntade {HOST_CALLS}");
+    ensure!(
+        calls == u64::from(HOST_CALLS),
+        "{calls} anrop, väntade {HOST_CALLS}"
+    );
     Ok(Report {
         fuel: Some(used_fuel(&store)?),
         host_calls: Some(calls),
@@ -380,13 +437,23 @@ pub fn askr_instantiate_describe(files: &dyn Files) -> Result<Report> {
     })
 }
 
+/// Gränser för modulen på en konsol med 64 MB: linjärt minne högst 32 MiB, så att en modul som
+/// växer för mycket får `memory.grow` = -1 (och en trap) i stället för att ta allt appminne.
+const CONSOLE_LIMITS: ymer_script::Limits = ymer_script::Limits {
+    fuel: 1_000_000_000,
+    max_memory_bytes: 32 * 1024 * 1024,
+};
+
 /// Askrs modul ur `game.pak` (inspelningen är gjord med just den).
 fn pak_wasm(files: &dyn Files) -> Result<Option<Vec<u8>>> {
     let Some(bytes) = files.game_pak() else {
         return Ok(None);
     };
     let pak = ymer_pak::PakArchive::from_bytes(bytes)?;
-    Ok(Some(ymer_core::AssetSource::read(&pak, "askr_module.wasm")?))
+    Ok(Some(ymer_core::AssetSource::read(
+        &pak,
+        "askr_module.wasm",
+    )?))
 }
 
 /// `ymer_script::GameModule` med wasmi: kompilera, instansiera med motorns riktiga
@@ -395,8 +462,7 @@ fn guest_load(files: &dyn Files, engine: ymer_script::WasmEngine) -> Result<Repo
     let Some(wasm) = pak_wasm(files)? else {
         return Ok(Report::skip("game.pak saknas"));
     };
-    let module =
-        ymer_script::GameModule::load_with_engine(&wasm, ymer_script::Limits::default(), engine)?;
+    let module = ymer_script::GameModule::load_with_engine(&wasm, CONSOLE_LIMITS, engine)?;
     let d = module.description();
     Ok(Report {
         fuel: Some(module.fuel_spent()),
@@ -426,11 +492,13 @@ fn steps(files: &dyn Files, engine: ymer_script::WasmEngine) -> Result<Report> {
     let Some(wasm) = pak_wasm(files)? else {
         return Ok(Report::skip("game.pak saknas"));
     };
-    let trace = ymer_pak::decompress_pure(&packed, 64 * 1024 * 1024)?;
-    let mut module =
-        ymer_script::GameModule::load_with_engine(&wasm, ymer_script::Limits::default(), engine)?;
+    // 32 MiB är en övre gräns; bufferten reserveras efter ramens angivna storlek (ca 2,7 MB).
+    let trace = ymer_pak::decompress_pure(&packed, 32 * 1024 * 1024)?;
+    drop(packed);
+    let mut module = ymer_script::GameModule::load_with_engine(&wasm, CONSOLE_LIMITS, engine)?;
+    drop(wasm);
     let load_fuel = module.fuel_spent();
-    let summary = ymer_script::trace::replay(&mut module, &trace, |_| {})?;
+    let summary = ymer_script::trace::replay(&mut module, trace, |_| {})?;
     ensure!(
         summary.mismatches == 0,
         "{} avvikelser: {}",
@@ -487,10 +555,7 @@ pub fn zstd_fixture_text() -> String {
 fn pak_zstd_pure(_: &dyn Files) -> Result<Report> {
     let expected = zstd_fixture_text();
     let data = ymer_pak::decompress_pure(ZSTD_FIXTURE, expected.len())?;
-    ensure!(
-        data == expected.as_bytes(),
-        "fel innehåll efter uppackning"
-    );
+    ensure!(data == expected.as_bytes(), "fel innehåll efter uppackning");
     Ok(Report::pass(format!(
         "{} B -> {} B",
         ZSTD_FIXTURE.len(),
@@ -531,7 +596,10 @@ fn pak_game(files: &dyn Files) -> Result<Report> {
 fn mod_garbage_pak(_: &dyn Files) -> Result<Report> {
     match ymer_mod::ModPack::from_pak_bytes(b"inte ett pak".to_vec()) {
         Ok(_) => bail!("trasigt paket godtogs"),
-        Err(err) => Ok(Report::pass(format!("avvisat: {}", short(&err.to_string())))),
+        Err(err) => Ok(Report::pass(format!(
+            "avvisat: {}",
+            short(&err.to_string())
+        ))),
     }
 }
 
@@ -569,10 +637,7 @@ fn ui_layout(_: &dyn Files) -> Result<Report> {
     let doc = Document::new(
         Node::panel()
             .with_style(Style::stack().with_size(Size::Fill, Size::Fill))
-            .with_children(vec![
-                Node::label("Askr"),
-                Node::button("start", "Starta"),
-            ]),
+            .with_children(vec![Node::label("Askr"), Node::button("start", "Starta")]),
     );
     let viewport = Rect {
         x: 0.0,

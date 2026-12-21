@@ -227,7 +227,7 @@ fn a_wasmtime_trace_replays_identically_on_wasmi() {
     ] {
         let mut module =
             ymer_script::GameModule::load_with_engine(&wasm, Default::default(), engine).unwrap();
-        let summary = ymer_script::trace::replay(&mut module, &trace, |_| {}).unwrap();
+        let summary = ymer_script::trace::replay(&mut module, trace.clone(), |_| {}).unwrap();
         assert_eq!(summary.frames.len(), TRACE_FRAMES, "{engine:?}");
         assert_eq!(
             summary.mismatches, 0,
@@ -244,7 +244,8 @@ fn a_wasmtime_trace_replays_identically_on_wasmi() {
             fuel / TRACE_FRAMES as u64
         );
     }
-    let packed = zstd::encode_all(&trace[..], 19).unwrap();
+    // `bulk` skriver storleken i ramens huvud, så att 3DS kan reservera exakt (ymer-pak).
+    let packed = zstd::bulk::compress(&trace[..], 19).unwrap();
     let dir = target_dir().join("tmp/askr-trace");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("askr-100.trace.zst"), &packed).unwrap();
@@ -272,6 +273,6 @@ fn a_tampered_trace_is_noticed() {
     let mut module =
         ymer_script::GameModule::load_with_engine(&wasm, Default::default(), WasmEngine::Wasmi)
             .unwrap();
-    let summary = ymer_script::trace::replay(&mut module, &bad, |_| {}).unwrap();
+    let summary = ymer_script::trace::replay(&mut module, bad, |_| {}).unwrap();
     assert_eq!(summary.mismatches, 1, "{:?}", summary.first_mismatch);
 }

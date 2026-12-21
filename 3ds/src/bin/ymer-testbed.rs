@@ -11,6 +11,8 @@
 //! Indata: `sdmc:/3ds/askr/askr_module.wasm` och `sdmc:/3ds/askr/game.pak` vinner om de finns;
 //! annars används kopiorna som `build.rs` bäddat in.
 
+#![feature(alloc_error_hook)]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -66,6 +68,67 @@ unsafe impl GlobalAlloc for Counting {
 
 #[global_allocator]
 static ALLOC: Counting = Counting;
+
+// ------------------------------------------------------------------- minnet
+
+/// libctru delar appminnet mellan heapen (malloc, alltså allt i Rust) och linjärminnet (GPU,
+/// ramminnen) vid start: utan inställning hälften var, linjärt högst 32 MiB, vilket på en gammal
+/// 3DS ger ca 28 MB heap. Testbänken ritar bara text (ramminnena är ca 1,5 MB), så linjärminnet
+/// sätts till 8 MiB och heapen får resten. (Svag symbol i libctru; vår definition vinner.)
+#[unsafe(no_mangle)]
+#[used]
+static mut __ctru_linear_heap_size: u32 = 8 * 1024 * 1024;
+
+unsafe extern "C" {
+    /// Heapens storlek, satt av libctru vid start.
+    static __ctru_heap_size: u32;
+}
+
+fn heap_limit() -> usize {
+    // SAFETY: skrivs bara av libctru före `main`.
+    unsafe { __ctru_heap_size as usize }
+}
+
+fn linear_size() -> usize {
+    // SAFETY: som ovan; läses bara.
+    unsafe { (&raw const __ctru_linear_heap_size).read() as usize }
+}
+
+/// Fallet som körs just nu (för felmeddelandet om minnet tar slut).
+static CURRENT: std::sync::Mutex<&'static str> = std::sync::Mutex::new("-");
+
+/// Ett misslyckat `alloc` ger annars bara "memory allocation of N bytes failed" och en krasch.
+/// Här skrivs storleken, fallet och heapen ut på skärmen och i rapporten, och programmet väntar
+/// på START så att texten hinner läsas. (Kroken får inte återvända; efter den avbryts processen.)
+fn on_alloc_error(layout: Layout) {
+    let case = CURRENT.lock().map(|c| *c).unwrap_or("?");
+    let lines = [
+        String::new(),
+        format!("OOM i \"{case}\": {} byte (align {})", layout.size(), layout.align()),
+        format!(
+            "heap nu {} topp {} grans {}",
+            kb(HEAP_NOW.load(Ordering::Relaxed)),
+            kb(HEAP_PEAK.load(Ordering::Relaxed)),
+            kb(heap_limit())
+        ),
+        "START avslutar".to_string(),
+    ];
+    for line in &lines {
+        println!("\x1b[31m{line}\x1b[0m");
+    }
+    let _ = append_report(&lines);
+    // Väntar på START utan ctru-rs-objekten (de ägs av main).
+    loop {
+        unsafe {
+            ctru_sys::hidScanInput();
+            if ctru_sys::hidKeysDown() & ctru_sys::KEY_START != 0 {
+                break;
+            }
+            ctru_sys::gspWaitForEvent(ctru_sys::GSPGPU_EVENT_VBlank0, true);
+        }
+    }
+    std::process::exit(1);
+}
 
 // --------------------------------------------------------------------- indata
 
@@ -123,6 +186,9 @@ struct Run {
 fn run(index: usize) -> Run {
     let all = cases();
     let case = &all[index];
+    if let Ok(mut current) = CURRENT.lock() {
+        *current = case.name;
+    }
     let heap_before = HEAP_NOW.load(Ordering::Relaxed);
     // Toppen räknas per körning.
     HEAP_PEAK.store(heap_before, Ordering::Relaxed);
@@ -230,13 +296,12 @@ fn draw_menu(selected: usize, results: &[Option<(Verdict, f64)>]) {
 /// Övre skärmen: 50 x 30 tecken. Rad 0-3 telemetri (skrivs om varje sekund), sedan detaljer.
 fn draw_telemetry(fps: f32) {
     let heap = HEAP_NOW.load(Ordering::Relaxed);
-    let app_free = MemRegion::Application.free();
-    let app_size = MemRegion::Application.size();
     print!(
-        "\x1b[0;0H\x1b[KYmer testbed  fps {fps:>5.1}\n\x1b[Kheap {}  app fri {} av {}\n",
+        "\x1b[0;0H\x1b[KYmer testbed  fps {fps:>5.1}  app {}\n\x1b[Kheap {} av {}  linjart {}\n",
+        kb(MemRegion::Application.size()),
         kb(heap),
-        kb(app_free),
-        kb(app_size)
+        kb(heap_limit()),
+        kb(linear_size())
     );
 }
 
@@ -251,6 +316,7 @@ fn draw_details(lines: &[String], footer: &str) {
 }
 
 fn main() {
+    std::alloc::set_alloc_error_hook(on_alloc_error);
     let gfx = Gfx::new().expect("ingen GFX");
     let mut hid = Hid::new().expect("ingen HID");
     let apt = Apt::new().expect("ingen APT");

@@ -505,7 +505,8 @@ impl HostApi for RecordingHost {
 // ------------------------------------------------------------------- läsare
 
 struct Cursor {
-    data: Arc<[u8]>,
+    /// Inspelningen, utan kopia (den kan vara flera MB på en konsol med 64 MB).
+    data: Arc<Vec<u8>>,
     pos: usize,
     /// Första avvikelsen: modulen frågade något annat än inspelningen.
     diverged: Option<String>,
@@ -812,12 +813,12 @@ pub struct ReplaySummary {
     pub first_mismatch: Option<String>,
 }
 
-/// Spelar upp `trace` mot `module`, som ska vara nyss laddad (samma modulfil som spelades in).
+/// Spelar upp `trace` (tas över, kopieras inte) mot `module`, som ska vara nyss laddad (samma modulfil som spelades in).
 /// `on_frame` får varje bildruta när den är klar (för att visa förloppet). Avbryter vid den
 /// första avvikelsen i värdsvaren; en skillnad i utdata räknas och uppspelningen fortsätter.
 pub fn replay(
     module: &mut GameModule,
-    trace: &[u8],
+    trace: Vec<u8>,
     mut on_frame: impl FnMut(&ReplayFrame),
 ) -> Result<ReplaySummary> {
     ensure!(
@@ -825,7 +826,7 @@ pub fn replay(
         "inte en inspelning (fel inledning)"
     );
     let cursor: SharedCursor = Arc::new(Mutex::new(Cursor {
-        data: Arc::from(trace),
+        data: Arc::new(trace),
         pos: MAGIC.len(),
         diverged: None,
     }));

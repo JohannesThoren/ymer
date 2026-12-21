@@ -217,14 +217,30 @@ fn decompress(frame: &[u8], cap: usize) -> std::io::Result<Vec<u8>> {
 
 /// Ren Rust (ruzstd), för plattformar utan C-zstd (3DS). Mer än `cap` bytes är ett fel, så ett
 /// arkiv som ljuger om storleken kan inte blåsa upp minnet.
+///
+/// `cap` är bara en övre gräns. Bufferten reserveras efter ramens egen storlek om huvudet anger
+/// den (`zstd::bulk` gör det), annars efter den packade längden; den reserveras aldrig efter `cap`
+/// (på 3DS reserverade ett tak på 64 MiB hela appminnet på en gång).
 pub fn decompress_pure(frame: &[u8], cap: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let invalid = |m: String| std::io::Error::new(std::io::ErrorKind::InvalidData, m);
     let mut src = frame;
-    let decoder = ruzstd::decoding::StreamingDecoder::new(&mut src)
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(&mut src)
         .map_err(|e| invalid(format!("zstd: {e}")))?;
-    let mut out = Vec::with_capacity(cap.min(64 * 1024 * 1024));
-    decoder
+    let declared = decoder.decoder.content_size();
+    if declared > cap as u64 {
+        return Err(invalid(format!(
+            "zstd: ramen anger {declared} bytes, taket är {cap}"
+        )));
+    }
+    let reserve = if declared > 0 {
+        declared as usize
+    } else {
+        // Okänd storlek: växer vid behov. Fyra gånger den packade längden räcker ofta.
+        frame.len().saturating_mul(4).min(cap)
+    };
+    let mut out = Vec::with_capacity(reserve);
+    (&mut decoder)
         .take(cap as u64 + 1)
         .read_to_end(&mut out)
         .map_err(|e| invalid(format!("zstd: {e}")))?;
@@ -641,6 +657,39 @@ mod tests {
         let text = "a".repeat(10_000);
         let frame = zstd::encode_all(text.as_bytes(), 10).unwrap();
         assert!(decompress_pure(&frame, 100).is_err());
+    }
+
+    /// 3DS-fyndet (iteration 2): `cap` är en övre gräns, inte en storlek att reservera. Med
+    /// `cap` 64 MiB reserverades 64 MiB på en gång, hela konsolens appminne.
+    #[cfg(feature = "native-zstd")]
+    #[test]
+    fn ren_rust_avkodaren_reserverar_inte_taket() {
+        let text = "Scene( entities: [] )\n".repeat(500);
+        for frame in [
+            zstd::encode_all(text.as_bytes(), 10).unwrap(),
+            zstd::bulk::compress(text.as_bytes(), 10).unwrap(),
+        ] {
+            let data = decompress_pure(&frame, 64 * 1024 * 1024).unwrap();
+            assert_eq!(data, text.as_bytes());
+            assert!(
+                data.capacity() < 1024 * 1024,
+                "reserverade {} byte för {} byte",
+                data.capacity(),
+                data.len()
+            );
+        }
+    }
+
+    /// En ram som anger sin storlek i huvudet (`zstd::bulk`) avkodas utan omallokering, och en
+    /// angiven storlek över taket avvisas innan något allokeras.
+    #[cfg(feature = "native-zstd")]
+    #[test]
+    fn ren_rust_avkodaren_anvander_ramens_storlek() {
+        let text = "b".repeat(100_000);
+        let frame = zstd::bulk::compress(text.as_bytes(), 10).unwrap();
+        let data = decompress_pure(&frame, 1 << 30).unwrap();
+        assert_eq!(data.capacity(), text.len());
+        assert!(decompress_pure(&frame, 1000).is_err());
     }
 
     /// Skräp är ett fel, ingen panik.

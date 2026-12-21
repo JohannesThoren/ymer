@@ -1828,6 +1828,7 @@ dependencies = [
  "citro3d",
  "citro3d-macros",
  "ctru-rs",
+ "ctru-sys",
  "ymer-core",
  "ymer-gfx",
  "ymer-pica",

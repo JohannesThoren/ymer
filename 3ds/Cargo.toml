@@ -25,6 +25,8 @@ anyhow = "1.0"
 # Ingen av dem finns på crates.io — rust3ds publicerar inte dit. Bara
 # `cargo-3ds` gör det, och den är ett verktyg och inte ett beroende.
 ctru-rs = { git = "https://github.com/rust3ds/ctru-rs.git" }
+# Testbänkens minneskrok väntar på START med råa anrop (hidScanInput m.fl.).
+ctru-sys = { git = "https://github.com/rust3ds/ctru-rs.git" }
 citro3d = { git = "https://github.com/rust3ds/citro3d-rs.git" }
 citro3d-macros = { git = "https://github.com/rust3ds/citro3d-rs.git" }
 

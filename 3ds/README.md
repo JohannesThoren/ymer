@@ -112,8 +112,8 @@ stället för att stänga sig, så meddelandet hinner läsas.
 
 Byggs av samma `cargo 3ds build --release` som demon. Undre skärmen är en
 meny: tryck på ett test (eller upp/ned och A), X kör alla, START avslutar.
-Övre skärmen visar bildfrekvens, heap (räknande allokator) och fritt
-appminne hela tiden, och detaljerna för senaste körningen (tid, bränsle
+Övre skärmen visar bildfrekvens, heap (räknande allokator) mot heapens
+gräns och linjärminnets storlek hela tiden, och detaljerna för senaste körningen (tid, bränsle
 och M instr/s, värdanrop/s, linjärt minne, heap före/efter/topp). Varje
 körning läggs till i `sdmc:/ymer-testbed.txt`.
 
@@ -128,6 +128,15 @@ inspelningen med `ymer_script::GameModule` på wasmi: modulens del av varje
 bildruta (alla system och UI:t; värdsvaren ur inspelningen), utan ECS,
 radbygge och rendering, och kräver samma utdata som wasmtime gav. Varje nytt hinder som löses för 3DS ska få ett fall
 här, så att regressioner syns på konsolen.
+
+Minnet: libctru delar appminnet (64 MB på en gammal 3DS) vid start, utan
+inställning hälften var och linjärminnet högst 32 MiB, alltså ca 28 MB heap.
+Testbänken sätter `__ctru_linear_heap_size` till 8 MiB (den ritar bara text),
+så heapen får resten. Tar minnet slut skriver en `alloc_error_hook` storleken,
+fallet och heapen på skärmen och i rapporten och väntar på START, i stället för
+standardtexten "memory allocation of N bytes failed". `ymer-probe`s test
+`heap_budget` håller varje fall under 16 MB topp och 8 MB per allokering på
+skrivbordet.
 
 `ymer-pak` bygger utan C-zstd på 3DS (`zstd-sys` går inte igenom GCC 16):
 utan funktionen `native-zstd` packas ramar upp med ren Rust (`ruzstd`) och

@@ -60,7 +60,11 @@ fn every_case_passes_or_skips_on_the_desktop() {
 fn case_names_fit_the_bottom_screen() {
     // Undre skärmen är 40 tecken bred; namnet står efter "nn " och före " PASS".
     for case in cases() {
-        assert!(case.name.chars().count() <= 28, "{} är för långt", case.name);
+        assert!(
+            case.name.chars().count() <= 28,
+            "{} är för långt",
+            case.name
+        );
     }
 }
 
@@ -77,7 +81,13 @@ fn a_missing_module_is_a_skip_not_a_failure() {
     }
     for case in cases() {
         let report = run_case(&case, &Empty);
-        assert_ne!(report.verdict, Verdict::Fail, "{}: {}", case.name, report.detail);
+        assert_ne!(
+            report.verdict,
+            Verdict::Fail,
+            "{}: {}",
+            case.name,
+            report.detail
+        );
     }
 }
 
@@ -95,8 +105,16 @@ fn garbage_wasm_is_a_failure_not_a_panic() {
             Some(b"inte zstd".to_vec())
         }
     }
-    for case in cases().iter().filter(|c| c.name.starts_with("askr") || c.name == "pak: game.pak") {
-        assert_eq!(run_case(case, &Garbage).verdict, Verdict::Fail, "{}", case.name);
+    for case in cases()
+        .iter()
+        .filter(|c| c.name.starts_with("askr") || c.name == "pak: game.pak")
+    {
+        assert_eq!(
+            run_case(case, &Garbage).verdict,
+            Verdict::Fail,
+            "{}",
+            case.name
+        );
     }
 }
 
