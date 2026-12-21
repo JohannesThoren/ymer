@@ -1,0 +1,41 @@
+[package]
+name = "ymer-game"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+description = "GameRuntime utan fönster, GPU eller native nät: ECS, scener, spelmodulens ABI, system, UI-träd och RenderList. Bygger för skrivbordet och för 3DS."
+
+[features]
+# Skrivbordet (ymer-runtime slår på alla tre). 3DS: `default-features = false, features = ["wasmi"]`.
+default = ["wasmtime", "native-net", "native-zstd"]
+wasmtime = ["ymer-script/wasmtime"]
+wasmi = ["ymer-script/wasmi"]
+# Riktigt nät över ymer-net (WebSocket och HTTP i trådar). Utan den svarar nätet "stöds inte".
+native-net = ["ymer-net/client"]
+# C-zstd för .pak (utan den: ren Rust-avkodning, okomprimerad skrivning).
+native-zstd = ["ymer-pak/native-zstd", "ymer-mod/pak"]
+
+[dependencies]
+ymer-core = { workspace = true }
+ymer-gfx = { workspace = true }
+ymer-scene = { workspace = true }
+ymer-ui = { workspace = true }
+ymer-render-soft = { workspace = true }
+ymer-pak = { workspace = true }
+ymer-mod = { path = "../ymer-mod", default-features = false, features = ["pak-pure", "art"] }
+ymer-script = { path = "../ymer-script", default-features = false }
+# Bara typerna (HttpRequest, HttpResponse) utan `native-net`.
+ymer-net = { path = "../ymer-net", default-features = false }
+bevy_ecs = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+ron = { workspace = true }
+log = { workspace = true }
+image = { workspace = true }
+serde_json = { workspace = true }
+# E-17: `mods_digest` (SHA-256 över aktiva mods).
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

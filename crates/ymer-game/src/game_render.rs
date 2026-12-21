@@ -7,14 +7,14 @@
 
 use bevy_ecs::system::RunSystemOnce;
 use ymer_core::{AssetSource, BUILTIN_CUBE, BUILTIN_PLANE, BUILTIN_QUAD, propagate_transforms};
-use ymer_render::Assets;
-use ymer_render::ymer_gfx::{Backend, primitives};
+use ymer_gfx::Assets;
+use ymer_gfx::{Backend, primitives};
 use ymer_render_soft::{SoftRenderer, TextureFilter};
 use ymer_ui::{FontAtlas, Rect, State, TextMeasure};
 
+use crate::font::ui_font_bytes;
 use crate::game_runtime::GameRuntime;
 use crate::manifest;
-use crate::presentation::ui_font_bytes;
 use crate::ui_backend::UiBackend;
 
 impl GameRuntime {
@@ -40,7 +40,8 @@ impl GameRuntime {
         if let Err(err) = self.world_mut().run_system_once(propagate_transforms) {
             log::error!("render_image: could not update transforms: {err}");
         }
-        let mut list = crate::build_render_list_sized(self.world_mut(), width, height, &assets);
+        let mut list =
+            crate::render::build_render_list_sized(self.world_mut(), width, height, &assets);
         list.clear_color = self.manifest().clear_color;
 
         if let Some(document) = self.ui_document() {

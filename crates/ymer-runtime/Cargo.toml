@@ -11,9 +11,10 @@ default = []
 demo = []
 
 [dependencies]
+# Spelets kärna (GameRuntime m.m.) med skrivbordets funktioner: wasmtime, native nät, C-zstd.
+ymer-game = { workspace = true }
 ymer-core = { workspace = true }
 ymer-render = { workspace = true }
-ymer-render-soft = { workspace = true }
 ymer-scene = { workspace = true }
 ymer-ui = { workspace = true }
 ymer-mod = { workspace = true }

@@ -17,6 +17,9 @@
 
 use ymer_core::{Color, Mat4, MeshId, TextureId, Vec3};
 
+pub mod assets;
+pub use assets::{Assets, PngTextures};
+
 // ------------------------------------------------------------- meshdata
 
 /// En vertex, i det format varje backend får den.

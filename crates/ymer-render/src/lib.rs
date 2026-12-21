@@ -15,7 +15,10 @@ use ymer_gfx::Backend;
 // dra in wgpu för att få tag på en matris.
 pub use ymer_gfx::{self, DrawItem, MeshData, RenderList, Vertex};
 
-pub mod assets;
+/// Namnregistret ligger i `ymer-gfx` (det behövs utan wgpu); samma typ här.
+pub mod assets {
+    pub use ymer_gfx::assets::{Assets, PngTextures};
+}
 pub mod gltf_import;
 pub use assets::Assets;
 pub use gltf_import::{GltfAsset, GltfNode, import_gltf};
@@ -157,6 +160,12 @@ impl Backend for Renderer {
 
     fn size(&self) -> (u32, u32) {
         Renderer::size(self)
+    }
+}
+
+impl ymer_gfx::PngTextures for Renderer {
+    fn add_texture_from_png(&mut self, bytes: &[u8], label: &str) -> anyhow::Result<TextureId> {
+        Renderer::add_texture_from_png(self, bytes, label)
     }
 }
 

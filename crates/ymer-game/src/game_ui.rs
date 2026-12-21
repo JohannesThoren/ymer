@@ -21,7 +21,7 @@ use ymer_core::{AssetSource, ConsoleLog, LogLevel, Ui, UiAnchor};
 use ymer_ui::prelude::*;
 use ymer_ui::style::NineSlice;
 
-use crate::doc_host::DocumentView;
+use crate::doc::DocumentView;
 
 /// Schemaversionen i fältet `version`.
 pub const UI_SCHEMA_VERSION: u64 = 1;

@@ -6,7 +6,7 @@
 //! rows-blob, modulen skriver tillbaka värden och kommandon, runtimen tillämpar dem.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,8 +34,35 @@ use crate::game_ui::{
 };
 use crate::launch::LaunchArgs;
 use crate::manifest::{GameManifest, MANIFEST_FILE};
-use crate::net::{NativeNet, NetBackend, NetHub};
+use crate::net::{NetBackend, NetHub};
 use crate::storage::{MemoryStorage, Storage};
+
+/// Slumpgeneratorns tillstånd (splitmix64), delat mellan runtimen och värdens ögonblicksbild. En
+/// mutex i stället för `AtomicU64`: 3DS (ARMv6K) har inga 64-bitars atomics i std. Samma
+/// talföljd som förut.
+struct RngState(Mutex<u64>);
+
+impl RngState {
+    fn new(seed: u64) -> Self {
+        RngState(Mutex::new(seed))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn store(&self, seed: u64) {
+        *self.lock() = seed;
+    }
+
+    /// Som `AtomicU64::fetch_add` (med omslag): ger värdet före tillägget.
+    fn fetch_add(&self, delta: u64) -> u64 {
+        let mut state = self.lock();
+        let before = *state;
+        *state = before.wrapping_add(delta);
+        before
+    }
+}
 
 pub mod codec {
     //! `DynamicValue` <-> ABI-bytes (little-endian, fälten i deklarationsordning, utan utfyllnad).
@@ -410,7 +437,7 @@ struct FrameHost {
     time: f64,
     delta: f32,
     input: Input,
-    rng: Arc<AtomicU64>,
+    rng: Arc<RngState>,
     storage: SharedStorage,
     /// Prepended to every storage key: a mod module's keys live under `mod.<id>.`.
     key_prefix: Option<String>,
@@ -530,7 +557,7 @@ impl ScreenView {
         if !(size.x > 0.0 && size.y > 0.0) {
             return None;
         }
-        let (entity, camera, _) = crate::active_camera(world)?;
+        let (entity, camera, _) = crate::render::active_camera(world)?;
         let mut camera_world = ymer_core::Mat4::IDENTITY;
         let mut cursor = Some(entity);
         // Föräldrakedjan är cykelfri (E-9), gränsen är bara ett skydd.
@@ -682,7 +709,7 @@ impl HostApi for FrameHost {
     fn random_u32(&mut self) -> u32 {
         let state = self
             .rng
-            .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed)
+            .fetch_add(0x9E37_79B9_7F4A_7C15)
             .wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = state;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -929,7 +956,7 @@ pub struct GameRuntime {
     /// Wasm-motorn för spelmodulen och modmodulerna.
     engine: WasmEngine,
     manifest: GameManifest,
-    rng: Arc<AtomicU64>,
+    rng: Arc<RngState>,
     module: GameModule,
     registry: TypeRegistry,
     world: World,
@@ -1029,13 +1056,13 @@ impl GameRuntime {
         world.insert_resource(ConsoleLog::default());
 
         let net = Arc::new(Mutex::new(NetHub::new(
-            Box::new(NativeNet),
+            crate::net::default_backend(),
             manifest.net.clone(),
         )));
         let mut runtime = GameRuntime {
             engine,
             manifest,
-            rng: Arc::new(AtomicU64::new(DEFAULT_SEED)),
+            rng: Arc::new(RngState::new(DEFAULT_SEED)),
             module,
             registry,
             world,
@@ -1345,7 +1372,7 @@ impl GameRuntime {
 
     /// Sätter fröet för `random_u32`. Samma frö ger samma talföljd, så en körning kan spelas om.
     pub fn set_seed(&mut self, seed: u64) {
-        self.rng.store(seed, Ordering::Relaxed);
+        self.rng.store(seed);
     }
 
     pub fn world(&self) -> &World {
@@ -1407,7 +1434,7 @@ impl GameRuntime {
             .map_or(0, |d| d.as_secs());
         let focus = self
             .world
-            .get_resource::<crate::doc_host::DocumentFocus>()
+            .get_resource::<crate::doc::DocumentFocus>()
             .copied()
             .unwrap_or_default();
         let view = ScreenView::of(&mut self.world);

@@ -126,7 +126,10 @@ bildrutor (`askr-100.trace.zst`, skriven av `cargo test -p ymer-runtime
 `sdmc:/3ds/askr/` vinner vid körning. Posterna "askr: 100 steg" spelar upp
 inspelningen med `ymer_script::GameModule` på wasmi: modulens del av varje
 bildruta (alla system och UI:t; värdsvaren ur inspelningen), utan ECS,
-radbygge och rendering, och kräver samma utdata som wasmtime gav. Varje nytt hinder som löses för 3DS ska få ett fall
+radbygge och rendering, och kräver samma utdata som wasmtime gav. Posterna
+"askr: GameRuntime" kör hela steget med `ymer-game` (wasmi, utan native nät,
+minneslagring) och delar tiden i modul (anrop inklusive värdfunktioner) och
+motor (resten). Varje nytt hinder som löses för 3DS ska få ett fall
 här, så att regressioner syns på konsolen.
 
 Minnet: libctru delar appminnet (64 MB på en gammal 3DS) vid start, utan

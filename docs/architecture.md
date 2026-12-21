@@ -18,11 +18,12 @@
 |---|---|---|
 | `ymer-core` | Time, math, `Transform`, `Camera`, `Input`, hierarchy propagation, physics. Feature `engine` (default) is all of that; feature `guest` is the module helper code. | bevy_ecs, glam (only with `engine`) |
 | `ymer-scene` | Type registry, RON scenes, dynamic (module) component types | ymer-core, ron, serde_json |
-| `ymer-script` | Loads and runs game modules with wasmtime; host side of the ABI | wasmtime |
-| `ymer-runtime` | Window, game loop, ECS world, render list; `GameRuntime`; the `ymer-runner` binary | ymer-render, ymer-scene, ymer-ui, ymer-mod, ymer-pak, ymer-script (native only) |
+| `ymer-script` | Loads and runs game modules with wasmtime or wasmi; host side of the ABI; recording and replay (`trace`) | wasmtime and/or wasmi (features) |
+| `ymer-game` | `GameRuntime` without window, GPU or native network: ECS world, scene loading, module ABI, systems, the module's UI tree, `build_render_list`, `render_image`, storage, mods, `NetHub`. Builds for the desktop and for the 3DS. Features `wasmtime`, `wasmi`, `native-net` (otherwise `UnsupportedNet`), `native-zstd` | ymer-script, ymer-scene, ymer-ui, ymer-mod, ymer-pak, ymer-gfx, ymer-render-soft |
+| `ymer-runtime` | Window, game loop, the `ymer-runner` binary; re-exports `ymer-game`'s modules under its old paths (`ymer_runtime::game_runtime::GameRuntime` ...) | ymer-game (all desktop features), ymer-render, winit |
 | `ymer-editor` | `Project`, the `ymer` CLI, export | ymer-runtime (only the `GameManifest` type), ymer-scene, ymer-pak |
-| `ymer-render` | wgpu device, render targets, meshes, textures, pipelines, asset registry, glTF import | wgpu, winit |
-| `ymer-gfx` | Renderer vocabulary: vertices, meshes, `RenderList`, the `Backend` trait | |
+| `ymer-render` | wgpu device, render targets, meshes, textures, pipelines, glTF import | wgpu, winit |
+| `ymer-gfx` | Renderer vocabulary: vertices, meshes, `RenderList`, the `Backend` trait, the asset name registry `Assets` | |
 | `ymer-render-soft` | CPU renderer for a `RenderList` | |
 | `ymer-pica` | PICA200 data conversions (pure arithmetic, testable on a desktop) | |
 | `ymer-ui` | Retained-mode UI as data; depends on nothing else in Ymer | |
@@ -209,8 +210,9 @@ a raw pointer in the store data and all the aliasing problems that follow. The
 command buffer gives the same semantics as bevy's `Commands` without `unsafe`.
 The byte layout is in [abi.md](abi.md).
 
-The wasm engine sits behind a small trait (`engine::Guest` in `ymer-script`) so
-it can be replaced; wasmtime is the only implementation. Calls run with a fuel
+The wasm engine sits behind a small trait (`engine::Guest` in `ymer-script`) with
+two implementations, wasmtime and wasmi, sharing their host functions (see
+[abi.md](abi.md), "Engines"). Calls run with a fuel
 limit and a memory limit (defaults: 1,000,000,000 fuel per call, 256 MiB).
 
 ## Dependencies and versions

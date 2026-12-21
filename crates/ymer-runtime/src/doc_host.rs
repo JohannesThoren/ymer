@@ -61,25 +61,9 @@ impl DocumentView for WithConsole<'_> {
     }
 }
 
-/// Vad spelet implementerar.
-pub trait DocumentView {
-    /// Dokumentet att visa den här framen, eller `None` när inget gränssnitt är uppe.
-    fn document(&mut self, world: &mut World) -> Option<Document>;
-    /// Klick och andra händelser från dokumentet som `document` just gav.
-    fn handle(&mut self, world: &mut World, events: &Events);
-    /// Vyns storlek i logiska punkter, innan `document` anropas den här framen. Vyer som
-    /// bygger sitt träd efter fönstrets storlek (spelmodulens UI) läser den; standard gör inget.
-    fn viewport(&mut self, _viewport: Rect) {}
-}
-
-/// Ligger i världen medan en [`DocumentView`] används.
-#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DocumentFocus {
-    /// Pekaren är över gränssnittet – spelet ska ignorera musklick.
-    pub pointer_over: bool,
-    /// Ett textfält har tangentbordsfokus: spelet ska inte tolka tangenter som rörelse.
-    pub keyboard_captured: bool,
-}
+// `DocumentView` och `DocumentFocus` bor i `ymer-game` (spelets UI-vy och fokus behövs utan
+// fönster); samma typer här.
+pub use ymer_game::doc::{DocumentFocus, DocumentView};
 
 /// Pekaren för den här framen ur `Input`, omräknad från pixlar till logiska punkter.
 pub fn pointer_from_input(input: &Input, scale: f32) -> Pointer {

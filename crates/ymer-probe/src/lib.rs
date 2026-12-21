@@ -140,6 +140,14 @@ pub fn cases() -> Vec<Case> {
             run: steps_eager,
         },
         Case {
+            name: "askr: GameRuntime laddar",
+            run: runtime_load,
+        },
+        Case {
+            name: "askr: GameRuntime 30 steg",
+            run: runtime_steps,
+        },
+        Case {
             name: "pak: zstd (ren Rust)",
             run: pak_zstd_pure,
         },
@@ -543,6 +551,117 @@ fn steps_lazy(files: &dyn Files) -> Result<Report> {
 
 fn steps_eager(files: &dyn Files) -> Result<Report> {
     steps(files, ymer_script::WasmEngine::Wasmi)
+}
+
+/// `game.pak` med startscenen bytt till rummet (`scenes/run.scene`), som Askrs e2e.
+struct RunFirst(ymer_pak::PakArchive);
+
+impl ymer_core::AssetSource for RunFirst {
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        let bytes = ymer_core::AssetSource::read(&self.0, path)?;
+        if path == "game.ron" {
+            return Ok(String::from_utf8_lossy(&bytes)
+                .replace("scenes/menu.scene", "scenes/run.scene")
+                .into_bytes());
+        }
+        Ok(bytes)
+    }
+    fn list(&self, prefix: &str, extension: &str) -> Vec<String> {
+        ymer_core::AssetSource::list(&self.0, prefix, extension)
+    }
+}
+
+/// Hela `GameRuntime` (ymer-game) med wasmi lat översättning, Askr i rummet med seed 11.
+fn askr_runtime(files: &dyn Files) -> Result<Option<ymer_game::game_runtime::GameRuntime>> {
+    let Some(bytes) = files.game_pak() else {
+        return Ok(None);
+    };
+    let pak = ymer_pak::PakArchive::from_bytes(bytes)?;
+    let mut rt = ymer_game::game_runtime::GameRuntime::load_with_engine(
+        std::sync::Arc::new(RunFirst(pak)),
+        &[],
+        ymer_script::WasmEngine::WasmiLazy,
+    )?;
+    let mut launch = ymer_game::launch::LaunchArgs::default();
+    launch.set("seed", "11")?;
+    rt.set_launch_args(launch);
+    rt.set_seed(11);
+    Ok(Some(rt))
+}
+
+fn entity_count(rt: &mut ymer_game::game_runtime::GameRuntime) -> usize {
+    let world = rt.world_mut();
+    world.query::<()>().iter(world).count()
+}
+
+fn runtime_load(files: &dyn Files) -> Result<Report> {
+    let Some(mut rt) = askr_runtime(files)? else {
+        return Ok(Report::skip("game.pak saknas"));
+    };
+    let systems = rt.module().description().systems.len();
+    let fuel = rt.module().fuel_spent();
+    let entities = entity_count(&mut rt);
+    Ok(Report {
+        fuel: Some(fuel),
+        ..Report::pass(format!("run.scene: {entities} ent, {systems} system"))
+    })
+}
+
+const RUNTIME_STEPS: usize = 30;
+
+/// Hela steget (ECS, rader, modulens system, kommandon, UI, kollision), inte bara modulens del:
+/// tid per steg, varav i modulen (anrop inklusive värdfunktioner) och i motorn (resten).
+fn runtime_steps(files: &dyn Files) -> Result<Report> {
+    let Some(mut rt) = askr_runtime(files)? else {
+        return Ok(Report::skip("game.pak saknas"));
+    };
+    rt.world_mut()
+        .resource_mut::<ymer_core::Input>()
+        .press("KeyD");
+    let mut total = Vec::new();
+    let mut module = Vec::new();
+    let mut fuel = Vec::new();
+    for frame in 0..RUNTIME_STEPS {
+        let m0 = rt.module().module_time();
+        let f0 = rt.module().fuel_spent();
+        let start = std::time::Instant::now();
+        rt.step(1.0 / 60.0)
+            .with_context(|| format!("bildruta {frame}"))?;
+        total.push(start.elapsed().as_secs_f64() * 1000.0);
+        module.push((rt.module().module_time() - m0).as_secs_f64() * 1000.0);
+        fuel.push(rt.module().fuel_spent() - f0);
+        rt.world_mut()
+            .resource_mut::<ymer_core::Input>()
+            .end_frame();
+    }
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+    let half = RUNTIME_STEPS / 2;
+    let engine: Vec<f64> = total.iter().zip(&module).map(|(t, m)| t - m).collect();
+    let max = total.iter().copied().fold(0.0, f64::max);
+    let fuel_tail = fuel[half..].iter().sum::<u64>() / (RUNTIME_STEPS - half) as u64;
+    let systems = rt.module().description().systems.len();
+    let entities = entity_count(&mut rt);
+    Ok(Report {
+        fuel: Some(fuel.iter().sum()),
+        extra: vec![
+            format!(
+                "  ms/steg medel {:.1} max {max:.1} andra halvan {:.1}",
+                mean(&total),
+                mean(&total[half..])
+            ),
+            format!(
+                "  andra halvan: modul {:.1} ms, motor {:.1} ms",
+                mean(&module[half..]),
+                mean(&engine[half..])
+            ),
+            format!("  bransle/steg andra halvan {fuel_tail}"),
+            format!("  {entities} entiteter, {systems} system"),
+        ],
+        ..Report::pass(format!(
+            "{RUNTIME_STEPS} steg, medel {:.1} ms",
+            mean(&total)
+        ))
+    })
 }
 
 /// En zstd-ram skriven av C-zstd på skrivbordet (se testet `zstd_fixture_is_current`).

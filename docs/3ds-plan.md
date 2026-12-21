@@ -83,6 +83,61 @@ och ger ms per steg direkt i stället för ur instruktionstakten.
 Den tidigare påbörjade kraten `p0-bench` behövs inte: testbänken och `ymer-probe` gör samma sak
 och körs på både skrivbord och konsol. Den finns inte i trädet och tas inte fram igen.
 
+## Mål och P5-underlag: var bildrutan går (2026-12-21)
+
+**Mål (Johannes, 2026-12-21): simuleringen går i 20 Hz på gamla 3DS**, alltså högst 50 ms per
+steg; ritningen interpoleras mellan stegen. 30 Hz (33 ms) är sträckmål, 15 Hz (67 ms) är
+reserv. För modulen betyder det **från ca 4,0 M till ca 1,2 M wasmi-bränsle per steg** (3DS
+gör ca 24 M bränsle/s i Askrs stationära läge), och då ryms ingen motortid; motorns del
+(ECS, rader, kommandon, kollision) mäts av testbänkens "askr: GameRuntime 30 steg" och måste
+också in under 50 ms.
+
+Uppmätt på gamla 3DS (iteration 2b, `adb2da6`): "askr: 100 steg" (bara modulen, inspelningen
+uppspelad med wasmi) **164 ms per bildruta i stationärt läge** (andra halvan; lazy och eager
+lika), medel 211–226 ms, första bildrutan 4,9–6,4 s (översättning och nivåbygge), 4,02 M
+bränsle per bildruta, alltså ca 24 M bränsle/s. Heap ca 50 MB (största block 51 648 kB),
+heap-topp 9,7 MB. Det är ca 6 steg/s: **3,3× över 20 Hz** för modulen ensam.
+
+Profil (PC, `cargo test -p ymer-runtime --release --test askr_profile -- --ignored
+--nocapture`): Askr i rummet (seed 11, tangent D), bildrutorna 50–99, per bildruta. Kolumnen
+wasmtime är ungefär wasm-instruktioner; wasmi-bränsle är 3DS-motorns mått.
+
+| System / anrop | wasm-instr (wasmtime) | andel | wasmi-bränsle | andel |
+|---|---:|---:|---:|---:|
+| `ymer_ui` (modulens UI-träd, varje bildruta) | 755 071 | 62,0 % | 3 040 290 | 75,7 % |
+| `player_feedback` | 174 030 | 14,3 % | 322 417 | 8,0 % |
+| `simulate` | 105 680 | 8,7 % | 186 504 | 4,6 % |
+| `hud` | 36 051 | 3,0 % | 76 670 | 1,9 % |
+| `bag_ui` | 23 177 | 1,9 % | 47 805 | 1,2 % |
+| `progress` | 21 669 | 1,8 % | 54 054 | 1,3 % |
+| `stream_rooms` | 18 120 | 1,5 % | 44 666 | 1,1 % |
+| 12 system till (`actions`, `net`, `net_send`, `check_run_over`, `camera_follow` ...) | 83 924 | 6,9 % | 243 253 | 6,1 % |
+| **summa** | **1 217 722** | | **4 015 659** | |
+
+Värdimporter per bildruta: `KeyDown` 7, `KeyPressed` 7, `MousePosition` 2, `MousePressed`,
+`SceneCurrent`, `TimeSeconds` 1 vardera (ca 19 anrop, ca 50 µs på 3DS; försumbart). Under
+de första 50 bildrutorna kostar `fill_rooms` 0,4 M instr per bildruta (nivåbygget).
+
+Entiteter efter 100 bildrutor (2 495):
+
+| Antal | Arketyp (komponenter) | Vad |
+|---:|---|---|
+| 2 457 | `Sprite`, `Transform` | Golv- och väggrutor: `floor` 1 372, `wall` 442, `floor_d` 264, `floor_b` 217 ... |
+| 15 | `Health`, `HomeCell`, `Monster`, `MonsterKind`, `NetEntity`, `Sprite`, `Transform` | Monster |
+| 9 | `Room`, `Transform` | Rum |
+| 5 | `Layer`, `Sprite`, `Transform` | Spelarens lager (mantel, händer, ben ...) |
+| 2 + 1 | `Chest` / `Merchant`, `Sprite`, `Transform` | Kistor, handlare |
+| 1 + 1 + 3 | spelaren, kameran, `Run`; tre `Ui`-skärmar (HUD, väska, butik) | |
+
+**Vad det säger P5:** (1) `ymer_ui` är tre fjärdedelar av modulen på wasmi. Att bygga och
+serialisera UI-trädet bara när något ändrats (eller i 4–5 Hz för HUD-siffror) tar modulen från
+ca 4,0 M till ca 1,0 M bränsle per steg, nästan hela vägen till målet; `player_feedback` och
+`simulate` står för resten. (2) 98 % av entiteterna är golv- och väggrutor (2 457). De kostar
+inget i modulen men all motortid som räknar transformer, bygger `RenderList` och sorterar
+sprites; ett rutlager (E-16 `TileLayer`, som mätningen 2026-12-09 sköt upp "tills 3DS") eller
+att bara strömma in rummen nära spelaren är det som minskar motortiden. Hur stor motortiden är
+på 3DS visar "askr: GameRuntime 30 steg" (iteration 3).
+
 ## Faser
 
 | Fas | Innehåll | Utgång | Tid |
@@ -92,7 +147,7 @@ och körs på både skrivbord och konsol. Den finns inte i trädet och tas inte 
 | P2 Plattformslager | Indata (HID: knappar, cirkelplatta, tryckskärm som pekare E-14), lagring på SD-kortet (`storage`), tid, `platform() = "3ds"`, nätverk: `net_*`/`http_*` över `soc` (E-11/E-12); HTTPS mot kontoservern kräver TLS på 3DS (se beslut 3). | Alla `GameRuntime`-anrop har en 3DS-implementation eller ett tydligt `unsupported` | 14 h |
 | P3 Rendering | `RenderList` → `Citro3dBackend`: sprites som quads (unlit, E-32), UI-lista, scissor för letterbox (E-34), två skärmar (`Ui.screen`, E-35), textatlas för text. Sprite-batching: en draw per textur. Texturbudget 6 MB: atlaser i tvåpotenser. | Askrs provrum ritas på övre skärmen, väska/meny på undre | 20 h |
 | P4 Grafik G4 | 20 px per ruta i `assets/platform/3ds/art/` (E-35): nedskalad ur 64 px och efterputsad för hand; UI-bilder halverade (slots ca 24 px, ikoner 16 px, text 10 pt). Vy 20 × 12 rutor (400×240, 20 px), nästan PC:ns 20 × 11,25. Färgdjup: RGBA5551/RGB565 där alfa inte behövs (halverar minnet). | Bildark i provrum, texturminne under budget | 12 h |
-| P5 Prestanda | Mät med P0:s budget: entitetstak per rum (strömma färre rum), 30 Hz-steg, färre per-bildruta-frågor (E-33 finns), egen HUD-lätt-variant. | Spelbar bildfrekvens (mål 30 fps) på riktig 3DS | 12 h |
+| P5 Prestanda | Se "Mål och P5-underlag": UI-trädet bara vid ändring (75 % av modulen), rutlager eller färre strömmade rum (98 % av entiteterna är rutor), sedan `player_feedback`/`simulate`; färre per-bildruta-frågor (E-33 finns). | Simulering i 20 Hz (högst 50 ms/steg, ritning interpolerad) på gamla 3DS; 30 Hz sträckmål, 15 Hz reserv | 12 h |
 | P6 Paketering | `.3dsx` (och `.cia` senare), `game.pak` i `romfs` eller på SD, ikon/banner. `cargo 3ds`-bygge i CI-liknande skript. | En fil att lägga på SD-kortet | 6 h |
 | P7 Hårdvarutest | Johannes filmar; checklista: start, rum, strid, väska, handlare, spara, ladda, konto (om nät). | Rapport med fynd | 8 h |
 

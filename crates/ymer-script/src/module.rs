@@ -143,6 +143,8 @@ pub struct GameModule {
     description: Description,
     /// Pågående inspelning (se [`crate::trace`]).
     trace: Option<SharedTrace>,
+    /// Tid i modulens anrop (inklusive värdfunktionerna de anropar) sedan laddningen.
+    busy: std::time::Duration,
 }
 
 impl GameModule {
@@ -183,6 +185,7 @@ impl GameModule {
             guest,
             description,
             trace: None,
+            busy: std::time::Duration::ZERO,
         })
     }
 
@@ -238,6 +241,12 @@ impl GameModule {
         self.guest.fuel_spent()
     }
 
+    /// Tid i modulens anrop (system, UI, `ymer_spawned`, med värdfunktionerna de anropar) sedan
+    /// laddningen. Resten av en bildruta är motorns (ECS, rader, kommandon, rendering).
+    pub fn module_time(&self) -> std::time::Duration {
+        self.busy
+    }
+
     /// Hämtar och tömmer loggmeddelanden som modulen skickat via `ymer.log`.
     pub fn take_logs(&mut self) -> Vec<LogMessage> {
         self.guest.take_logs()
@@ -255,7 +264,9 @@ impl GameModule {
             return Ok(());
         }
         self.record(|t| t.spawned(token, entity));
+        let start = std::time::Instant::now();
         let result = self.guest.spawned(token, entity);
+        self.busy += start.elapsed();
         self.record(|t| t.result(result.as_ref().ok().map(|()| &[][..])));
         result
     }
@@ -273,7 +284,9 @@ impl GameModule {
             return Ok(None);
         }
         self.record(|t| t.ui(dt, input));
+        let start = std::time::Instant::now();
         let result = self.run_ui_inner(dt, input);
+        self.busy += start.elapsed();
         self.record(|t| t.result(result.as_ref().ok().map(Vec::as_slice)));
         result.map(Some)
     }
@@ -304,7 +317,9 @@ impl GameModule {
     /// Som [`GameModule::run_system`], men ger utdata-blobben otolkad.
     pub(crate) fn run_system_raw(&mut self, id: u32, dt: f32, rows: &[u8]) -> Result<Vec<u8>> {
         self.record(|t| t.system(id, dt, rows));
+        let start = std::time::Instant::now();
         let result = self.run_system_inner(id, dt, rows);
+        self.busy += start.elapsed();
         self.record(|t| t.result(result.as_ref().ok().map(Vec::as_slice)));
         result
     }

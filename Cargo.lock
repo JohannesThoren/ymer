@@ -5058,11 +5058,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "ymer-game"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bevy_ecs",
+ "image",
+ "log",
+ "ron",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "ymer-core",
+ "ymer-gfx",
+ "ymer-mod",
+ "ymer-net",
+ "ymer-pak",
+ "ymer-render-soft",
+ "ymer-scene",
+ "ymer-script",
+ "ymer-ui",
+]
+
+[[package]]
 name = "ymer-gfx"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytemuck",
+ "log",
  "ymer-core",
 ]
 
@@ -5118,6 +5143,7 @@ dependencies = [
  "bevy_ecs",
  "wasmi",
  "ymer-core",
+ "ymer-game",
  "ymer-mod",
  "ymer-pak",
  "ymer-scene",
@@ -5180,11 +5206,11 @@ dependencies = [
  "wgpu",
  "winit",
  "ymer-core",
+ "ymer-game",
  "ymer-mod",
  "ymer-net",
  "ymer-pak",
  "ymer-render",
- "ymer-render-soft",
  "ymer-scene",
  "ymer-script",
  "ymer-ui",

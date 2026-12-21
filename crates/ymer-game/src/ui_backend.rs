@@ -18,8 +18,8 @@
 //! rullad lista får sin UV trimmad och ser rätt ut.
 
 use ymer_core::{Mat4, MeshId, TextureId, Vec3};
-use ymer_render::ymer_gfx::Backend;
-use ymer_render::{Assets, DrawItem};
+use ymer_gfx::Backend;
+use ymer_gfx::{Assets, DrawItem};
 use ymer_ui::{Command, DrawList, FontAtlas};
 
 /// En rektangel från logiska punkter till målets pixlar.

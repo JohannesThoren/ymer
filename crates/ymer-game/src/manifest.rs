@@ -80,22 +80,13 @@ pub enum TextureFilter {
     Nearest,
 }
 
-impl From<TextureFilter> for ymer_render::TextureFilter {
-    fn from(filter: TextureFilter) -> Self {
-        match filter {
-            TextureFilter::Linear => Self::Linear,
-            TextureFilter::Nearest => Self::Nearest,
-        }
-    }
-}
-
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
 /// Samma bakgrund som renderarna har utan manifest.
 fn default_clear_color() -> Color {
-    ymer_render::RenderList::default().clear_color
+    ymer_gfx::RenderList::default().clear_color
 }
 
 fn is_default_clear_color(color: &Color) -> bool {

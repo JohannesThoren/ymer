@@ -174,6 +174,53 @@ enum H {
     ModsSetEnabled,
 }
 
+/// Alla importer i strömmens ordning (för namnen i [`ReplaySummary::host_calls`]).
+const ALL_H: [H; 43] = [
+    H::TimeSeconds,
+    H::DeltaSeconds,
+    H::RandomU32,
+    H::KeyDown,
+    H::KeyPressed,
+    H::MousePosition,
+    H::MouseDown,
+    H::MousePressed,
+    H::MouseWheel,
+    H::UiHasPointer,
+    H::ScreenToWorld,
+    H::TextInput,
+    H::SceneLoad,
+    H::SceneSave,
+    H::SceneSpawn,
+    H::SceneCurrent,
+    H::StorageRead,
+    H::StorageWrite,
+    H::StorageRemove,
+    H::TextureId,
+    H::AssetRead,
+    H::AssetExists,
+    H::AssetList,
+    H::LaunchArg,
+    H::UnixSeconds,
+    H::Platform,
+    H::NetConnect,
+    H::NetState,
+    H::NetSend,
+    H::NetPeek,
+    H::NetPop,
+    H::NetClose,
+    H::HttpStart,
+    H::HttpPeek,
+    H::HttpTake,
+    H::HttpCancel,
+    H::ColliderCount,
+    H::OverlapAabb,
+    H::Raycast,
+    H::MoveAabb,
+    H::ModsList,
+    H::ModsDigest,
+    H::ModsSetEnabled,
+];
+
 fn fault_code(f: StorageFault) -> u8 {
     match f {
         StorageFault::InvalidKey => 1,
@@ -510,6 +557,8 @@ struct Cursor {
     pos: usize,
     /// Första avvikelsen: modulen frågade något annat än inspelningen.
     diverged: Option<String>,
+    /// Värdsvar per import (index = importens nummer).
+    host_counts: [u64; 64],
 }
 
 impl Cursor {
@@ -588,13 +637,14 @@ impl ReplayHost {
         }
         let at = c.pos;
         match (c.u8(), c.u8()) {
-            (Some(R_HOST), Some(tag)) if tag == h as u8 => match read(&mut c) {
-                Some(v) => Some(v),
-                None => {
+            (Some(R_HOST), Some(tag)) if tag == h as u8 => {
+                c.host_counts[usize::from(tag) % 64] += 1;
+                let value = read(&mut c);
+                if value.is_none() {
                     c.diverge(format!("värdsvaret {h:?} vid {at} är trasigt"));
-                    None
                 }
-            },
+                value
+            }
             (kind, tag) => {
                 c.pos = at;
                 c.diverge(format!(
@@ -803,9 +853,22 @@ pub struct ReplayFrame {
     pub calls: u32,
 }
 
+/// Kostnaden för ett slags anrop in i modulen under en uppspelning.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CallStats {
+    pub count: u64,
+    /// Bränsle (motorns mått på instruktioner), inklusive värdfunktionernas kopieringsavgifter.
+    pub fuel: u64,
+    pub ms: f64,
+}
+
 /// Sammanfattningen av en uppspelning.
 #[derive(Clone, Debug, Default)]
 pub struct ReplaySummary {
+    /// Per anropat system (namnet ur modulens beskrivning), `ymer_ui` och `ymer_spawned`.
+    pub per_call: std::collections::BTreeMap<String, CallStats>,
+    /// Antal svar per värdimport (`RandomU32`, `OverlapAabb` ...), för hela uppspelningen.
+    pub host_calls: std::collections::BTreeMap<String, u64>,
     pub frames: Vec<ReplayFrame>,
     /// Anrop vars utdata skilde sig från inspelningens (ska vara 0).
     pub mismatches: u32,
@@ -829,6 +892,7 @@ pub fn replay(
         data: Arc::new(trace),
         pos: MAGIC.len(),
         diverged: None,
+        host_counts: [0; 64],
     }));
     module.set_host(Box::new(ReplayHost {
         cursor: cursor.clone(),
@@ -900,6 +964,17 @@ pub fn replay(
         };
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         let fuel_now = module.fuel_spent();
+        let key = match &call {
+            Call::System { id, .. } => module
+                .description()
+                .system(*id)
+                .map_or_else(|| call.name(), |sys| sys.name.clone()),
+            other => other.name(),
+        };
+        let stats = summary.per_call.entry(key).or_default();
+        stats.count += 1;
+        stats.fuel += fuel_now.saturating_sub(fuel_at);
+        stats.ms += ms;
         let frame = current.get_or_insert_with(ReplayFrame::default);
         frame.ms += ms;
         frame.fuel += fuel_now.saturating_sub(fuel_at);
@@ -935,6 +1010,13 @@ pub fn replay(
     if let Some(done) = current.take() {
         on_frame(&done);
         summary.frames.push(done);
+    }
+    let counts = lock_cursor(&cursor).host_counts;
+    for h in ALL_H {
+        let n = counts[h as usize];
+        if n > 0 {
+            summary.host_calls.insert(format!("{h:?}"), n);
+        }
     }
     Ok(summary)
 }

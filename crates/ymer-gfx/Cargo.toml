@@ -10,3 +10,4 @@ description = "Renderarens ordförråd, utan renderare. Det enda både wgpu-back
 ymer-core = { workspace = true }
 bytemuck = { workspace = true }
 anyhow = { workspace = true }
+log = { workspace = true }

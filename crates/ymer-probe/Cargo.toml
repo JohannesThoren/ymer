@@ -19,6 +19,8 @@ anyhow = { workspace = true }
 wasmi = { workspace = true }
 # GameModule med wasmi-motorn och uppspelning av inspelade bildrutor (ymer_script::trace).
 ymer-script = { path = "../ymer-script", default-features = false, features = ["wasmi"] }
+# Hela GameRuntime utan fönster, GPU och native nät (3DS-konfigurationen).
+ymer-game = { path = "../ymer-game", default-features = false, features = ["wasmi"] }
 
 [dev-dependencies]
 zstd = { workspace = true }

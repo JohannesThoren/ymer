@@ -53,11 +53,14 @@ pub trait NetBackend: Send {
 // ---------------------------------------------------------------- native
 
 /// The real network over `ymer-net`: `WsClient` and `ymer_net::http` (a thread each).
-/// `wss` and `https` need `ymer-net`'s `tls` feature.
+/// `wss` and `https` need `ymer-net`'s `tls` feature. Only with the `native-net` feature.
+#[cfg(feature = "native-net")]
 pub struct NativeNet;
 
+#[cfg(feature = "native-net")]
 struct NativeConnection(ymer_net::WsClient);
 
+#[cfg(feature = "native-net")]
 impl NetConnection for NativeConnection {
     fn send(&mut self, frame: Vec<u8>) {
         self.0.send(frame);
@@ -79,14 +82,17 @@ impl NetConnection for NativeConnection {
     }
 }
 
+#[cfg(feature = "native-net")]
 struct NativeRequest(ymer_net::http::Pending);
 
+#[cfg(feature = "native-net")]
 impl HttpPending for NativeRequest {
     fn poll(&mut self) -> Option<Result<HttpResponse, String>> {
         self.0.poll().map(|r| r.map_err(|e| e.0))
     }
 }
 
+#[cfg(feature = "native-net")]
 impl NetBackend for NativeNet {
     fn connect(&mut self, url: &str) -> Box<dyn NetConnection> {
         Box::new(NativeConnection(ymer_net::WsClient::connect(url)))
@@ -94,6 +100,54 @@ impl NetBackend for NativeNet {
     fn http(&mut self, request: HttpRequest) -> Box<dyn HttpPending> {
         Box::new(NativeRequest(ymer_net::http::send(request)))
     }
+}
+
+// ------------------------------------------------------------ unsupported
+
+/// The network on a platform without one in the engine (3DS for now; the `native-net` feature is
+/// off). The ABI is unchanged: `net_connect` gives a handle whose state becomes `NET_ERROR`, and
+/// `http_poll` reports a failed request (-7), each with the reason "stöds inte" in the log.
+pub struct UnsupportedNet;
+
+const UNSUPPORTED: &str = "nätverk stöds inte på den här plattformen";
+
+struct UnsupportedConnection(bool);
+
+impl NetConnection for UnsupportedConnection {
+    fn send(&mut self, _frame: Vec<u8>) {}
+    fn poll(&mut self) -> Vec<NetEvent> {
+        if std::mem::replace(&mut self.0, true) {
+            Vec::new()
+        } else {
+            vec![NetEvent::Error(UNSUPPORTED.into())]
+        }
+    }
+    fn close(&mut self) {}
+}
+
+struct UnsupportedRequest(bool);
+
+impl HttpPending for UnsupportedRequest {
+    fn poll(&mut self) -> Option<Result<HttpResponse, String>> {
+        (!std::mem::replace(&mut self.0, true)).then(|| Err(UNSUPPORTED.into()))
+    }
+}
+
+impl NetBackend for UnsupportedNet {
+    fn connect(&mut self, _url: &str) -> Box<dyn NetConnection> {
+        Box::new(UnsupportedConnection(false))
+    }
+    fn http(&mut self, _request: HttpRequest) -> Box<dyn HttpPending> {
+        Box::new(UnsupportedRequest(false))
+    }
+}
+
+/// The platform's network: [`NativeNet`] with `native-net`, otherwise [`UnsupportedNet`].
+pub fn default_backend() -> Box<dyn NetBackend> {
+    #[cfg(feature = "native-net")]
+    return Box::new(NativeNet);
+    #[cfg(not(feature = "native-net"))]
+    return Box::new(UnsupportedNet);
 }
 
 // ---------------------------------------------------------------- loopback

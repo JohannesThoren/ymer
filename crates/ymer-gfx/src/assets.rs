@@ -4,13 +4,23 @@
 //! Det här är skillnaden mot milstolpe 2, där `MeshInstance` innehöll ett
 //! råindex i renderarens vektor. Index gick sönder så fort något laddades
 //! i annan ordning, och gick inte att förstå i en scenfil.
+//!
+//! Registret är bara namn till id och bor här (inte i wgpu-backenden), så att runtimen utan
+//! fönster (`ymer-game`, 3DS) kan bygga en `RenderList`. `ymer-render` återexporterar det.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use ymer_core::{AssetSource, BUILTIN_CUBE, BUILTIN_PLANE, BUILTIN_QUAD, MeshId, TextureId};
 
-use crate::{Renderer, primitives};
+use crate::{Backend, primitives};
+
+/// En backend som kan avkoda och ladda upp PNG själv (wgpu-backenden). Behövs av
+/// [`Assets::load_textures_from`] och [`Assets::load_textures`]; namnuppslagningen i övrigt
+/// fungerar med vilken backend som helst (eller ingen alls, för `Assets::default`).
+pub trait PngTextures: Backend {
+    fn add_texture_from_png(&mut self, bytes: &[u8], label: &str) -> anyhow::Result<TextureId>;
+}
 
 #[derive(Default)]
 pub struct Assets {
@@ -20,11 +30,11 @@ pub struct Assets {
 
 impl Assets {
     /// Registrerar de inbyggda meshar som alltid ska finnas.
-    pub fn new(renderer: &mut Renderer) -> Self {
+    pub fn new(renderer: &mut impl Backend) -> Self {
         let mut assets = Self::default();
-        let cube = renderer.add_mesh(&primitives::cube(1.0));
-        let plane = renderer.add_mesh(&primitives::plane(40.0));
-        let quad = renderer.add_mesh(&primitives::quad(1.0));
+        let cube = renderer.add_mesh(&primitives::cube(1.0), "cube");
+        let plane = renderer.add_mesh(&primitives::plane(40.0), "plane");
+        let quad = renderer.add_mesh(&primitives::quad(1.0), "quad");
         assets.meshes.insert(BUILTIN_CUBE.to_string(), cube);
         assets.meshes.insert(BUILTIN_PLANE.to_string(), plane);
         assets.meshes.insert(BUILTIN_QUAD.to_string(), quad);
@@ -69,7 +79,7 @@ impl Assets {
     /// oavsett om de kommer från disk eller ur ett arkiv.
     pub fn load_textures_from(
         &mut self,
-        renderer: &mut Renderer,
+        renderer: &mut impl PngTextures,
         source: &dyn AssetSource,
         prefix: &str,
     ) -> usize {
@@ -92,7 +102,12 @@ impl Assets {
 
     /// Laddar alla PNG-filer under `dir` och namnger dem efter sin sökväg
     /// relativt `root`, t.ex. `textures/tegel.png`.
-    pub fn load_textures(&mut self, renderer: &mut Renderer, root: &Path, dir: &Path) -> usize {
+    pub fn load_textures(
+        &mut self,
+        renderer: &mut impl PngTextures,
+        root: &Path,
+        dir: &Path,
+    ) -> usize {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return 0;
         };
