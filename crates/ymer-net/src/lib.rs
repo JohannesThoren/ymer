@@ -15,9 +15,9 @@ pub enum WsEvent {
     Error(String),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "client"))]
 mod native;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "client"))]
 pub use native::WsClient;
 
 #[cfg(target_arch = "wasm32")]

@@ -8,8 +8,8 @@ license-file.workspace = true
 # Generell WebSocket-klient: tråd på native, webbläsarens WebSocket på wasm.
 # Medvetet utan spelkunskap; meddelanden är råa bytes.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tungstenite = "0.30"
-ureq = { version = "2", default-features = false }
+tungstenite = { version = "0.30", optional = true }
+ureq = { version = "2", default-features = false, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
@@ -18,6 +18,10 @@ web-sys = { version = "0.3", features = ["WebSocket", "MessageEvent", "CloseEven
 js-sys = "0.3"
 
 [features]
+# Klienterna (WsClient, http::send). Utan den finns bara typerna (HttpRequest, HttpResponse,
+# WsEvent), för plattformar utan nät i motorn (3DS: ymer-game utan `native-net`).
+default = ["client"]
+client = ["dep:tungstenite", "dep:ureq"]
 # https/wss på native (på webben sköter webbläsaren det). Båda använder
 # rustls med ring (via ureq) och webpki-rötter; ymer-runtime slår på den.
-tls = ["ureq/tls", "tungstenite/rustls-tls-webpki-roots"]
+tls = ["client", "ureq?/tls", "tungstenite?/rustls-tls-webpki-roots"]
