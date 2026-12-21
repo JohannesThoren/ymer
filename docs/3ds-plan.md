@@ -19,6 +19,70 @@ Askr kostar ca 1 ms per bildruta på en snabb PC i release (E4b+HUD: 1,4–2 ms)
 ligger typiskt 100–300 gånger långsammare än en PC-JIT: det kan bli 100+ ms, alltså under 10 bilder
 per sekund. Planen börjar därför med en mätning, inte med portning.
 
+## Uppmätt på gamla 3DS (2026-12-21)
+
+Källa: `sdmc:/ymer-testbed.txt` från testbänken `ymer-testbed.3dsx` (`3ds/src/bin/ymer-testbed.rs`,
+fallen i `crates/ymer-probe`, bygge `72ddfa5`), körd av Johannes på hans gamla 3DS den
+2026-12-20. Alla fall PASS. wasmi 2.0.6 med bränsle påslaget; "bränsle" räknas här som
+wasm-instruktioner (wasmis kostnadsmodell, ungefär 1 per instruktion).
+
+| Fall | Tid | Bränsle / takt | Heap-topp | Anmärkning |
+|---|---|---|---|---|
+| wasmi-fib (fib(24)) | 266,7 ms | 1,65 M = 6,19 M instr/s | 9 kB | Ren tolkning, mest anrop och aritmetik |
+| wasmi-minnesloop (1 MiB skriv+summera) | 1 692,3 ms | 29,4 M = 17,35 M instr/s | 1 098 kB | Enkla load/store i loop |
+| wasmi-värdanrop (100 000 st) | 267,6 ms | 1,30 M = 4,86 M instr/s | 9 kB | **373 671 värdanrop/s** (ca 2,7 µs per anrop) |
+| askr: kompilera (eager) | 3 978,1 ms | – | 2 996 kB | `askr_module.wasm` 800 kB, 29 importer, 8 exporter |
+| askr: kompilera (lazy) | 556,5 ms | – | 1 799 kB | 7× snabbare start än eager |
+| askr: instansiera+describe | 4 090,2 ms | 4,14 M = 1,01 M instr/s | 5 353 kB | abi 1, describe 9 690 B, linjärt minne 1 216 kB; låg takt = kompilering under körning |
+| pak: zstd (ren Rust, ruzstd) | 1,6 ms | – | 48 kB | 67 B → 10 800 B |
+| pak: game.pak | 859,8 ms | – | 4 612 kB | 129 filer, 743 kB → 1 658 kB |
+| mod: trasigt .pak | 0,1 ms | – | 3 kB | Avvisas korrekt |
+| ecs: 2 500 entiteter (bevy_ecs, native) | 17,8 ms | – | 428 kB | 2 500 spawn + 2 frågor |
+| ui: layout (3 noder) | 0,1 ms | – | 5 kB | – |
+
+Ej uppmätt än på hårdvara: posterna "askr: 100 steg (lazy/eager)" (spelar upp en inspelning av
+Askrs första 100 bildrutor på wasmi, bygge `28471bf`) och minnesfallen "minne: största block"
+/ "minne: totalt ledigt" (P1 lägger till dem). Ingen Pulley-mätning.
+
+### Budget (preliminär)
+
+- **Askr-steget kostar ca 1,38 M wasm-instruktioner per bildruta** (wasmi-bränsle per steg,
+  uppmätt på PC över Askrs första bildrutor; modulens del: alla system och UI, utan ECS-värd
+  och rendering).
+- Tolktakten på 3DS för den sortens kod ligger mellan värdanropsfallet (4,9 M instr/s) och
+  fib (6,2 M instr/s); minnesloopen (17 M/s) är ett bästa fall som Askr inte liknar. Räkna
+  med **ca 6 M instr/s**.
+- Vid 30 Hz är budgeten 33 ms per bildruta, alltså **ca 0,2 M instr/bildruta** för hela
+  modulen, och då är ECS, radbygge och rendering inte medräknade.
+- 1,38 M / 0,2 M ≈ **7× över budget vid 30 Hz** (14× vid 60 Hz). Oförändrat blir Askr-steget
+  ca 220–280 ms, alltså **ca 4 steg per sekund**.
+- Start: lazy-kompilering (556 ms) i stället för eager (3,98 s). Instansiering + `describe`
+  tar ändå ca 4 s, för funktionerna kompileras när de först anropas.
+- Minne är inte flaskhalsen: högsta heap-topp hittills 5,4 MB (instansiering) och 4,6 MB
+  (game.pak) av ca 64 MB appminne.
+
+**Beslutspunkt (preliminär):** Askr går *inte* oförändrat på gamla 3DS. Det krävs ungefär en
+sjundedel av dagens arbete per bildruta vid 30 Hz: färre system per bildruta, lägre
+entitetstal per rum, E-33 (färre per-bildruta-frågor), en HUD-lätt variant och färre
+värdanrop (2,7 µs styck). Beslutet blir slutligt när "askr: 100 steg" har körts på konsolen
+och ger ms per steg direkt i stället för ur instruktionstakten.
+
+### P0: stängt och öppet
+
+| Punkt | Läge |
+|---|---|
+| Bygga `wasmi` för `armv6k-nintendo-3ds` | **Stängd.** Kör på hårdvara (testbänken). |
+| Syntetisk tolkmätning (fib, minnesloop) | **Stängd** på 3DS, plus värdanrop. PC-kolumnen för jämförelse saknas (se nedan). |
+| Askrs `askr_module.wasm` laddas och instansieras på 3DS | **Stängd.** Kompilering eager/lazy och instansiering+describe uppmätta. |
+| Valt wasm-läge | **Preliminärt stängd:** `wasmi`, lat kompilering (`WasmiLazy`). Pulley är inte mätt och skjuts upp; tas upp bara om wasmi inte räcker efter P5. |
+| Ett Askr-`step` på 3DS, mätt i ms | **Öppen.** "askr: 100 steg" byggt (`28471bf`) men inte kört på hårdvara. |
+| `step` med 2 500 entiteter | **Öppen.** Bara native ECS-fallet (17,8 ms) är mätt; inget wasm-steg med 2 500 entiteter. |
+| Minnesutrymme (största block, totalt ledigt) | **Öppen**, fallen läggs till av P1. |
+| Budget: max entiteter, steg per sekund | **Preliminär** (ovan, ur instruktionstakt). Slutlig efter "askr: 100 steg". |
+
+Den tidigare påbörjade kraten `p0-bench` behövs inte: testbänken och `ymer-probe` gör samma sak
+och körs på både skrivbord och konsol. Den finns inte i trädet och tas inte fram igen.
+
 ## Faser
 
 | Fas | Innehåll | Utgång | Tid |
@@ -37,7 +101,7 @@ Summa ca 95 h plus hårdvarutid.
 ## Beslut som behövs (förslag inom parentes)
 
 1. **Spelvy (beslutat 2026-12-19): 20 px per ruta, 20 × 12 rutor.** Risk: figurerna blir små (ca 20 px); avgörs av test på konsolen, fallback 24 px.
-2. **Wasm-motor:** avgörs av P0; `wasmi` är förstahandsval, Pulley andra.
+2. **Wasm-motor (preliminärt 2026-12-21): `wasmi` med lat kompilering.** Pulley är inte mätt; tas upp bara om wasmi inte räcker efter P5.
 3. **Konto på 3DS:** 3DS-TLS är begränsat. Förslag: konto och synk går via en liten HTTP-brygga
    (servern accepterar `http` på lokalt nät/bakom proxy) eller så är 3DS-versionen först offline med
    lokal sparfil. Flerspelare (E7) på 3DS är utanför första versionen.
