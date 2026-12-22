@@ -38,4 +38,6 @@ serde_json = { workspace = true }
 sha2 = "0.10"
 
 [dev-dependencies]
+# Spritebunten som 3DS ritar med (`tests/handheld.rs`).
+ymer-pica = { path = "../ymer-pica" }
 tempfile = "3"

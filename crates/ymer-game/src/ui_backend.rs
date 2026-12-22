@@ -44,6 +44,15 @@ fn scaled(rect: ymer_ui::Rect, scale: f32) -> ymer_ui::Rect {
     )
 }
 
+/// Kanterna på närmaste hela pixel. `Rect::EVERYTHING` lämnas som den är.
+fn whole(r: ymer_ui::Rect) -> ymer_ui::Rect {
+    if r == ymer_ui::Rect::EVERYTHING {
+        return r;
+    }
+    let (x, y) = (r.x.round(), r.y.round());
+    ymer_ui::Rect::new(x, y, r.right().round() - x, r.bottom().round() - y)
+}
+
 /// En textrad som ska bli glyfkvadrater.
 #[derive(Debug, Clone, Copy)]
 struct TextRun {
@@ -63,6 +72,23 @@ pub struct UiBackend {
     quad: MeshId,
     /// Rutan i atlasen som är helt vit.
     white: ymer_ui::Rect,
+    /// Minsta textstorlek i pixlar på en lågupplöst skärm; 0 är av. Se [`UiBackend::set_low_res`].
+    min_text_px: f32,
+}
+
+/// Atlasens textmått med samma minsta storlek som ritningen (se [`UiBackend::metrics`]).
+pub struct UiMetrics<'a> {
+    atlas: &'a FontAtlas,
+    min: f32,
+}
+
+impl ymer_ui::TextMeasure for UiMetrics<'_> {
+    fn measure(&self, text: &str, size: f32) -> ymer_ui::Vec2 {
+        self.atlas.measure(text, size.max(self.min))
+    }
+    fn ascent(&self, size: f32) -> f32 {
+        self.atlas.ascent(size.max(self.min))
+    }
 }
 
 impl UiBackend {
@@ -78,9 +104,25 @@ impl UiBackend {
             size,
             quad: assets.mesh(ymer_core::BUILTIN_QUAD),
             white,
+            min_text_px: 0.0,
         };
         backend.upload(renderer);
         backend
+    }
+
+    /// För en skärm med få pixlar (3DS): text ritas aldrig mindre än `min_text_px` pixlar, och
+    /// glyfer och rutor läggs på hela pixlar, så att närmaste granne inte tappar rader ur dem.
+    /// Layouten måste då mäta med [`UiBackend::metrics`].
+    pub fn set_low_res(&mut self, min_text_px: f32) {
+        self.min_text_px = min_text_px;
+    }
+
+    /// Textmåtten för en layout som ritas i skalan `scale`.
+    pub fn metrics(&self, scale: f32) -> UiMetrics<'_> {
+        UiMetrics {
+            atlas: &self.atlas,
+            min: self.min_text_px / scale,
+        }
     }
 
     pub fn atlas(&self) -> &FontAtlas {
@@ -190,7 +232,7 @@ impl UiBackend {
                         // den logiska. Rastrerar man 13 punkter och
                         // förstorar dubbelt blir texten suddig; ber man
                         // atlasen om 26 blir den skarp.
-                        size: *size * scale,
+                        size: (*size * scale).max(self.min_text_px),
                         color: *color,
                         clip,
                         align: *align,
@@ -278,6 +320,11 @@ impl UiBackend {
         uv: [f32; 4],
         clip: ymer_ui::Rect,
     ) -> Option<DrawItem> {
+        let (rect, clip) = if self.min_text_px > 0.0 {
+            (whole(rect), whole(clip))
+        } else {
+            (rect, clip)
+        };
         let visible = rect.intersect(clip);
         if visible.is_empty() {
             return None;

@@ -1,0 +1,30 @@
+; Platta rutor i skärmpixlar (`ymer_pica::sprites`): ingen ljussättning, färgen är redan sRGB.
+; Prova efter ändring: picasso -o /tmp/sprite.shbin assets/sprite.v.pica
+
+.fvec mvp[4]            ; ymer_pica::screen::Screen::ortho
+
+;   x = 0, y = 1, z = 1/255 (hörnfärgen kommer som 0..255)
+.constf k(0.0, 1.0, 0.0039215687, 0.0)
+
+.alias inpos v0
+.alias inuv  v1
+.alias incol v2
+
+.out outpos position
+.out outclr color
+.out outuv  texcoord0
+
+.proc main
+    ; Bara x och y ligger i bufferten.
+    mov r0.xy, inpos.xy
+    mov r0.zw, k.xxxy
+
+    dp4 outpos.x, mvp[0], r0
+    dp4 outpos.y, mvp[1], r0
+    dp4 outpos.z, mvp[2], r0
+    dp4 outpos.w, mvp[3], r0
+
+    mul outclr, k.zzzz, incol
+    mov outuv, inuv
+    end
+.end

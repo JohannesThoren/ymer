@@ -52,6 +52,12 @@ pub(crate) struct UiShared {
     pub module_anchor: Option<UiAnchor>,
     /// P5: skärmarna som `document` byggdes av; `None` när det måste byggas om.
     pub composed: Option<Vec<(Entity, Ui)>>,
+    /// E-35: den andra skärmens storlek i punkter; `None` på en enhet med en skärm.
+    pub second_viewport: Option<[f32; 2]>,
+    /// E-35: noderna med `screen: 1`, när det finns en andra skärm.
+    pub second: Option<Document>,
+    /// Räknas upp varje gång `document` och `second` byggs om.
+    pub revision: u64,
     /// E-30: tolkade `.ui`-filer per (sökväg, ankare); `None` är en fil som inte gick att
     /// läsa (felet är redan loggat). Läses en gång per körning.
     pub files: HashMap<(String, UiAnchor), Option<Vec<Node>>>,
@@ -332,6 +338,17 @@ impl Parser {
         if let Some(v) = f.take("offset") {
             let [x, y] = f.pair("offset", &v)?;
             style.offset = Vec2::new(f.number("offset", &x)?, f.number("offset", &y)?);
+        }
+        if let Some(v) = f.take("screen") {
+            ensure!(
+                depth == 1,
+                "{}: fältet \"screen\" gäller bara för toppnoder",
+                f.path
+            );
+            style.screen = match v.as_u64() {
+                Some(n @ 0..=1) => n as u8,
+                _ => bail!("{}: fältet \"screen\" ska vara 0 eller 1, fick {v}", f.path),
+            };
         }
         if let Some(v) = f.take("size") {
             let [w, h] = f.pair("size", &v)?;
@@ -735,12 +752,17 @@ pub(crate) fn compose_screens(world: &mut World, source: &dyn AssetSource, share
     // Stabil sortering: modulens implicita lager 0 före skärmar på samma lager som bara
     // finns i världen, annars i ritordning.
     layers.sort_by_key(|(layer, _)| *layer);
-    shared.document = if layers.is_empty() {
-        None
+    let any = !layers.is_empty();
+    let nodes = layers.into_iter().flat_map(|(_, nodes)| nodes);
+    shared.revision += 1;
+    if shared.second_viewport.is_some() {
+        let (second, main): (Vec<Node>, Vec<Node>) = nodes.partition(|n| n.style.screen == 1);
+        let document = |nodes: Vec<Node>| (!nodes.is_empty()).then(|| Document::new(root(nodes)));
+        shared.document = document(main);
+        shared.second = document(second);
     } else {
-        Some(Document::new(root(
-            layers.into_iter().flat_map(|(_, nodes)| nodes).collect(),
-        )))
-    };
+        shared.document = any.then(|| Document::new(root(nodes.collect())));
+        shared.second = None;
+    }
     shared.composed = Some(screens);
 }

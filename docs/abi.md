@@ -380,6 +380,9 @@ the clicks still works) `u32 change_count`, and per change the id and the new va
 `text_field` the player edited since the previous frame, each as `u32 len` and UTF-8 bytes. A
 field appears at most once (its latest value), in the order of its first edit. Last (additive) comes
 `u32 flags`: bit 0 means that the runtime still has the tree from the module's previous answer.
+Bit 1 (E-35) means that the device has a second screen, and its size follows as `f32 width`,
+`f32 height` in logical points (same `scale`); without a second screen the blob ends with `flags`.
+Guest side: `UiCtx::second_screen()`.
 
 **Output blob**: packed `(ptr << 32) | len` of UTF-8 JSON, freed with `dealloc` after reading.
 `len` 0 means no UI this frame. When bit 0 of `flags` was set, the module may answer with the single
@@ -415,6 +418,7 @@ unique.
 | `children` | panel, row, column | list of nodes |
 | `anchor` | all | `top_left`, `top_center`, `top_right`, `center_left`, `center`, `center_right`, `bottom_left`, `bottom_center`, `bottom_right` (only in a `stack` parent) |
 | `offset` | all | `[x, y]` points from the anchor |
+| `screen` | top nodes | 0 (default) or 1, the second screen (E-35). A device with one screen draws both on it. See "Platforms" |
 | `size` | all | `[w, h]`, each a number (points), `"auto"`, `"fill"` or `"50%"` |
 | `padding` | all | number, `[horizontal, vertical]` or `[left, top, right, bottom]` |
 | `gap`, `radius` | all | number >= 0 |
@@ -472,7 +476,7 @@ JSON from last time.
 | `scene_current` | `(out_ptr: u32, out_cap: u32) -> i32` | The loaded scene's path. See "Scenes". |
 | `launch_arg` | `(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32` | A launch argument's value. See "Launch arguments, wall clock and platform". |
 | `unix_seconds` | `() -> u64` | Wall clock: whole seconds since 1970-01-01 UTC, unlike `time_seconds` (game time). |
-| `platform` | `() -> u32` | 0 unknown, 1 native (window or headless), 2 web. |
+| `platform` | `() -> u32` | 0 unknown, 1 native (window or headless), 2 web, 3 Nintendo 3DS. |
 | `net_connect` | `(url_ptr: u32, url_len: u32) -> u32` | Open a WebSocket; a handle, 0 if refused. See "Network". |
 | `net_state` | `(handle: u32) -> u32` | 0 connecting, 1 open, 2 closed, 3 error. See "Network". |
 | `net_send` | `(handle: u32, ptr: u32, len: u32) -> i32` | Queue one binary frame. See "Network". |
@@ -614,6 +618,22 @@ fuel; a pointer range outside the module's memory traps.
 same `unix_seconds`. Use it for timestamps on saves, never for game logic that must replay
 (`time_seconds` and `random_u32` are reproducible, the wall clock is not). A host that does not
 know answers `0` to both.
+
+### Platforms
+
+E-35, additive. A game can carry its own version of a file for a platform, under the same name:
+`platform/<name>/<path>` is read before `<path>`. Because `ymer export` packs the project's
+directories one by one, the version may also be inside the top directory:
+`assets/platform/3ds/art/a.png` stands in for `assets/art/a.png`, and
+`scenes/platform/3ds/run.scene` for `scenes/run.scene` (if both forms exist, the first wins). The
+rule covers everything the runtime reads: `game.ron`, scenes, textures, `asset_read`,
+`asset_exists` and `asset_list` (which gives the plain names, once each, and no other platform's
+files). The only name today is `3ds`; native has none, so the plain files are the desktop's. Host
+side: `GameRuntime::load_for_platform`, `ymer_game::platform`.
+
+On a device with two screens (`GameRuntime::set_second_screen`) top UI nodes with `screen: 1` are
+drawn on the second one, which on the 3DS is also the touch screen: `mouse_position` is then in the
+second screen's pixels, and `ui_has_pointer` is always 1, so a tap never hits the world.
 
 A module may declare one linear memory, at most 4 tables of at most 100000 elements in total
 each, and is instantiated once; more is refused at load.

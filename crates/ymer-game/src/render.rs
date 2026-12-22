@@ -3,9 +3,10 @@
 
 use bevy_ecs::prelude::*;
 use ymer_core::{
-    Camera, Color, GlobalTransform, Mat4, MeshId, MeshInstance, TextureId, TileLayer, Vec3,
+    AssetSource, BUILTIN_CUBE, BUILTIN_PLANE, BUILTIN_QUAD, Camera, Color, GlobalTransform, Mat4,
+    MeshId, MeshInstance, TextureId, TileLayer, Vec3,
 };
-use ymer_gfx::{Assets, DrawItem, RenderList};
+use ymer_gfx::{Assets, Backend, DrawItem, RenderList, primitives};
 
 /// Kameran som ritas: högst `priority` vinner; vid lika den första frågan ger, som innan
 /// prioriteten fanns (E-3). `screen_to_world` (E-14) går genom samma kamera.
@@ -203,4 +204,36 @@ fn visible_cells(layer: &TileLayer, to_clip: Mat4) -> (std::ops::Range<u32>, std
         range(min.x + w, max.x + w, layer.columns),
         range(h - max.y, h - min.y, layer.rows),
     )
+}
+
+/// De inbyggda meshar (`Assets::new` gör samma sak mot wgpu) och spelets PNG-texturer,
+/// uppladdade i `backend` (mjukvarurenderaren, 3DS).
+pub fn load_assets(backend: &mut impl Backend, source: &dyn AssetSource) -> Assets {
+    let mut assets = Assets::default();
+    assets.register_mesh(
+        BUILTIN_CUBE,
+        backend.add_mesh(&primitives::cube(1.0), "cube"),
+    );
+    assets.register_mesh(
+        BUILTIN_PLANE,
+        backend.add_mesh(&primitives::plane(40.0), "plane"),
+    );
+    assets.register_mesh(
+        BUILTIN_QUAD,
+        backend.add_mesh(&primitives::quad(1.0), "quad"),
+    );
+    for name in source.list("", "png") {
+        let decoded = source
+            .read(&name)
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| Ok(image::load_from_memory(&bytes)?.to_rgba8()));
+        match decoded {
+            Ok(img) => {
+                let id = backend.add_texture(img.as_raw(), img.width(), img.height(), &name);
+                assets.register_texture(name, id);
+            }
+            Err(err) => log::warn!("could not load {name}: {err}"),
+        }
+    }
+    assets
 }

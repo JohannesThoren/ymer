@@ -58,6 +58,12 @@ Top nodes are placed in the full screen by their `anchor`. A top node without
 one takes the anchor of the screen's `Ui` component, so a window file can leave
 it out and be centred by `Ui(anchor: center)`.
 
+## Second screen
+
+A top node with `screen: 1` is drawn on the device's second screen (the lower one on a Nintendo
+3DS) and anchored in it. With one screen the field changes nothing. See "Platforms" in
+[abi.md](abi.md).
+
 ## Validation
 
 A file is checked when the screen is first drawn; an invalid file is logged in

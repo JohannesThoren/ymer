@@ -35,6 +35,7 @@ use crate::game_ui::{
 use crate::launch::LaunchArgs;
 use crate::manifest::{GameManifest, MANIFEST_FILE};
 use crate::net::{NetBackend, NetHub};
+use crate::platform::Platform;
 use crate::storage::{MemoryStorage, Storage};
 
 /// Slumpgeneratorns tillstånd (splitmix64), delat mellan runtimen och värdens ögonblicksbild. En
@@ -516,6 +517,7 @@ struct FrameHost {
     launch: Arc<LaunchArgs>,
     /// E-18: väggklockan vid bildrutans början.
     unix_seconds: u64,
+    platform: Platform,
     /// E-14: pekaren var över en UI-nod som tar klick (`DocumentFocus`).
     ui_pointer: bool,
     /// E-13: ett textfält i UI:t hade tangentbordet; då är `text_input` tom.
@@ -765,7 +767,7 @@ impl HostApi for FrameHost {
         self.unix_seconds
     }
     fn platform(&self) -> u32 {
-        ymer_script::PLATFORM_NATIVE
+        self.platform.code()
     }
     fn time_seconds(&self) -> f64 {
         self.time
@@ -1029,6 +1031,8 @@ struct Spawn {
 pub struct GameRuntime {
     /// Wasm-motorn för spelmodulen och modmodulerna.
     engine: WasmEngine,
+    /// E-35: plattformen (`platform`, och vems filer `source` ger).
+    platform: Platform,
     manifest: GameManifest,
     rng: Arc<RngState>,
     module: GameModule,
@@ -1142,6 +1146,19 @@ impl GameRuntime {
         mods: &[ModPack],
         engine: WasmEngine,
     ) -> Result<GameRuntime> {
+        Self::load_for_platform(source, mods, engine, Platform::Native)
+    }
+
+    /// E-35: som [`GameRuntime::load_with_engine`], på en viss plattform: modulen ser dess kod i
+    /// `platform`, och plattformens egna filer (`platform/3ds/...`, se [`crate::platform`]) går
+    /// före spelets vanliga för allt som läses.
+    pub fn load_for_platform(
+        source: Arc<dyn AssetSource>,
+        mods: &[ModPack],
+        engine: WasmEngine,
+        platform: Platform,
+    ) -> Result<GameRuntime> {
+        let source = platform.assets(source);
         let text = source
             .read_to_string(MANIFEST_FILE)
             .with_context(|| format!("kunde inte läsa {MANIFEST_FILE}"))?;
@@ -1178,6 +1195,7 @@ impl GameRuntime {
         )));
         let mut runtime = GameRuntime {
             engine,
+            platform,
             manifest,
             rng: Arc::new(RngState::new(DEFAULT_SEED)),
             names: Names::game(module.description()),
@@ -1587,6 +1605,7 @@ impl GameRuntime {
             textures: Arc::clone(&textures),
             launch: Arc::clone(&self.launch),
             unix_seconds,
+            platform: self.platform,
             ui_pointer: focus.pointer_over,
             keyboard_captured: focus.keyboard_captured,
             view,
@@ -1722,7 +1741,13 @@ impl GameRuntime {
             clicked: &clicked,
             changed: &changed,
         });
-        blob.extend_from_slice(&u32::from(kept).to_le_bytes());
+        // E-35: med en andra skärm följer dess storlek sist (bit 1); annars är blobben som förut.
+        let second = lock(&self.ui).second_viewport;
+        let flags = u32::from(kept) | if second.is_some() { 2 } else { 0 };
+        blob.extend_from_slice(&flags.to_le_bytes());
+        for v in second.into_iter().flatten() {
+            blob.extend_from_slice(&v.to_le_bytes());
+        }
         let out = self.module.run_ui(dt, &blob).context("ymer_ui")?;
         let nodes = match out {
             None => return Ok(()),
@@ -1747,6 +1772,32 @@ impl GameRuntime {
     /// Modulens senaste UI-träd (helskärms-`stack` med modulens toppnoder), om den visar något.
     pub fn ui_document(&self) -> Option<Document> {
         lock(&self.ui).document.clone()
+    }
+
+    /// E-35: noderna med `screen: 1`, när en andra skärm är satt och något visas där.
+    pub fn ui_document_second(&self) -> Option<Document> {
+        lock(&self.ui).second.clone()
+    }
+
+    /// Räknas upp när dokumenten byggs om. Samma tal: [`GameRuntime::ui_document`] och
+    /// [`GameRuntime::ui_document_second`] ger samma sak som sist, och en värd kan rita om sin
+    /// förra lista i stället för att lägga ut trädet igen.
+    pub fn ui_revision(&self) -> u64 {
+        lock(&self.ui).revision
+    }
+
+    /// E-35: enheten har en andra skärm på så här många punkter (`None`: bara en, standard).
+    /// Modulen får veta det i `ymer_ui` och toppnoder med `screen: 1` hamnar i
+    /// [`GameRuntime::ui_document_second`]. Gäller från nästa `step`.
+    pub fn set_second_screen(&mut self, size: Option<[f32; 2]>) {
+        let mut ui = lock(&self.ui);
+        ui.second_viewport = size;
+        ui.composed = None;
+    }
+
+    /// Plattformen spelet laddades för.
+    pub fn platform(&self) -> Platform {
+        self.platform
     }
 
     /// Vyn fönstret ritar. Den delar tillstånd med runtimen: klick som den ser levereras

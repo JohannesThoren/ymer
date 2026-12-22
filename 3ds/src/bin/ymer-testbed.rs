@@ -13,61 +13,19 @@
 
 #![feature(alloc_error_hook)]
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use std::alloc::Layout;
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use ctru::os::MemRegion;
 use ctru::prelude::*;
+#[path = "../heap.rs"]
+mod heap;
+use heap::{HEAP_NOW, HEAP_PEAK, heap_limit};
+
 use ymer_probe::{Files, Report, Verdict, cases, run_case};
-
-// ------------------------------------------------------------ räknande allokator
-
-/// Räknar heapen: nuvarande och högsta antal byte. Wasm-modulens linjära minne ligger i heapen
-/// (wasmi allokerar det med `Vec`), så det syns här också; fallet rapporterar det separat.
-struct Counting;
-
-static HEAP_NOW: AtomicUsize = AtomicUsize::new(0);
-static HEAP_PEAK: AtomicUsize = AtomicUsize::new(0);
-
-fn add(bytes: usize) {
-    let now = HEAP_NOW.fetch_add(bytes, Ordering::Relaxed) + bytes;
-    HEAP_PEAK.fetch_max(now, Ordering::Relaxed);
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let p = unsafe { System.alloc(layout) };
-        if !p.is_null() {
-            add(layout.size());
-        }
-        p
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let p = unsafe { System.alloc_zeroed(layout) };
-        if !p.is_null() {
-            add(layout.size());
-        }
-        p
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) };
-        HEAP_NOW.fetch_sub(layout.size(), Ordering::Relaxed);
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let p = unsafe { System.realloc(ptr, layout, new_size) };
-        if !p.is_null() {
-            HEAP_NOW.fetch_sub(layout.size(), Ordering::Relaxed);
-            add(new_size);
-        }
-        p
-    }
-}
-
-#[global_allocator]
-static ALLOC: Counting = Counting;
 
 // ------------------------------------------------------------------- minnet
 
@@ -78,16 +36,6 @@ static ALLOC: Counting = Counting;
 #[unsafe(no_mangle)]
 #[used]
 static mut __ctru_linear_heap_size: u32 = 8 * 1024 * 1024;
-
-unsafe extern "C" {
-    /// Heapens storlek, satt av libctru vid start.
-    static __ctru_heap_size: u32;
-}
-
-fn heap_limit() -> usize {
-    // SAFETY: skrivs bara av libctru före `main`.
-    unsafe { __ctru_heap_size as usize }
-}
 
 fn linear_size() -> usize {
     // SAFETY: som ovan; läses bara.
@@ -104,7 +52,11 @@ fn on_alloc_error(layout: Layout) {
     let case = CURRENT.lock().map(|c| *c).unwrap_or("?");
     let lines = [
         String::new(),
-        format!("OOM i \"{case}\": {} byte (align {})", layout.size(), layout.align()),
+        format!(
+            "OOM i \"{case}\": {} byte (align {})",
+            layout.size(),
+            layout.align()
+        ),
         format!(
             "heap nu {} topp {} grans {}",
             kb(HEAP_NOW.load(Ordering::Relaxed)),
@@ -117,16 +69,7 @@ fn on_alloc_error(layout: Layout) {
         println!("\x1b[31m{line}\x1b[0m");
     }
     let _ = append_report(&lines);
-    // Väntar på START utan ctru-rs-objekten (de ägs av main).
-    loop {
-        unsafe {
-            ctru_sys::hidScanInput();
-            if ctru_sys::hidKeysDown() & ctru_sys::KEY_START != 0 {
-                break;
-            }
-            ctru_sys::gspWaitForEvent(ctru_sys::GSPGPU_EVENT_VBlank0, true);
-        }
-    }
+    heap::wait_for_start();
     std::process::exit(1);
 }
 
@@ -231,7 +174,11 @@ fn describe(name: &str, run: &Run) -> Vec<String> {
     ];
     if let Some(fuel) = r.fuel {
         let secs = run.ms / 1000.0;
-        let mips = if secs > 0.0 { fuel as f64 / secs / 1e6 } else { 0.0 };
+        let mips = if secs > 0.0 {
+            fuel as f64 / secs / 1e6
+        } else {
+            0.0
+        };
         lines.push(format!("  bransle {fuel} = {mips:.2} M instr/s"));
     }
     if let Some(calls) = r.host_calls {
@@ -284,11 +231,7 @@ fn draw_menu(selected: usize, results: &[Option<(Verdict, f64)>]) {
             Some((Verdict::Skip, _)) => "\x1b[33m",
             None => "\x1b[0m",
         };
-        let _ = writeln!(
-            out,
-            "{mark}{color}{name:<w$}{status}\x1b[0m",
-            w = COLS - 13
-        );
+        let _ = writeln!(out, "{mark}{color}{name:<w$}{status}\x1b[0m", w = COLS - 13);
     }
     print!("{out}");
 }
@@ -328,15 +271,9 @@ fn main() {
     let mut selected = 0usize;
 
     let intro = vec![
-        format!(
-            "askr_module.wasm: {}",
-            source_note(SD_WASM, EMBEDDED_WASM)
-        ),
+        format!("askr_module.wasm: {}", source_note(SD_WASM, EMBEDDED_WASM)),
         format!("game.pak: {}", source_note(SD_PAK, EMBEDDED_PAK)),
-        format!(
-            "inspelning: {}",
-            source_note(SD_TRACE, EMBEDDED_TRACE)
-        ),
+        format!("inspelning: {}", source_note(SD_TRACE, EMBEDDED_TRACE)),
         format!("rapport: {REPORT}"),
         String::new(),
         "Tryck pa ett test pa undre skarmen.".to_string(),

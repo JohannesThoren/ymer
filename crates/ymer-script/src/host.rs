@@ -327,6 +327,8 @@ pub const PLATFORM_UNKNOWN: u32 = 0;
 pub const PLATFORM_NATIVE: u32 = 1;
 /// `platform()`: webbläsaren.
 pub const PLATFORM_WEB: u32 = 2;
+/// `platform()`: Nintendo 3DS (E-35).
+pub const PLATFORM_3DS: u32 = 3;
 
 /// Längsta nyckel som `launch_arg` tar emot, i bytes.
 pub const MAX_LAUNCH_KEY_BYTES: usize = 64;

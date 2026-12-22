@@ -20,8 +20,8 @@
 //! laddas, inte när den ritas.
 //!
 //! **Skärmen är roterad.** Framebufferten är 240x400, inte 400x240.
-//! Rotationen läggs på för hand i `Screen::projection`/`Screen::ortho`
-//! (`SCREEN_TURNS`), liksom PICA:s djupled (z i -w..0, se `pica_depth`).
+//! Rotationen läggs på för hand i `ymer_pica::screen`, liksom PICA:s djupled
+//! (z i -w..0).
 
 use std::collections::HashMap;
 
@@ -36,6 +36,8 @@ use ctru::linear::LinearAllocator;
 
 use ymer_core::{Mat4, MeshId, TextureId, Vec3};
 use ymer_gfx::{Backend, DrawItem, MeshData, RenderList};
+/// Rotationen, djupleden och skärmrymden: ren aritmetik, testad på skrivbordet.
+pub use ymer_pica::screen::Screen;
 
 static SHADER: &[u8] = include_shader!("../assets/ymer.v.pica");
 
@@ -258,96 +260,6 @@ impl Resources {
 
         frame.draw_elements(buffer::Primitive::Triangles, &mesh.info, &mesh.indices);
     }
-}
-
-/// Vilken skärm en lista ritas till.
-///
-/// Måtten skiljer, och framför allt: framebuffertarna är roterade ett
-/// kvarts varv. Att räkna med 400x240 rakt av ger en bild på högkant.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Screen {
-    Top,
-    /// Ingen ritar ännu till undre skärmen; där bor konsolen.
-    #[allow(dead_code)]
-    Bottom,
-}
-
-impl Screen {
-    pub fn size(self) -> (u32, u32) {
-        match self {
-            Self::Top => (400, 240),
-            Self::Bottom => (320, 240),
-        }
-    }
-
-    fn aspect(self) -> citro3d::math::AspectRatio {
-        match self {
-            Self::Top => citro3d::math::AspectRatio::TopScreen,
-            Self::Bottom => citro3d::math::AspectRatio::BottomScreen,
-        }
-    }
-
-    /// Scenens kamera, med skärmens rotation och PICA:s djupled pålagda.
-    ///
-    /// `RenderList::view_proj` är byggd för en vanlig skärm med
-    /// DirectX-djup (z från 0 vid near till w vid far). Rotationen och
-    /// djupomläggningen läggs på här i stället för att smyga in i varje
-    /// spel.
-    fn projection(self, view_proj: Mat4) -> Mat4 {
-        let _ = self.aspect();
-        rotation() * pica_depth() * view_proj
-    }
-
-    /// Gränssnittets matris: pixlar in, klippkoordinater ut, roterad.
-    fn ortho(self) -> Mat4 {
-        let (width, height) = self.size();
-        // Samma handbyggda matris som motorns skärmrymdspass: x 0..bredd
-        // till -1..1, y 0..höjd till 1..-1. Sedan skärmens kvartsvarv.
-        //
-        // Djupet plattas till en konstant: platta som ritas med en kub har
-        // z = ±0.5, och halva kuben hade annars klippts bort. UI_DEPTH
-        // ligger strax innanför near, så gränssnittet vinner djuptestet
-        // mot scenen och hamnar inte exakt på klippgränsen.
-        let pixels = Mat4::from_cols_array_2d(&[
-            [2.0 / width as f32, 0.0, 0.0, 0.0],
-            [0.0, -2.0 / height as f32, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 0.0],
-            [-1.0, 1.0, UI_DEPTH, 1.0],
-        ]);
-        rotation() * pica_depth() * pixels
-    }
-}
-
-/// Gränssnittets djup i DirectX-led (0 = near). Se [`Screen::ortho`].
-const UI_DEPTH: f32 = 1.0e-3;
-
-/// Kvartsvarv som skärmens rotation kräver.
-///
-/// Framebufferten är 240x400 och ligger på sidan. Tre kvartsvarv (270°)
-/// är det som gav rätt bild på riktig hårdvara i en tidigare, aldrig
-/// pushad version av den här koden (här stod tidigare ett kvartsvarv).
-/// OBEKRÄFTAT för just den här koden: inte kört på hårdvara.
-const SCREEN_TURNS: f32 = 3.0;
-
-fn rotation() -> Mat4 {
-    Mat4::from_rotation_z(SCREEN_TURNS * core::f32::consts::FRAC_PI_2)
-}
-
-/// DirectX-djup till PICA200-djup.
-///
-/// PICA klipper på -w <= z <= 0, inte 0 <= z <= w. citro3d ställer in
-/// `C3D_DepthMap(true, -1.0, 0.0)` (djupvärde = -z/w) och djuptestet
-/// `GPU_GREATER`, så near ska hamna på -w (djup 1) och far på 0 (djup 0).
-/// Det blir z' = z - w. Utan den här raden ligger hela scenen utanför
-/// klippvolymen och ingenting ritas. `clear(.., 0)` i `main` matchar:
-/// djup 0 är längst bort.
-fn pica_depth() -> Mat4 {
-    Mat4::from_cols_array_2d(&[
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, -1.0, 1.0],
-    ])
 }
 
 impl Backend for Citro3dBackend {

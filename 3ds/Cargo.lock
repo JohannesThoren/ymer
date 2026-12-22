@@ -1827,12 +1827,17 @@ dependencies = [
  "anyhow",
  "citro3d",
  "citro3d-macros",
+ "citro3d-sys",
  "ctru-rs",
  "ctru-sys",
+ "log",
  "ymer-core",
+ "ymer-game",
  "ymer-gfx",
+ "ymer-pak",
  "ymer-pica",
  "ymer-probe",
+ "ymer-script",
 ]
 
 [[package]]
@@ -1915,7 +1920,10 @@ dependencies = [
 name = "ymer-pica"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "log",
  "ymer-core",
+ "ymer-gfx",
 ]
 
 [[package]]

@@ -294,6 +294,11 @@ impl UiNode {
     pub fn anchor(self, anchor: Anchor) -> Self {
         self.set("anchor", quoted(anchor.name()))
     }
+    /// E-35: skärmen en toppnod ritas på: 0 (standard) eller 1, den andra. En värd med en enda
+    /// skärm ritar allt på den. Bara för toppnoder.
+    pub fn screen(self, screen: u32) -> Self {
+        self.set("screen", screen.to_string())
+    }
     /// Förskjutning från ankaret.
     pub fn offset(self, x: f32, y: f32) -> Self {
         self.set("offset", pair(x, y))
@@ -499,6 +504,8 @@ pub struct UiCtx {
     changed: Vec<(String, String)>,
     /// P5: runtimen har kvar modulens förra träd, så `=` räcker om det är detsamma.
     may_keep: bool,
+    /// E-35: den andra skärmens storlek i punkter.
+    second: Option<[f32; 2]>,
 }
 
 impl UiCtx {
@@ -510,6 +517,7 @@ impl UiCtx {
             clicked,
             changed: Vec::new(),
             may_keep: false,
+            second: None,
         }
     }
 
@@ -551,11 +559,21 @@ impl UiCtx {
                 changed.push((id, value));
             }
         }
-        // P5: flaggor (bit 0: förra trädet finns kvar); en äldre värd skickar inte ordet.
-        let may_keep =
-            !b.is_empty() && u32::from_le_bytes(take(&mut b, 4)?.try_into().unwrap()) & 1 != 0;
+        // P5: flaggor (bit 0: förra trädet finns kvar, bit 1: den andra skärmens storlek följer);
+        // en äldre värd skickar inte ordet.
+        let flags = if b.is_empty() {
+            0
+        } else {
+            u32::from_le_bytes(take(&mut b, 4)?.try_into().unwrap())
+        };
+        let second = if flags & 2 != 0 {
+            Some([f(&mut b)?, f(&mut b)?])
+        } else {
+            None
+        };
         Ok(UiCtx {
-            may_keep,
+            may_keep: flags & 1 != 0,
+            second,
             dt,
             viewport: [w, h],
             scale,
@@ -595,6 +613,12 @@ impl UiCtx {
     /// Vyns storlek i logiska punkter (samma enhet som `Size::Px`). Noll innan fönstret är klart.
     pub fn screen_size(&self) -> (f32, f32) {
         (self.viewport[0], self.viewport[1])
+    }
+
+    /// E-35: den andra skärmens storlek i logiska punkter, om värden har en (3DS:ens undre).
+    /// Noder med [`UiNode::screen`]`(1)` ritas där, och pekaren (`mouse_position`) gäller den.
+    pub fn second_screen(&self) -> Option<(f32, f32)> {
+        self.second.map(|[w, h]| (w, h))
     }
 
     /// Fönstrets pixlar per logisk punkt.
@@ -822,5 +846,29 @@ mod tests {
         let mut b = blob(1.0, 1.0, 1.0, &[]);
         b[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(UiCtx::from_blob(0.0, &b).is_err());
+    }
+
+    /// E-35: den andra skärmens storlek sist i blobben (flagga 2), och noden som ber om den.
+    #[test]
+    fn the_second_screen_is_read_and_asked_for() {
+        let blob = |flags: u32, tail: &[f32]| {
+            let mut b: Vec<u8> = [800.0f32, 480.0, 0.5]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            for v in [0, 0, flags] {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend(tail.iter().flat_map(|v| v.to_le_bytes()));
+            b
+        };
+        let ctx = UiCtx::from_blob(0.0, &blob(3, &[640.0, 480.0])).unwrap();
+        assert_eq!(ctx.second_screen(), Some((640.0, 480.0)));
+        assert!(ctx.may_keep());
+        let one = UiCtx::from_blob(0.0, &blob(1, &[])).unwrap();
+        assert!(one.second_screen().is_none() && one.may_keep());
+        assert!(UiCtx::from_blob(0.0, &blob(2, &[])).is_err(), "avklippt");
+        let json = Ui::new().node(UiNode::label("x").screen(1)).finish_json();
+        assert!(json.contains(r#""screen":1"#), "{json}");
     }
 }

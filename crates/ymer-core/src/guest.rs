@@ -1546,6 +1546,8 @@ pub enum Platform {
     Native,
     /// Webbläsaren (kod 2).
     Web,
+    /// Nintendo 3DS (kod 3, E-35).
+    Nintendo3ds,
 }
 
 /// E-18: plattformen spelet körs på.
@@ -1557,6 +1559,7 @@ pub fn platform() -> Platform {
     match code {
         1 => Platform::Native,
         2 => Platform::Web,
+        3 => Platform::Nintendo3ds,
         _ => Platform::Unknown,
     }
 }
@@ -1608,7 +1611,7 @@ pub mod test_host {
         pub launch_args: std::collections::BTreeMap<String, String>,
         /// E-18: `unix_seconds`.
         pub unix_seconds: u64,
-        /// E-18: plattformskoden (`platform`): 0 okänd, 1 native, 2 webb.
+        /// E-18: plattformskoden (`platform`): 0 okänd, 1 native, 2 webb, 3 Nintendo 3DS.
         pub platform: u32,
         /// E-11, E-12: scheman som `game.ron`s `net` tillåter (tom: inget nät).
         pub net_schemes: Vec<String>,

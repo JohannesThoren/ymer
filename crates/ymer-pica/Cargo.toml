@@ -8,3 +8,10 @@ description = "PICA200-specifika dataomvandlingar: texturtiling, matrisordning, 
 
 [dependencies]
 ymer-core = { workspace = true }
+# `RenderList` och `Backend`: spritebunten (`sprites`) läser den ena och är den andra.
+ymer-gfx = { workspace = true }
+anyhow = { workspace = true }
+log = { workspace = true }
+
+[dev-dependencies]
+ymer-render-soft = { workspace = true }

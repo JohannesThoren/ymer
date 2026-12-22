@@ -214,6 +214,29 @@ Förslag: kör första steget bakom laddskärmen (P6), och dela upp nivåbygget 
 när de inget gör (0,23 M); nät- och kontosystemen (`net`, `net_send`, `account`) kan stängas av på 3DS;
 sedan `simulate`.
 
+## Iteration 5: Askr som app (P2 + P3, 2026-12-22, bygger, oprövat)
+
+`3ds/src/bin/askr-3ds.rs` kör spelet: `GameRuntime` (wasmi lat, `--tiles layer`, plattform `3ds`) med
+bild, knappar, pekskärm och sparfiler. Uppmätt före det här på gamla 3DS (iteration 4): steg 53,6 ms
+(modul 36,3 + motor 17,3), ritlista 3,9 ms, första steget 2,6 s, heap-topp 5,2 MB. Appens egna siffror
+(hörn, texturer, GPU) finns inte än; de kommer i `sdmc:/askr-3ds.txt`.
+
+- **Övre skärmen 400x240:** världen i 20 px per ruta och HUD:en i skala 0,5 (800x480 punkter), så att
+  G4:s halverade UI-bilder blir en bildpunkt per pixel. Text minst 8 px, på hela pixlar.
+- **Undre skärmen 320x240:** toppnoder med `screen: 1` (menyer, väska, handlare, game over), tryck som
+  pekare, en hjälpsida när inget är öppet, och en rad med mätvärden.
+- **Plattformens filer (E-35):** `platform/3ds/` går före de vanliga (`docs/abi.md`, "Platforms").
+- **Ritning:** `ymer_pica::sprites` packar bilderna i ett ark på 512x512, glyferna har ett på 256x256
+  (tillsammans 1 280 kB av ca 6 MB), klipper mot `scissor` på processorn och ger ett anrop per följd
+  med samma ark: 11 anrop på övre skärmen i ett rum.
+- **Ett steg per bild.** Steget och ritningen delar kärna, så en interpolerad bild mellan stegen skulle
+  bara ta tid från nästa steg. Det blir meningsfullt när steget är klart kortare än sin period.
+- **Prövat på skrivbordet:** hela vägen utom GPU, HID och SD-kort, med en efterlikning av PICA:s
+  texturläsning (Askrs `module/e2e/tests/n3ds.rs`, bilder med `ASKR_SHOTS=1`).
+
+Kvar: nät och konto, tangentbord för textfält, laddbild vid nivåbyte (ca 2,6 s stillastående),
+knappbilder A/B/X/Y i HUD:en, tryck kortare än en bildruta (HID läses en gång per bild).
+
 ## Faser
 
 | Fas | Innehåll | Utgång | Tid |

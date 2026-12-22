@@ -21,6 +21,11 @@ ymer-pica = { path = "../crates/ymer-pica" }
 ymer-probe = { path = "../crates/ymer-probe" }
 # `Backend::render` returnerar `anyhow::Result`.
 anyhow = "1.0"
+# `askr-3ds`: spelet självt, utan wgpu, winit och native nät (se `ymer-game`).
+ymer-game = { path = "../crates/ymer-game", default-features = false, features = ["wasmi"] }
+ymer-script = { path = "../crates/ymer-script", default-features = false }
+ymer-pak = { path = "../crates/ymer-pak", default-features = false }
+log = "0.4"
 
 # Ingen av dem finns på crates.io — rust3ds publicerar inte dit. Bara
 # `cargo-3ds` gör det, och den är ett verktyg och inte ett beroende.
@@ -28,11 +33,17 @@ ctru-rs = { git = "https://github.com/rust3ds/ctru-rs.git" }
 # Testbänkens minneskrok väntar på START med råa anrop (hidScanInput m.fl.).
 ctru-sys = { git = "https://github.com/rust3ds/ctru-rs.git" }
 citro3d = { git = "https://github.com/rust3ds/citro3d-rs.git" }
+# Djuptest och bortvända ytor av: citro3d-rs har inga metoder för dem.
+citro3d-sys = { git = "https://github.com/rust3ds/citro3d-rs.git" }
 citro3d-macros = { git = "https://github.com/rust3ds/citro3d-rs.git" }
 
 [[bin]]
 name = "ymer-3ds"
 path = "src/main.rs"
+
+[[bin]]
+name = "askr-3ds"
+path = "src/bin/askr-3ds.rs"
 
 [[bin]]
 name = "ymer-testbed"

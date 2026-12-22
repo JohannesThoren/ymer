@@ -12,6 +12,10 @@
 
 use ymer_core::Mat4;
 
+pub mod screen;
+pub mod soft;
+pub mod sprites;
+
 /// Texlar per sida i en PICA-bricka.
 pub const TILE: usize = 8;
 

@@ -144,6 +144,10 @@ pub struct Style {
     pub anchor: Anchor,
     /// Förskjutning från ankaret, i pixlar.
     pub offset: Vec2,
+    /// Vilken skärm en toppnod hör till: 0 är huvudskärmen, 1 den andra (på en enhet med två).
+    /// Biblioteket använder det inte själv; den som bäddar in delar upp trädet.
+    #[serde(default, skip_serializing_if = "is_main_screen")]
+    pub screen: u8,
     pub background: Option<Color>,
     /// Bild bakom noden, ritas ovanpå `background`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +167,10 @@ pub struct Style {
     pub clip: bool,
 }
 
+fn is_main_screen(screen: &u8) -> bool {
+    *screen == 0
+}
+
 impl Default for Style {
     fn default() -> Self {
         Self {
@@ -175,6 +183,7 @@ impl Default for Style {
             justify: Justify::Start,
             anchor: Anchor::TopLeft,
             offset: Vec2::ZERO,
+            screen: 0,
             background: None,
             background_image: None,
             color: Color::WHITE,

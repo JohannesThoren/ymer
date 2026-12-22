@@ -5075,6 +5075,7 @@ dependencies = [
  "ymer-mod",
  "ymer-net",
  "ymer-pak",
+ "ymer-pica",
  "ymer-render-soft",
  "ymer-scene",
  "ymer-script",
@@ -5132,7 +5133,11 @@ dependencies = [
 name = "ymer-pica"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "log",
  "ymer-core",
+ "ymer-gfx",
+ "ymer-render-soft",
 ]
 
 [[package]]

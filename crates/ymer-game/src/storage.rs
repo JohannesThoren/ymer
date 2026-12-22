@@ -140,16 +140,55 @@ impl Storage for MemoryStorage {
 /// One file per key in a directory. A write goes to a temporary file in the same
 /// directory (its name starts with a dot, which no key can) and is renamed over the
 /// target, so a crash leaves either the old or the new value, never half of one.
+///
+/// Where a rename does not replace an existing file (the 3DS's SD card) the old value is first
+/// set aside as `.old-<key>`; `read` falls back to it, so an interrupted write still leaves a
+/// whole value.
 #[derive(Debug, Clone)]
 pub struct FileStorage {
     root: PathBuf,
+    rename: Rename,
 }
+
+/// `std::fs::rename`, or a stand-in for a file system with other rules.
+pub type Rename = fn(&Path, &Path) -> std::io::Result<()>;
 
 impl FileStorage {
     /// Storage in exactly `root`. The directory is created by the first write, so a game that
     /// never saves leaves nothing behind and a read-only install fails only when it saves.
     pub fn new(root: impl Into<PathBuf>) -> Result<Self, StorageError> {
-        Ok(Self { root: root.into() })
+        Ok(Self {
+            root: root.into(),
+            rename: |from, to| std::fs::rename(from, to),
+        })
+    }
+
+    /// Renames files with `rename` instead of `std::fs::rename` (tests).
+    pub fn with_rename(mut self, rename: Rename) -> Self {
+        self.rename = rename;
+        self
+    }
+
+    fn set_aside(&self, key: &str) -> PathBuf {
+        self.root.join(format!(".old-{key}"))
+    }
+
+    /// Moves the finished `tmp` to `key`'s file.
+    fn put_in_place(&self, tmp: &Path, key: &str) -> std::io::Result<()> {
+        let (target, old) = (self.root.join(key), self.set_aside(key));
+        if let Err(err) = (self.rename)(tmp, &target) {
+            if !target.exists() {
+                return Err(err);
+            }
+            let _ = std::fs::remove_file(&old);
+            (self.rename)(&target, &old)?;
+            if let Err(err) = (self.rename)(tmp, &target) {
+                let _ = (self.rename)(&old, &target);
+                return Err(err);
+            }
+        }
+        let _ = std::fs::remove_file(&old);
+        Ok(())
     }
 
     /// Storage for one game: the directory `<saves_dir>/<game name>`. The name is reduced
@@ -208,11 +247,14 @@ fn sanitize_dir_name(name: &str) -> String {
 impl Storage for FileStorage {
     fn read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         validate_key(key)?;
-        match std::fs::read(self.root.join(key)) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(io(err)),
+        for path in [self.root.join(key), self.set_aside(key)] {
+            match std::fs::read(path) {
+                Ok(bytes) => return Ok(Some(bytes)),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(io(err)),
+            }
         }
+        Ok(None)
     }
 
     fn write(&mut self, key: &str, value: &[u8]) -> Result<(), StorageError> {
@@ -223,8 +265,7 @@ impl Storage for FileStorage {
         }
         std::fs::create_dir_all(&self.root).map_err(io)?;
         let tmp = self.root.join(format!(".tmp-{key}"));
-        let result =
-            std::fs::write(&tmp, value).and_then(|()| std::fs::rename(&tmp, self.root.join(key)));
+        let result = std::fs::write(&tmp, value).and_then(|()| self.put_in_place(&tmp, key));
         if let Err(err) = result {
             let _ = std::fs::remove_file(&tmp);
             return Err(io(err));
@@ -234,10 +275,14 @@ impl Storage for FileStorage {
 
     fn remove(&mut self, key: &str) -> Result<bool, StorageError> {
         validate_key(key)?;
-        match std::fs::remove_file(self.root.join(key)) {
-            Ok(()) => Ok(true),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(err) => Err(io(err)),
+        let mut existed = false;
+        for path in [self.set_aside(key), self.root.join(key)] {
+            match std::fs::remove_file(path) {
+                Ok(()) => existed = true,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(io(err)),
+            }
         }
+        Ok(existed)
     }
 }

@@ -102,6 +102,7 @@ fn init(m: &mut ModuleBuilder) {
         let platform = match guest::platform() {
             Platform::Native => 1,
             Platform::Web => 2,
+            Platform::Nintendo3ds => 3,
             Platform::Unknown => 0,
         };
         let world =

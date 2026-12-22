@@ -89,8 +89,14 @@ export PATH=$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH
 export CARGO_TARGET_DIR=/home/claude/ymer/target-3ds
 cd /home/claude/ymer/3ds && cargo 3ds build --release
 # -> $CARGO_TARGET_DIR/armv6k-nintendo-3ds/release/ymer-3ds.3dsx (ca 190 kB)
+# -> askr-3ds.3dsx (spelet) och ymer-testbed.3dsx (mätningarna) i samma katalog, ca 4,5 MB var
 cargo 3ds clippy --release      # ska vara utan varningar
 ```
+
+- `askr-3ds` och `ymer-testbed` bäddar in `game.pak` ur `/home/claude/ymer/target/tmp/askr-e9/flyttad/`.
+  Bygg om det först när Askr ändrats: modulen, sedan Askrs e2e `e9_scenario` (och `engine_parity` för
+  testbänkens inspelning). Allt i `askr-3ds` utom GPU, HID och SD-kort provas på skrivbordet med
+  Askrs `module/e2e/tests/n3ds.rs`.
 
 - Bygg bara i `target-3ds`, aldrig i `/home/claude/ymer/target` (den delas
   med andra byggen). Disken är trång: `cargo clean` i `target-3ds` om det
@@ -120,10 +126,13 @@ Rör inte de här tillbaka.
 | `clear` hittas inte på `ScreenTarget` | `use citro3d::render::Target as _;` i `main.rs`. |
 | `#![feature(allocator_api)]` varnar | Borttagen; `Vec::with_capacity_in` behöver ingen flagga på denna nightly. |
 | Kameran: `look_at_mat4(..).inverse()` | `look_at_mat4` ger redan vymatrisen. `.inverse()` borttagen här och i `ymer-render-soft`-exemplen `topscreen` och `jamfor`. |
-| Djupled: DirectX-z (0..w) ligger helt utanför PICA:s klippvolym (-w..0) | `pica_depth()` i `backend.rs`: z' = z - w, så near -> djup 1, far -> djup 0, som passar citro3d:s `DepthMap(-1, 0)` och `GPU_GREATER` och `clear(.., 0)`. |
+| Djupled: DirectX-z (0..w) ligger helt utanför PICA:s klippvolym (-w..0) | `pica_depth()` i `crates/ymer-pica/src/screen.rs`: z' = z - w, så near -> djup 1, far -> djup 0, som passar citro3d:s `DepthMap(-1, 0)` och `GPU_GREATER` och `clear(.., 0)`. |
 | Gränssnittet ritas med en kub, z = ±0.5, och klipps | `Screen::ortho` plattar z till `UI_DEPTH` strax innanför near. |
 | Skärmrotationen | `SCREEN_TURNS = 3` (tre kvartsvarv). Det var vad som blev rätt på hårdvara i en tidigare, opushad version. Här oprövat. |
 | Klarfärgen på övre skärmen | Framebufferten är BGR8 (24 bit). citro3d skickar färgen orörd till `GX_MemoryFill` med 24-bitarsbredd (kontrollerat i `libcitro3d.a`), som skriver de låga 24 bitarna som B, G, R. Alltså `color_word(..) >> 8` (0x00RRGGBB). |
+| PICA:s v = 0 är texturens **sista** rad | `Sprites::upload` lämnar raderna nerifrån och upp. `Citro3dBackend::add_texture` (demon) gör det inte; dess rutmönster är symmetriskt, så det syns inte där. |
+| `Frame::draw_arrays` tar slutet **inklusive** sista hörnet | `first..first + count - 1` i `sprite_gpu.rs`. |
+| `rename` på `sdmc:/` ersätter inte en fil som finns | `FileStorage` lägger undan den gamla som `.old-<nyckel>`. |
 | Ingen sRGB-kodning av vertexfärgen (allt för mörkt, mest gränssnittet) | Shadern kodar färgen med `ex2(lg2(c) / 2.2)` per komponent efter ljuset. Gränssnittet är oupplyst (`params[2].x = 1`). |
 
 ## Visa resultat
