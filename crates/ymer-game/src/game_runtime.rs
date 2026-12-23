@@ -21,7 +21,7 @@ use ymer_core::{
 };
 use ymer_mod::ModPack;
 use ymer_scene::{DynamicComponent, Scene, TypeRegistry, register_builtin_types};
-use ymer_script::rows::{RowsBuilder, parse_rows};
+use ymer_script::rows::parse_rows;
 use ymer_script::{
     Command, ENGINE_COMPONENT_FLAG, GameModule, HostApi, Limits, QueryDesc, ScenePath,
     StorageFault, SystemDesc, UiInput, WasmEngine, encode_ui_input,
@@ -1840,11 +1840,36 @@ impl GameRuntime {
     }
 }
 
+type IdHash = std::hash::BuildHasherDefault<IdHasher>;
+
+/// Hash för entiteter och ABI-id:n: ett heltal som motorn själv delat ut, så std:s skydd mot
+/// valda nycklar (SipHash) behövs inte. Varje rad till modulen slås upp här (P5b).
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        // Tabellen väljer plats på de låga bitarna och jämför de höga: blanda ned de höga.
+        self.0 ^ (self.0 >> 32)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(u64::from(*b));
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.write_u64(u64::from(n));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
 /// Stabila entitets-id:n i ABI:t (rows, kommandon, entitetsfält). Ett id delas ut första
 /// gången en entitet når en modul och återanvänds aldrig; 0 är aldrig ett id.
 pub(crate) struct AbiIds {
-    to_id: HashMap<Entity, u32>,
-    to_entity: HashMap<u32, Entity>,
+    to_id: HashMap<Entity, u32, IdHash>,
+    to_entity: HashMap<u32, Entity, IdHash>,
     /// Nästa id. Delas med värdimporterna: `scene_spawn` (E-10) reserverar id:n i förväg.
     next: Arc<AtomicU32>,
     /// E-1: texturhandtagen, delade med värdimporten `texture_id`.
@@ -1902,8 +1927,8 @@ pub(crate) enum IdLookup {
 impl Default for AbiIds {
     fn default() -> Self {
         AbiIds {
-            to_id: HashMap::new(),
-            to_entity: HashMap::new(),
+            to_id: HashMap::default(),
+            to_entity: HashMap::default(),
             next: Arc::new(AtomicU32::new(1)),
             textures: SharedTextures::default(),
         }
@@ -2077,8 +2102,13 @@ struct Prepared {
     /// Har kolumnen ett entitetsfält? Då skrivs den alltid tillbaka: det rensar också en
     /// referens till en entitet som inte finns längre.
     refs: Vec<bool>,
+    /// Får modulen skriva kolumnen?
+    writes: Vec<bool>,
+    /// Någon skrivbar kolumn har ett entitetsfält: raderna behandlas även när de är orörda.
+    always: bool,
     payload_size: usize,
-    filter: FilterKey,
+    /// Frågans plats i [`QueryCache::states`].
+    state: usize,
 }
 
 /// En förberedd fråga i den här bildrutan: entiteterna som matchar och deras del av bloben.
@@ -2170,13 +2200,22 @@ struct FilterKey {
 #[derive(Default)]
 struct QueryCache {
     world: Option<bevy_ecs::world::WorldId>,
-    states: HashMap<FilterKey, QueryState<Entity>>,
+    states: Vec<QueryState<Entity>>,
+    /// Filtrets plats i `states`; slås upp när ett system förbereds.
+    by_filter: HashMap<FilterKey, usize>,
     /// Förberedda frågor per modul och system. Modulen känns igen på sin beskrivning, som hålls
     /// vid liv här så att adressen inte kan återanvändas.
     prepared: HashMap<(usize, u32), PreparedSystem>,
 }
 
-type PreparedSystem = (Arc<ymer_script::Description>, Arc<Vec<Prepared>>);
+type PreparedSystem = (Arc<ymer_script::Description>, Arc<PreparedQueries>);
+
+struct PreparedQueries {
+    queries: Vec<Prepared>,
+    /// Frågepar som skriver samma kolumn: `(fråga, fråga, kolumn, namn)`. En entitet får bara
+    /// finnas i den ena.
+    clashes: Vec<(usize, usize, Column, String)>,
+}
 
 impl QueryCache {
     /// Systemets frågor, förberedda första gången. Komponent-id:n hör till världen, så en ny
@@ -2187,9 +2226,10 @@ impl QueryCache {
         desc: &Arc<ymer_script::Description>,
         names: &Names,
         sys: &SystemDesc,
-    ) -> Result<Arc<Vec<Prepared>>> {
+    ) -> Result<Arc<PreparedQueries>> {
         if self.world != Some(world.id()) {
             self.states.clear();
+            self.by_filter.clear();
             self.prepared.clear();
             self.world = Some(world.id());
         }
@@ -2197,54 +2237,72 @@ impl QueryCache {
         if let Some((_, ready)) = self.prepared.get(&key) {
             return Ok(Arc::clone(ready));
         }
-        let ready = sys
+        let queries = sys
             .queries()
             .into_iter()
-            .map(|query| prepare(world, desc, names, sys, query))
+            .map(|query| {
+                let (filter, mut prep) = prepare(world, desc, names, sys, query)?;
+                prep.state = self.state(world, filter);
+                Ok(prep)
+            })
             .collect::<Result<Vec<_>>>()?;
-        let ready = Arc::new(ready);
+        let mut clashes = Vec::new();
+        for (i, a) in queries.iter().enumerate() {
+            for (j, b) in queries.iter().enumerate().skip(i + 1) {
+                for name in &a.query.writes {
+                    if b.query.writes.contains(name) {
+                        let id = desc.query_component(sys, &a.query, name)?;
+                        clashes.push((i, j, Column::of(desc, names, id)?, name.clone()));
+                    }
+                }
+            }
+        }
+        let ready = Arc::new(PreparedQueries { queries, clashes });
         self.prepared
             .insert(key, (Arc::clone(desc), Arc::clone(&ready)));
         Ok(ready)
     }
 
-    /// Entiteterna som matchar `filter`, i `Entity`-ordning (som när hela världen skannades).
-    fn matching(&mut self, world: &mut World, filter: &FilterKey) -> Vec<Entity> {
-        let state = match self.states.contains_key(filter) {
-            true => self.states.get_mut(filter).expect("finns"),
-            false => {
-                let key = filter;
-                let mut b = QueryBuilder::<Entity>::new(world);
-                for &id in &key.with {
-                    b.with_id(id);
-                }
-                for &id in &key.without {
-                    b.without_id(id);
-                }
-                match key.base {
-                    Base::Any => {}
-                    Base::Dynamic => {
-                        b.with::<DynamicComponent>();
-                    }
-                    Base::AbiVisible => {
-                        b.or(|b| {
-                            b.with::<DynamicComponent>();
-                            b.with::<Transform>();
-                            b.with::<Sprite>();
-                            b.with::<ChildOf>();
-                            b.with::<Camera>();
-                            b.with::<Collider>();
-                            b.with::<RigidBody>();
-                        });
-                    }
-                }
-                let state = b.build();
-                self.states.entry(key.clone()).or_insert(state)
+    /// Platsen för filtrets fråga, byggd första gången.
+    fn state(&mut self, world: &mut World, key: FilterKey) -> usize {
+        if let Some(&i) = self.by_filter.get(&key) {
+            return i;
+        }
+        let mut b = QueryBuilder::<Entity>::new(world);
+        for &id in &key.with {
+            b.with_id(id);
+        }
+        for &id in &key.without {
+            b.without_id(id);
+        }
+        match key.base {
+            Base::Any => {}
+            Base::Dynamic => {
+                b.with::<DynamicComponent>();
             }
-        };
+            Base::AbiVisible => {
+                b.or(|b| {
+                    b.with::<DynamicComponent>();
+                    b.with::<Transform>();
+                    b.with::<Sprite>();
+                    b.with::<ChildOf>();
+                    b.with::<Camera>();
+                    b.with::<Collider>();
+                    b.with::<RigidBody>();
+                });
+            }
+        }
+        self.states.push(b.build());
+        self.by_filter.insert(key, self.states.len() - 1);
+        self.states.len() - 1
+    }
+
+    /// Entiteterna som matchar frågan, i `Entity`-ordning (som när hela världen skannades).
+    fn matching(&mut self, world: &World, state: usize) -> Vec<Entity> {
+        let state = &mut self.states[state];
         state.update_archetypes(world);
         let mut handles: Vec<Entity> = state.iter(world).collect();
-        handles.sort();
+        handles.sort_unstable();
         handles
     }
 }
@@ -2264,7 +2322,7 @@ fn prepare(
     names: &Names,
     sys: &SystemDesc,
     query: QueryDesc,
-) -> Result<Prepared> {
+) -> Result<(FilterKey, Prepared)> {
     let columns = desc.query_columns(sys, &query)?;
     let cols: Vec<Column> = columns
         .iter()
@@ -2303,7 +2361,7 @@ fn prepare(
         .iter()
         .map(|&i| desc.component(i).map_or(0, |c| c.size_bytes()));
     let payload_size = sizes.sum::<usize>() + if query.has_mask() { 4 } else { 0 };
-    let refs = columns
+    let refs: Vec<bool> = columns
         .iter()
         .map(|&id| {
             desc.component(id).is_some_and(|c| {
@@ -2313,15 +2371,28 @@ fn prepare(
             })
         })
         .collect();
-    Ok(Prepared {
-        query,
-        columns,
-        cols,
-        bits,
-        refs,
-        payload_size,
+    let writes: Vec<bool> = columns
+        .iter()
+        .map(|&id| {
+            desc.component(id)
+                .is_some_and(|c| query.writes.contains(&c.name))
+        })
+        .collect();
+    let always = refs.iter().zip(&writes).any(|(r, w)| *r && *w);
+    Ok((
         filter,
-    })
+        Prepared {
+            query,
+            columns,
+            cols,
+            bits,
+            refs,
+            writes,
+            always,
+            payload_size,
+            state: 0,
+        },
+    ))
 }
 
 fn run_one(
@@ -2339,9 +2410,9 @@ fn run_one(
 
     // Bygg varje fråga: matchande entiteter i Entity-ordning (stabil mellan körningar).
     let prepared = queries.prepared(world, &desc, names, sys)?;
-    let mut plans = Vec::with_capacity(prepared.len());
-    let mut input = Vec::new();
-    for prep in prepared.iter() {
+    let mut plans = Vec::with_capacity(prepared.queries.len());
+    let mut input = Vec::with_capacity(1024);
+    for prep in &prepared.queries {
         let Prepared {
             query,
             columns,
@@ -2351,13 +2422,18 @@ fn run_one(
             ..
         } = prep;
         let payload_size = *payload_size;
-        let handles = queries.matching(world, &prep.filter);
-        let mut builder = RowsBuilder::new();
+        let handles = queries.matching(world, prep.state);
+        // Samma format som `RowsBuilder`, skrivet på plats.
+        let start = input.len();
+        input.extend_from_slice(&(handles.len() as u32).to_le_bytes());
         let mut row_ids = Vec::with_capacity(handles.len());
         let mut masks = Vec::with_capacity(handles.len());
         for &entity in &handles {
             let e = world.entity(entity);
-            let mut payload = Vec::with_capacity(payload_size);
+            // Id:t fylls i sist: kolumnernas entitetsfält får sina id:n före raden själv.
+            let id_at = input.len();
+            input.extend_from_slice(&[0; 4]);
+            let payload = &mut input;
             let mut mask = 0u32;
             for (col, bit) in cols.iter().zip(bits) {
                 if let Some(bit) = bit
@@ -2382,7 +2458,7 @@ fn run_one(
                             .get::<DynamicComponent>()
                             .context("entiteten förlorade sina dynamiska komponenter")?;
                         let fields = dc.get(name).context("komponent saknas")?;
-                        codec::encode_component_refs(comp, fields, &mut payload, &mut |r| {
+                        codec::encode_component_refs(comp, fields, payload, &mut |r| {
                             Ok(abi_ref(world, ids, r))
                         })?;
                     }
@@ -2393,29 +2469,25 @@ fn run_one(
                     }
                     Column::Transform => codec::encode_transform(
                         e.get::<Transform>().context("Transform saknas")?,
-                        &mut payload,
+                        payload,
                     ),
-                    Column::Sprite => codec::encode_sprite(
-                        e.get::<Sprite>().context("Sprite saknas")?,
-                        &mut payload,
-                    ),
+                    Column::Sprite => {
+                        codec::encode_sprite(e.get::<Sprite>().context("Sprite saknas")?, payload)
+                    }
                     Column::Camera => {
                         let start = payload.len();
-                        codec::encode_camera(
-                            e.get::<Camera>().context("Camera saknas")?,
-                            &mut payload,
-                        );
+                        codec::encode_camera(e.get::<Camera>().context("Camera saknas")?, payload);
                         // En modul från före E-34 läser 24 byte (`Description::engine_revision`).
                         let size = desc.component(id).map_or(0, |c| c.size_bytes());
                         payload.truncate(start + size);
                     }
                     Column::Collider => codec::encode_collider(
                         e.get::<Collider>().context("Collider saknas")?,
-                        &mut payload,
+                        payload,
                     ),
                     Column::RigidBody => codec::encode_rigid_body(
                         e.get::<RigidBody>().context("RigidBody saknas")?,
-                        &mut payload,
+                        payload,
                     ),
                     Column::SpriteTexture => {
                         let name = &e.get::<Sprite>().context("Sprite saknas")?.texture;
@@ -2425,14 +2497,14 @@ fn run_one(
                     Column::Ui => {
                         let ui = e.get::<Ui>().context("Ui saknas")?;
                         let id = textures_lock(&ids.textures).id_for(&ui.source);
-                        codec::encode_ui(ui, id, &mut payload);
+                        codec::encode_ui(ui, id, payload);
                     }
                     Column::TileLayer => {
                         let mut textures = textures_lock(&ids.textures);
                         codec::encode_tile_layer(
                             e.get::<TileLayer>().context("TileLayer saknas")?,
                             &mut |name| textures.id_for(name),
-                            &mut payload,
+                            payload,
                         )?;
                     }
                 }
@@ -2440,10 +2512,13 @@ fn run_one(
             let id = ids.id_of(entity);
             row_ids.push(id);
             masks.push(mask);
-            builder.push(id, &payload)?;
+            let row = input.len() - id_at - 4;
+            ensure!(
+                row == payload_size,
+                "raden har {row} byte, väntade {payload_size}"
+            );
+            input[id_at..id_at + 4].copy_from_slice(&id.to_le_bytes());
         }
-        let start = input.len();
-        input.extend_from_slice(&builder.finish());
         plans.push(QueryPlan {
             prep,
             masks,
@@ -2453,27 +2528,22 @@ fn run_one(
         });
     }
 
-    // En entitet får finnas i högst en fråga som skriver en viss kolumn.
-    for (i, a) in plans.iter().enumerate() {
-        for b in &plans[i + 1..] {
-            let (qa, qb) = (&a.prep.query, &b.prep.query);
-            for name in qa.writes.iter().filter(|w| qb.writes.contains(w)) {
-                // En optional-kolumn som entiteten saknar skrivs inte, så den krockar inte.
-                let col = Column::of(&desc, names, desc.query_component(sys, qa, name)?)?;
-                let clash = a
-                    .handles
-                    .iter()
-                    .position(|e| b.handles.contains(e) && has(&world.entity(*e), &col));
-                if let Some(pos) = clash {
-                    bail!(
-                        "system {:?}: entitet {} finns i frågorna {:?} och {:?}, som båda skriver {name:?}",
-                        sys.name,
-                        a.ids[pos],
-                        qa.name,
-                        qb.name
-                    );
-                }
-            }
+    // En entitet får finnas i högst en fråga som skriver en viss kolumn. En optional-kolumn som
+    // entiteten saknar skrivs inte, så den krockar inte.
+    for (i, j, col, name) in &prepared.clashes {
+        let (a, b) = (&plans[*i], &plans[*j]);
+        let clash = a
+            .handles
+            .iter()
+            .position(|e| b.handles.contains(e) && has(&world.entity(*e), col));
+        if let Some(pos) = clash {
+            bail!(
+                "system {:?}: entitet {} finns i frågorna {:?} och {:?}, som båda skriver {name:?}",
+                sys.name,
+                a.ids[pos],
+                a.prep.query.name,
+                b.prep.query.name
+            );
         }
     }
 
@@ -2483,6 +2553,10 @@ fn run_one(
     let mut row_updates = Vec::new();
     for plan in &plans {
         let prep = plan.prep;
+        // P5b: hela frågan kom tillbaka orörd, det vanliga för de flesta frågor.
+        if !prep.always && output.rows[plan.range.clone()] == input[plan.range.clone()] {
+            continue;
+        }
         let label = query_label(&prep.query);
         let rows = parse_rows(&output.rows[plan.range.clone()], prep.payload_size)
             .with_context(|| format!("output{label}"))?;
@@ -2498,25 +2572,26 @@ fn run_one(
                 *id == plan.ids[row],
                 "modulen ändrade entitets-id på rad {row}{label} till {id}"
             );
+            if !prep.always && *payload == sent[row].1 {
+                continue;
+            }
             let entity = plan.handles[row];
             // Masken är bara indata; en saknad optional-kolumn skrivs aldrig tillbaka.
             let mut at = if prep.query.has_mask() { 4 } else { 0 };
-            for (((col, &cid), bit), refs) in prep
+            for ((((col, &cid), bit), refs), writes) in prep
                 .cols
                 .iter()
                 .zip(&prep.columns)
                 .zip(&prep.bits)
                 .zip(&prep.refs)
+                .zip(&prep.writes)
             {
                 let comp = desc.component(cid).context("komponent saknas")?;
                 let size = comp.size_bytes();
                 let bytes = &payload[at..at + size];
                 let same = !refs && *bytes == sent[row].1[at..at + size];
                 at += size;
-                if same
-                    || !prep.query.writes.contains(&comp.name)
-                    || bit.is_some_and(|b| plan.masks[row] & (1 << b) == 0)
-                {
+                if same || !writes || bit.is_some_and(|b| plan.masks[row] & (1 << b) == 0) {
                     continue;
                 }
                 row_updates.push((

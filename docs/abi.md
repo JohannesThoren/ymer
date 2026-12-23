@@ -11,7 +11,7 @@ memory (`u32`). Status: draft for 2.0, subject to change until `format` 1 is rel
 |---|---|---|
 | `memory` | memory | The module's linear memory. |
 | `ymer_abi_version` | `() -> u32` | Must return `1`. The runtime refuses other values with a clear error. |
-| `alloc` | `(len: u32) -> u32` | Allocate `len` bytes; the runtime writes input here. |
+| `alloc` | `(len: u32) -> u32` | Allocate `len` bytes; the runtime writes input here. The runtime keeps one block and reuses it for every call (it asks for a larger one when needed), so a module must not keep or free its input. |
 | `dealloc` | `(ptr: u32, len: u32)` | Free a block from `alloc` or a returned blob. |
 | `ymer_describe` | `() -> u64` | Returns a packed blob `(ptr << 32) \| len` holding UTF-8 JSON, a `Description`. Called once at load. |
 | `ymer_run_system` | `(system_id: u32, dt: f32, ptr: u32, len: u32) -> u64` | Runs one system. Input is a rows blob at `ptr/len`. Returns a packed output blob (see below). Called once per system per frame. |

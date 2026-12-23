@@ -17,8 +17,10 @@
 //! }
 //! ```
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
+mod fast_alloc;
+pub use fast_alloc::FastAlloc;
 pub mod ui;
 pub use ui::{Anchor, Ui, UiCtx, UiMemo, UiNode};
 pub mod assets;
@@ -350,10 +352,10 @@ impl Query {
     }
 }
 
-impl QueryDef {
+impl Query {
     /// Bytes före kolumnerna i en rad: entitets-id, och närvaromasken om frågan har `optional`.
     fn head(&self) -> usize {
-        if self.query.optional.is_empty() { 4 } else { 8 }
+        if self.optional.is_empty() { 4 } else { 8 }
     }
 }
 
@@ -361,6 +363,54 @@ struct QueryDef {
     query: Query,
     /// Komponent-id (modulindex eller `ENGINE_FLAG | index`), i kolumnordning (reads, sedan writes som inte redan finns).
     columns: Vec<usize>,
+    /// Bytes per rad, med id och närvaromask.
+    stride: usize,
+    /// Fälten som systemet slagit upp (P5b), se [`FieldCache`].
+    fields: FieldCache,
+}
+
+/// Svaren på [`Rows::field`], i den ordning systemet frågar. Ett system slår upp samma fält i
+/// samma ordning nästan varje bildruta, så nästa svar är nästan alltid nästa post, och en träff
+/// kostar några jämförelser av tal i stället för en textsökning bland kolumner och fält. Namnen
+/// är `'static`: samma adress och längd är samma text.
+#[derive(Default)]
+struct FieldCache {
+    entries: RefCell<Vec<([usize; 4], Field)>>,
+    next: Cell<usize>,
+}
+
+impl FieldCache {
+    fn get_or(
+        &self,
+        component: &'static str,
+        field: &'static str,
+        find: impl FnOnce() -> Field,
+    ) -> Field {
+        let key = [
+            component.as_ptr() as usize,
+            field.as_ptr() as usize,
+            component.len(),
+            field.len(),
+        ];
+        let mut entries = self.entries.borrow_mut();
+        let n = entries.len();
+        let mut i = self.next.get();
+        for _ in 0..n {
+            if i >= n {
+                i = 0;
+            }
+            let (k, found) = &entries[i];
+            if k[0] == key[0] && k[1] == key[1] && k[2] == key[2] && k[3] == key[3] {
+                self.next.set(i + 1);
+                return *found;
+            }
+            i += 1;
+        }
+        let found = find();
+        entries.push((key, found));
+        self.next.set(n + 1);
+        found
+    }
 }
 
 struct SystemDef {
@@ -540,16 +590,21 @@ impl ModuleBuilder {
                     q.optional.len() <= 32,
                     "system {name}: högst 32 optional per fråga"
                 );
-                let columns = names
+                let columns: Vec<usize> = names
                     .iter()
                     .map(|n| {
                         component_id(&self.components, n)
                             .unwrap_or_else(|| panic!("system {name}: okänd komponent {n}"))
                     })
                     .collect();
+                let sizes = columns
+                    .iter()
+                    .map(|&c| def_of(&self.components, &self.engine, c).size);
                 QueryDef {
                     query: q.clone(),
+                    stride: q.head() + sizes.sum::<usize>(),
                     columns,
+                    fields: FieldCache::default(),
                 }
             })
             .collect();
@@ -662,11 +717,7 @@ impl ModuleBuilder {
         let mut sections = Vec::with_capacity(sys.queries.len());
         let mut at = 0usize;
         for q in &sys.queries {
-            let stride = q.head()
-                + q.columns
-                    .iter()
-                    .map(|&c| def_of(components, engine, c).size)
-                    .sum::<usize>();
+            let stride = q.stride;
             let head = input
                 .get(at..at + 4)
                 .ok_or_else(|| format!("rows-blob kortare än väntat (fråga {:?})", q.query.name))?;
@@ -691,10 +742,11 @@ impl ModuleBuilder {
             .into_iter()
             .map(|(q, stride, count, start, end)| Rows {
                 query: &q.query,
-                head: q.head(),
+                head: q.query.head(),
                 components,
                 engine,
                 columns: &q.columns,
+                fields: &q.fields,
                 stride,
                 data: input[start..end].to_vec(),
                 count,
@@ -705,7 +757,12 @@ impl ModuleBuilder {
             SystemRun::One(f) => f(dt, &mut rows[0]),
             SystemRun::Many(f) => f(dt, &mut rows),
         }
-        let mut out = Vec::with_capacity(input.len() + 4);
+        // Exakt storlek: `leak_blob` ska inte behöva krympa (och kopiera) den.
+        let size: usize = rows
+            .iter()
+            .map(|r| r.data.len() + r.commands.iter().map(Vec::len).sum::<usize>())
+            .sum();
+        let mut out = Vec::with_capacity(size + 4);
         for r in &rows {
             out.extend_from_slice(&r.data);
         }
@@ -758,6 +815,33 @@ fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     let half = |s: &[u8], i: usize| u32::from_le_bytes(s[i..i + 4].try_into().unwrap());
     // Resten läses som ett helt ord som slutar i sista byten och överlappar det förra.
     match n {
+        // Fyra ord per varv: hela UI-trädet jämförs varje bildruta (P5b).
+        32.. => {
+            let differs = |i: usize| {
+                let (x, y): (&[u8; 32], &[u8; 32]) = (
+                    a[i..i + 32].try_into().unwrap(),
+                    b[i..i + 32].try_into().unwrap(),
+                );
+                let w = |s: &[u8; 32], k: usize| {
+                    u64::from_le_bytes([
+                        s[k],
+                        s[k + 1],
+                        s[k + 2],
+                        s[k + 3],
+                        s[k + 4],
+                        s[k + 5],
+                        s[k + 6],
+                        s[k + 7],
+                    ])
+                };
+                (w(x, 0) ^ w(y, 0))
+                    | (w(x, 8) ^ w(y, 8))
+                    | (w(x, 16) ^ w(y, 16))
+                    | (w(x, 24) ^ w(y, 24))
+                    != 0
+            };
+            !(0..n / 32).any(|i| differs(32 * i)) && !differs(n - 32)
+        }
         8.. => {
             (0..n / 8).all(|i| word(a, 8 * i) == word(b, 8 * i)) && word(a, n - 8) == word(b, n - 8)
         }
@@ -820,6 +904,7 @@ pub struct Rows<'a> {
     components: &'a [ComponentDef],
     engine: &'a [ComponentDef],
     columns: &'a [usize],
+    fields: &'a FieldCache,
     stride: usize,
     data: Vec<u8>,
     count: usize,
@@ -865,8 +950,14 @@ impl Rows<'_> {
     }
 
     /// Slår upp fältet `field` i komponenten `component` (som måste vara en av
-    /// systemets kolumner). Panikar med tydligt meddelande om det saknas.
-    pub fn field(&self, component: &str, field: &str) -> Field {
+    /// systemets kolumner). Panikar med tydligt meddelande om det saknas. Namnen är
+    /// `'static` (textkonstanter), så att svaret kan återanvändas nästa bildruta.
+    pub fn field(&self, component: &'static str, field: &'static str) -> Field {
+        self.fields
+            .get_or(component, field, || self.find_field(component, field))
+    }
+
+    fn find_field(&self, component: &str, field: &str) -> Field {
         let mut col_off = self.head;
         for &ci in self.columns {
             let c = def_of(self.components, self.engine, ci);
@@ -976,12 +1067,17 @@ impl Rows<'_> {
     /// Hela `f32xN`-fältet som array; panikar om `N` inte stämmer med fältet.
     pub fn get_f32s<const N: usize>(&self, row: usize, f: Field) -> [f32; N] {
         assert_eq!(f.ty.len(), N, "fältet har {} element, inte {N}", f.ty.len());
-        std::array::from_fn(|i| self.get_f32_at(row, f, i))
+        // En kontroll för hela fältet, inte en per element (P5b).
+        let p = self.pos(row, f, 0, f.ty.is_f32(), "f32");
+        let bytes = &self.data[p..p + 4 * N];
+        std::array::from_fn(|i| f32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap()))
     }
     pub fn set_f32s<const N: usize>(&mut self, row: usize, f: Field, v: [f32; N]) {
         assert_eq!(f.ty.len(), N, "fältet har {} element, inte {N}", f.ty.len());
-        for (i, x) in v.into_iter().enumerate() {
-            self.set_f32_at(row, f, i, x);
+        let p = self.pos(row, f, 0, f.ty.is_f32(), "f32");
+        let bytes = &mut self.data[p..p + 4 * N];
+        for (to, x) in bytes.chunks_exact_mut(4).zip(v) {
+            to.copy_from_slice(&x.to_le_bytes());
         }
     }
 
@@ -2117,6 +2213,21 @@ macro_rules! declare_module {
 
 #[cfg(test)]
 mod tests {
+    /// Alla längder kring orden och varven, och en skillnad på varje plats.
+    #[test]
+    fn same_bytes_sees_every_byte() {
+        for n in 0..100usize {
+            let a: Vec<u8> = (0..n).map(|i| i as u8).collect();
+            assert!(super::same_bytes(&a, &a.clone()));
+            for i in 0..n {
+                let mut b = a.clone();
+                b[i] ^= 0x40;
+                assert!(!super::same_bytes(&a, &b), "{n} {i}");
+            }
+            assert!(!super::same_bytes(&a, &[&a[..], &[0]].concat()));
+        }
+    }
+
     use super::*;
 
     /// P5: svaret `=` ges bara när runtimen säger att den har kvar förra trädet (sista ordet i

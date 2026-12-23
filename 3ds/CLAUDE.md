@@ -98,6 +98,10 @@ cargo 3ds clippy --release      # ska vara utan varningar
   testbänkens inspelning). Allt i `askr-3ds` utom GPU, HID och SD-kort provas på skrivbordet med
   Askrs `module/e2e/tests/n3ds.rs`.
 
+- CIA: `./package-cia.sh` efter bygget (README.md, "Askr som CIA"). Titel-ID `000400000FA5C200` får
+  aldrig ändras; höj `ASKR_CIA_VERSION` för varje utgåva.
+- `wasmi` byggs med `opt-level = 3`, resten med `"s"` (`Cargo.toml`): tolken blir 42 % snabbare på PC.
+
 - Bygg bara i `target-3ds`, aldrig i `/home/claude/ymer/target` (den delas
   med andra byggen). Disken är trång: `cargo clean` i `target-3ds` om det
   behövs; ett fullt releasebygge (std + ctru + citro3d) tar ca 350 MB.

@@ -144,6 +144,9 @@ pub struct GameModule {
     description: std::sync::Arc<Description>,
     /// Pågående inspelning (se [`crate::trace`]).
     trace: Option<SharedTrace>,
+    /// Runtimens block i modulens minne för indata, `(ptr, storlek)`: återanvänds mellan anropen
+    /// (P5b), så att varje anrop slipper ett `alloc` och ett `dealloc`.
+    input: (u32, u32),
     /// Tid i modulens anrop (inklusive värdfunktionerna de anropar) sedan laddningen.
     busy: std::time::Duration,
 }
@@ -186,6 +189,7 @@ impl GameModule {
             guest,
             description,
             trace: None,
+            input: (0, 0),
             busy: std::time::Duration::ZERO,
         })
     }
@@ -297,14 +301,25 @@ impl GameModule {
         result.map(Some)
     }
 
+    /// Skriver `bytes` i indatablocket (ett större vid behov) och ger pekaren och längden.
+    fn write_input(&mut self, bytes: &[u8]) -> Result<(u32, u32)> {
+        let len = u32::try_from(bytes.len()).context("indatat är för stort")?;
+        if len > self.input.1 || self.input.0 == 0 {
+            let (ptr, size) = std::mem::take(&mut self.input);
+            if ptr != 0 {
+                self.guest.dealloc(ptr, size)?;
+            }
+            // Lite att växa i, utan att en jättestor blob dubblar minnet.
+            let size = len.max(256).saturating_add(len.min(64 * 1024) / 2);
+            self.input = (self.guest.alloc(size)?, size);
+        }
+        self.guest.write_memory(self.input.0, bytes)?;
+        Ok((self.input.0, len))
+    }
+
     fn run_ui_inner(&mut self, dt: f32, input: &[u8]) -> Result<Vec<u8>> {
-        let in_len = u32::try_from(input.len()).context("UI-indatat är för stort")?;
-        let ptr = self.guest.alloc(in_len)?;
-        self.guest.write_memory(ptr, input)?;
-        let packed = self.guest.run_ui(dt, ptr, in_len);
-        let freed = self.guest.dealloc(ptr, in_len);
-        let packed = packed?;
-        freed?;
+        let (ptr, in_len) = self.write_input(input)?;
+        let packed = self.guest.run_ui(dt, ptr, in_len)?;
         let (optr, olen) = unpack(packed);
         if olen == 0 {
             return Ok(Vec::new());
@@ -317,7 +332,7 @@ impl GameModule {
     /// Kör system `id` med en rows-blob (se [`crate::rows`]).
     pub fn run_system(&mut self, id: u32, dt: f32, rows: &[u8]) -> Result<SystemOutput> {
         let blob = self.run_system_raw(id, dt, rows)?;
-        parse_output(&self.description, &blob, rows.len())
+        parse_output(&self.description, blob, rows.len())
     }
 
     /// Som [`GameModule::run_system`], men ger utdata-blobben otolkad.
@@ -331,22 +346,15 @@ impl GameModule {
     }
 
     fn run_system_inner(&mut self, id: u32, dt: f32, rows: &[u8]) -> Result<Vec<u8>> {
-        let name = self
-            .description
-            .system(id)
-            .with_context(|| format!("modulen har inget system med id {id}"))?
-            .name
-            .clone();
-        let in_len = u32::try_from(rows.len()).context("rows-blobben är för stor")?;
-        let ptr = self.guest.alloc(in_len)?;
-        self.guest.write_memory(ptr, rows)?;
-        let packed = self.guest.run_system(id, dt, ptr, in_len);
-        // Indata ägs av runtimen att frigöra; gör det även om anropet felade.
-        let freed = self.guest.dealloc(ptr, in_len);
-        let packed = packed?;
-        freed?;
+        ensure!(
+            self.description.system(id).is_some(),
+            "modulen har inget system med id {id}"
+        );
+        let (ptr, in_len) = self.write_input(rows)?;
+        let packed = self.guest.run_system(id, dt, ptr, in_len)?;
         // 0 är gästens svar på ett fel (den loggar orsaken); ingen bloc att läsa eller frigöra.
         if packed == 0 {
+            let name = self.description.system(id).map_or("", |s| &s.name);
             bail!(
                 "system {id} ({name:?}) failed inside the module (the reason is in the module's log)"
             );
@@ -386,12 +394,10 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn parse_output(desc: &Description, blob: &[u8], rows_len: usize) -> Result<SystemOutput> {
-    let mut r = Reader(blob);
-    let rows = r
-        .take(rows_len)
-        .context("output-blobben är kortare än rows-delen")?
-        .to_vec();
+fn parse_output(desc: &Description, mut blob: Vec<u8>, rows_len: usize) -> Result<SystemOutput> {
+    let mut r = Reader(&blob);
+    r.take(rows_len)
+        .context("output-blobben är kortare än rows-delen")?;
     let count = r.u32().context("output-blobben saknar command_count")?;
     let mut commands = Vec::new();
     for i in 0..count {
@@ -431,5 +437,10 @@ fn parse_output(desc: &Description, blob: &[u8], rows_len: usize) -> Result<Syst
         "output-blobben har {} överflödiga bytes efter kommandona",
         r.0.len()
     );
-    Ok(SystemOutput { rows, commands })
+    // Raderna ligger först: kapa bloben i stället för att kopiera dem.
+    blob.truncate(rows_len);
+    Ok(SystemOutput {
+        rows: blob,
+        commands,
+    })
 }

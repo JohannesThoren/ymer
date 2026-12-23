@@ -237,6 +237,40 @@ bild, knappar, pekskärm och sparfiler. Uppmätt före det här på gamla 3DS (i
 Kvar: nät och konto, tangentbord för textfält, laddbild vid nivåbyte (ca 2,6 s stillastående),
 knappbilder A/B/X/Y i HUD:en, tryck kortare än en bildruta (HID läses en gång per bild).
 
+## Iteration 6: CIA (P6) och P5b (2026-12-23, bygger, oprövat på konsol)
+
+**CIA.** `3ds/package-cia.sh` gör `askr-3ds.cia` av samma `.elf` som `.3dsx`-filen; titel-ID, installation och
+avinstallation står i `3ds/README.md`. Kontrollerad med `ctrtool`, aldrig installerad härifrån.
+
+**P5b, uppmätt på PC** (`askr_profile`, `tiles=layer`, bildrutorna 50-99; wasmi lat översättning):
+
+| Per steg | före | efter |
+|---|---:|---:|
+| Modulen, wasm-instruktioner (wasmtime) | 292 435 | 157 799 |
+| Modulen, wasmi-bränsle | 733 435 | 357 885 |
+| Modulen, ms | 0,26 | 0,13 |
+| Motorn, ms | 0,075 | 0,037 |
+| Första steget, wasmi-bränsle | 26,5 M | 21,1 M |
+| Tolken byggd som på 3DS (`"s"` mot `wasmi` på 3), modulen uppspelad, ms | 0,218 | 0,127 |
+
+**Uppskattning på gamla 3DS** (ur 36,3 + 17,3 ms): modul ca 18 + motor ca 9 = **ca 27 ms per steg**, och
+kortare om tolkens `opt-level = 3` ger något på ARM11 (på PC 42 %, men konsolens instruktionscache är 16 kB, så
+det räknas inte med). Delmålet 35 ms bör hålla; `sdmc:/askr-3ds.txt` ger svaret.
+
+- **Wasmi-bränslet överskattar korta anrop.** Ett tomt anrop kostade 12 100 i wasmi-bränsle men 2 600
+  instruktioner. Troligen debiterar wasmi ett helt block i förväg även när funktionen går ur tidigt. Räkna i
+  wasmtime-bränsle eller tid. De 19 tomgångsanropen var alltså en mindre post än iteration 4 trodde.
+- **Allokeringar** (en fjärdedel av modulen): `ymer_core::guest::FastAlloc`, en fri lista per storleksklass.
+- **`Rows::field`** sökte på text varje gång; nu minns frågan svaren i den ordning systemet frågar.
+- **Modulen** byggs med `opt-level = 3`; `simulate` slog upp samma fält per monster.
+- **Motorn:** raderna skrivs direkt i bloben, en fråga som kommer tillbaka orörd hoppas över i ett svep,
+  indatablocket i modulen återanvänds, och id-tabellerna har en enkel hash.
+- **Nät och konto stängdes inte av på 3DS:** `net` och `net_send` gick redan ur direkt i solo, och är nu tillsammans
+  ca 0,007 av modulens 0,13 ms. En egen gren för plattformen är inte värd det.
+
+Utdata är oförändrad: `engine_parity` ger samma hash (`f06a88234ef32e45`) med gamla och nya modulen, och 100
+inspelade bildrutor spelas upp byte för byte lika. Taket är Askrs `p5.rs`, 170 000 per steg.
+
 ## Faser
 
 | Fas | Innehåll | Utgång | Tid |

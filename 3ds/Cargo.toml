@@ -54,6 +54,16 @@ opt-level = "s"
 lto = true
 panic = "abort"
 
+# Tolken för fart, resten för storlek (P5b): modulens steg 42 % kortare på PC (0,218 -> 0,127 ms).
+[profile.release.package.wasmi]
+opt-level = 3
+[profile.release.package.wasmi_core]
+opt-level = 3
+[profile.release.package.wasmi_ir]
+opt-level = 3
+[profile.release.package.wasmi_collections]
+opt-level = 3
+
 [profile.dev]
 panic = "abort"
 

@@ -108,6 +108,42 @@ avgör om något ritas alls; resten avgör om det ritas *rätt*.
 Går GPU-starten fel skrivs felet ut och programmet väntar på START i
 stället för att stänga sig, så meddelandet hinner läsas.
 
+## Askr som CIA (ikon på HOME-menyn)
+
+**Bygger och är kontrollerad med `ctrtool`, men har aldrig installerats på en konsol härifrån.**
+
+```sh
+cargo 3ds build --release        # ger askr-3ds.elf (miljön: CLAUDE.md)
+./package-cia.sh                 # ger askr-3ds.cia bredvid .elf-filen
+ASKR_CIA_VERSION=0.2 ./package-cia.sh    # höj för varje ny utgåva
+```
+
+Verktygen är `makerom` och `ctrtool` (Project_CTR) och `bannertool`, byggda ur källkod i
+`/home/claude/ctr-tools` (`make deps && make` i `makerom` och `ctrtool`); `MAKEROM`, `CTRTOOL` och
+`BANNERTOOL` pekar ut andra. Skriptet stannar om titel-ID, version, SD-rättigheten, tjänsterna
+eller någon hash är fel. Tre signaturer är alltid `(FAIL)`: de kräver Nintendos nycklar.
+
+| | |
+|---|---|
+| Titel-ID | `000400000FA5C200` (UniqueId `0xFA5C2`). Ligger i 0xF8000-0xFEFFF, som 3dbrew kallar "evaluation", alltså utanför området för sålda program, och finns inte i 3dbrews titellista. Hembryggda titlar har inget centralt register, så en krock går inte att utesluta. Byt det aldrig: då blir nästa utgåva en ny titel i stället för en uppdatering. |
+| Rättigheter | `cia/askr.rsf`. Ingen `-desc` till makerom: mallen skriver över RSF-filens tjänster, och utan `ps:ps` får `HashMap` inget slumpfrö. |
+| Ikon, banner | `cia/icon.png` (48x48) och `cia/banner.png` (256x128), ritade av Askrs `tools/art/icon_3ds.py`. Bannerns ljud är tystnad. |
+| Spelet | `game.pak` är inbäddat, som i `.3dsx`. `sdmc:/3ds/askr/game.pak` går före om den finns. |
+| Sparfiler | `sdmc:/3ds/askr/saves/`, samma som `.3dsx`-versionen; loggen är `sdmc:/askr-3ds.txt`. |
+
+**Installera.** Kräver en konsol med anpassad firmware (Luma3DS) och installeraren FBI; utan den
+vägrar konsolen filen, för den är inte signerad av Nintendo.
+
+1. Lägg `askr-3ds.cia` på SD-kortet, t.ex. i `sdmc:/cias/`.
+2. Starta FBI, välj *SD*, gå till filen och välj *Install CIA* (eller *Install and delete CIA*).
+3. Gå till HOME-menyn: Askr ligger som en ny inslagen titel. Starta den.
+
+En ny version installeras likadant ovanpå den gamla; sparfilerna rörs inte.
+
+**Avinstallera.** FBI: *Titles*, Askr, *Delete Title*. Eller Systeminställningar, Datahantering,
+Nintendo 3DS, Program. Sparfilerna och loggen ligger kvar på kortet; ta bort `3ds/askr/` och
+`askr-3ds.txt` för hand om de ska bort.
+
 ## Testbänken (`ymer-testbed.3dsx`)
 
 Byggs av samma `cargo 3ds build --release` som demon. Undre skärmen är en
