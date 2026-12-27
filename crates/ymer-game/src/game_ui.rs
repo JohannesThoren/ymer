@@ -152,7 +152,9 @@ pub fn parse_ui_file(bytes: &[u8]) -> Result<Node> {
     parse_ui_file_anchored(bytes, Anchor::TopLeft)
 }
 
-pub(crate) fn parse_ui_file_anchored(bytes: &[u8], anchor: Anchor) -> Result<Node> {
+/// Som [`parse_ui_file`], men toppnoder utan eget `anchor` får `anchor` (skärmens, se
+/// [`anchor_of`]). Editorn visar scenens skärmar med den.
+pub fn parse_ui_file_anchored(bytes: &[u8], anchor: Anchor) -> Result<Node> {
     ensure!(
         bytes.len() <= MAX_BYTES,
         "UI-filen är {} byte, gränsen är {MAX_BYTES}",

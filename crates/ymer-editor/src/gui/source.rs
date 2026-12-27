@@ -992,7 +992,7 @@ impl CodeEditor {
                 if let Some(at) = line.find(&quoted) {
                     let near = lines[i.saturating_sub(2)..=i]
                         .iter()
-                        .any(|l| l.contains(".system("));
+                        .any(|l| l.contains(".system(") || l.contains(".system_queries("));
                     if near {
                         return Some((path.clone(), i + 1, char_len(&line[..at]) + 1));
                     }

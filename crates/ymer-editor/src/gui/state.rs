@@ -8,20 +8,24 @@ use anyhow::{Context, Result, anyhow, ensure};
 use bevy_ecs::prelude::{Entity, World};
 use image::RgbaImage;
 use ron::value::RawValue;
-use ymer_core::{AssetSource, EntityName, GlobalTransform, Sprite, Transform, Vec2};
+use ymer_core::{AssetSource, EntityName, GlobalTransform, Sprite, TileLayer, Transform, Ui, Vec2};
 use ymer_mod::ModPack;
-use ymer_pak::{LooseFiles, PakArchive};
+use ymer_pak::PakArchive;
 use ymer_render_soft::TextureFilter as SoftFilter;
 use ymer_runtime::game_runtime::GameRuntime;
-use ymer_runtime::manifest::TextureFilter;
+use ymer_runtime::game_ui::{anchor_of, parse_ui_file_anchored};
+use ymer_runtime::manifest::{GameManifest, TextureFilter};
+use ymer_runtime::presentation::ui_font_bytes;
 use ymer_runtime::runner::apply_mods_packs;
 use ymer_scene::{Scene, SceneEntity, TypeRegistry, register_builtin_types};
 use ymer_script::{ComponentDesc, Description, FieldType, GameModule, Scalar};
 
 use super::code::{self, GAME_PREFIX, SystemMatch};
 use super::edit::{self, InspectorItem};
+use super::files::{self, GameFiles, ProjectFiles};
 use super::live::{self, LiveFilter, LiveList};
 use super::play::{self, PlayInput};
+use super::preview::{self, ImagePreview, Page, Preview, UiPreview};
 use super::viewport::{self, Bounds, Pickable};
 use crate::export::{ExportOptions, build_module, export_game_with_scene, export_pak_with_scene};
 use crate::project::Project;
@@ -96,6 +100,9 @@ struct Playing {
     steps: u32,
     /// The UI frame, pointer, held keys and viewport size the game gets.
     input: PlayInput,
+    /// Every texture in the game, as the runner loads them: read once, since the
+    /// game's files do not change while it runs.
+    textures: Vec<(String, RgbaImage)>,
     /// `step` does nothing while paused; `step_once` still advances a frame.
     paused: bool,
     /// The running entity the live view shows (E-26), and its label when it
@@ -151,7 +158,12 @@ pub enum InspectorRow {
 
 pub struct EditorState {
     project: Project,
+    /// The open scene's file, relative to the project root.
+    scene_path: String,
     scene: Scene,
+    files: ProjectFiles,
+    /// A UI file or an image shown instead of the scene.
+    preview: Option<Preview>,
     entities: Vec<EntityInfo>,
     selected: Option<usize>,
     play: PlayState,
@@ -182,7 +194,8 @@ pub struct EditorState {
 impl EditorState {
     /// Opens the project's start scene from its real files.
     pub fn open(project: Project) -> Result<Self> {
-        let path = project.root().join(&project.start_scene);
+        let scene_path = project.start_scene.clone();
+        let path = project.root().join(&scene_path);
         let mut scene = Scene::load(&path)
             .with_context(|| format!("could not load the start scene {}", path.display()))?;
         let mut status = "Ready".to_string();
@@ -195,7 +208,10 @@ impl EditorState {
         };
         let entities = entity_infos(&scene);
         Ok(Self {
+            files: ProjectFiles::scan(&project),
+            preview: None,
             project,
+            scene_path,
             scene,
             entities,
             selected: None,
@@ -214,6 +230,202 @@ impl EditorState {
             module_error: None,
             mod_schemas: BTreeMap::new(),
         })
+    }
+
+    // ------------------------------------------------------ project files
+
+    /// The project's scenes, UI files, images and mods, as of the last
+    /// [`refresh_files`](Self::refresh_files).
+    pub fn files(&self) -> &ProjectFiles {
+        &self.files
+    }
+
+    /// Reads the project's directories again.
+    pub fn refresh_files(&mut self) {
+        self.files = ProjectFiles::scan(&self.project);
+    }
+
+    /// The open scene's file, relative to the project root.
+    pub fn scene_path(&self) -> &str {
+        &self.scene_path
+    }
+
+    /// Opens another scene of the project; the undo history starts afresh. Refused
+    /// while a game plays or the open scene has unsaved changes.
+    pub fn open_scene(&mut self, path: &str) -> Result<(), String> {
+        if self.play == PlayState::Playing {
+            return self.fail("Stop the game to open another scene");
+        }
+        if path == self.scene_path {
+            self.preview = None;
+            return Ok(());
+        }
+        if self.is_dirty() {
+            return self.fail(format!(
+                "{} has unsaved changes; save (Ctrl+S) or undo them first",
+                self.scene_path
+            ));
+        }
+        let mut scene = match Scene::load(self.project.root().join(path)) {
+            Ok(scene) => scene,
+            Err(err) => return self.fail(format!("Cannot open {path}: {err:#}")),
+        };
+        // `refresh` reports a scene that loads but cannot be shown.
+        self.status = format!("Opened {path}");
+        std::mem::swap(&mut self.scene, &mut scene);
+        self.scene_path = path.to_string();
+        self.preview = None;
+        self.selected = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.saved_at = Some(0);
+        self.group_open = false;
+        self.refresh();
+        Ok(())
+    }
+
+    /// The UI file or image shown instead of the scene.
+    pub fn preview(&self) -> Option<&Preview> {
+        self.preview.as_ref()
+    }
+
+    /// Back to the scene.
+    pub fn close_preview(&mut self) {
+        self.preview = None;
+    }
+
+    /// Shows a `.ui` file as the game draws it, with its nodes in the hierarchy
+    /// panel. A file that does not parse is an error and changes nothing else.
+    pub fn open_ui(&mut self, path: &str) -> Result<(), String> {
+        if self.play == PlayState::Playing {
+            return self.fail("Stop the game to look at a UI file");
+        }
+        let platform = files::platform_of(path);
+        let source = GameFiles::for_platform(&self.project, platform);
+        let read = || {
+            let bytes = GameFiles::new(&self.project)
+                .read(path)
+                .map_err(|e| e.to_string())?;
+            let manifest = self.manifest();
+            let font = ui_font_bytes(&manifest, source.as_ref());
+            let window = (manifest.window.width, manifest.window.height);
+            UiPreview::read(path, &bytes, platform, window, &font)
+        };
+        match read() {
+            Ok(ui) => {
+                self.status = format!("{path}: {} nodes", ui.nodes.len());
+                self.selected = None;
+                self.preview = Some(Preview::Ui(ui));
+                Ok(())
+            }
+            Err(err) => self.fail(format!("Cannot open {path}: {err}")),
+        }
+    }
+
+    /// Shows an image of the project.
+    pub fn open_image(&mut self, path: &str) -> Result<(), String> {
+        if self.play == PlayState::Playing {
+            return self.fail("Stop the game to look at an image");
+        }
+        let image = GameFiles::new(&self.project)
+            .read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| image::load_from_memory(&bytes).map_err(|e| e.to_string()));
+        match image {
+            Ok(image) => {
+                self.status = path.to_string();
+                self.selected = None;
+                self.preview = Some(Preview::Image(ImagePreview {
+                    path: path.to_string(),
+                    image: image.to_rgba8(),
+                }));
+                Ok(())
+            }
+            Err(err) => self.fail(format!("Cannot open {path}: {err}")),
+        }
+    }
+
+    /// Selects a node of the shown UI file (`None`: none).
+    pub fn select_ui_node(&mut self, index: Option<usize>) {
+        if let Some(Preview::Ui(ui)) = &mut self.preview {
+            ui.selected = index.filter(|i| *i < ui.nodes.len());
+        }
+    }
+
+    /// The topmost node of the shown UI file under a viewport pixel.
+    pub fn pick_ui_node(&self, x: f32, y: f32, width: u32, height: u32) -> Option<usize> {
+        match &self.preview {
+            Some(Preview::Ui(ui)) => ui.node_at(ymer_ui::Vec2::new(x, y), width, height),
+            _ => None,
+        }
+    }
+
+    /// What the viewport shows, for the tag in its corner.
+    pub fn view_tag(&self) -> String {
+        let screens = |pages: &[Page]| match pages {
+            [upper, lower] => format!(
+                "3DS: upper screen {} x {}, lower {} x {}",
+                upper.pixels.0, upper.pixels.1, lower.pixels.0, lower.pixels.1
+            ),
+            [page] => format!("window {} x {}", page.pixels.0, page.pixels.1),
+            _ => String::new(),
+        };
+        match &self.preview {
+            Some(Preview::Ui(ui)) => format!("UI, {}", screens(&ui.pages)),
+            Some(Preview::Image(image)) => {
+                format!("Image, {} x {}", image.image.width(), image.image.height())
+            }
+            None => match self.selected_ui() {
+                Some(ui) if ui.source.is_empty() => {
+                    "Scene: this screen is drawn by the game module, press Play".to_string()
+                }
+                _ => "Scene".to_string(),
+            },
+        }
+    }
+
+    /// `game.ron` as Play and export write it; a broken template gives the defaults
+    /// (Play reports it).
+    fn manifest(&self) -> GameManifest {
+        self.project
+            .export_manifest()
+            .unwrap_or_else(|_| self.project.game_manifest())
+    }
+
+    /// The selected entity's `Ui` component.
+    fn selected_ui(&self) -> Option<Ui> {
+        let entity = *self.edit_entities.get(self.selected?)?;
+        self.edit_world.get::<Ui>(entity).cloned()
+    }
+
+    /// The scene's screens as the viewport shows them: the selected entity's (also
+    /// a hidden one), otherwise every visible one, lowest layer first. A file that
+    /// cannot be read is left out; opening it from the Project panel tells why.
+    fn scene_pages(&self, source: &dyn AssetSource, window: (u32, u32)) -> Vec<Page> {
+        let mut screens: Vec<Ui> = match self.selected_ui() {
+            Some(ui) => vec![ui],
+            None => self
+                .edit_entities
+                .iter()
+                .filter_map(|e| self.edit_world.get::<Ui>(*e))
+                .filter(|ui| ui.visible)
+                .cloned()
+                .collect(),
+        };
+        screens.sort_by_key(|ui| ui.layer);
+        let nodes: Vec<ymer_ui::Node> = screens
+            .iter()
+            .filter(|ui| !ui.source.is_empty())
+            .filter_map(|ui| {
+                let bytes = source.read(&ui.source).ok()?;
+                parse_ui_file_anchored(&bytes, anchor_of(ui.anchor)).ok()
+            })
+            .flat_map(|root| root.children)
+            .collect();
+        if nodes.is_empty() {
+            return Vec::new();
+        }
+        preview::pages(files::platform_of(&self.scene_path), window, nodes)
     }
 
     /// Uses `schema` as the game module's description (tests, examples)
@@ -255,6 +467,7 @@ impl EditorState {
             self.status = "Stop the game to reload the code".to_string();
             return;
         }
+        self.refresh_files();
         self.mod_schemas = scan_mods(self.project.root());
         let mods = self.mods_note();
         match self.load_schema(built) {
@@ -306,6 +519,7 @@ impl EditorState {
             self.status = "Stop the game to reload the code".to_string();
             return;
         }
+        self.refresh_files();
         self.mod_schemas = scan_mods(self.project.root());
         let loaded = self.mod_schemas.values().filter(|r| r.is_ok()).count();
         self.status = format!("Mods loaded: {loaded} of {}", self.mod_schemas.len());
@@ -421,6 +635,7 @@ impl EditorState {
         }
         match self.start_play() {
             Ok(playing) => {
+                self.preview = None;
                 self.playing = Some(playing);
                 self.play = PlayState::Playing;
                 self.status = "Game started".to_string();
@@ -441,8 +656,9 @@ impl EditorState {
         };
         let dir = tempfile::tempdir().context("cannot create a temporary game directory")?;
         let pak = dir.path().join("game.pak");
-        // The edited scene replaces the start scene's file, saved or not.
-        let scene_path = self.project.start_scene.clone();
+        // The edited scene replaces its own file, saved or not. The game still
+        // starts in the project's start scene, whichever scene is open.
+        let scene_path = self.scene_path.clone();
         let scene_text = self.scene.to_ron()?;
         export_pak_with_scene(
             &self.project,
@@ -456,9 +672,15 @@ impl EditorState {
         // Saves and mod choices stay in memory; Play never writes the project.
         let (source, packs) = apply_mods_packs(base, self.project.root(), false)?;
         let runtime = GameRuntime::load_with_mods(source, &packs)?;
-        let entities = match_runtime_entities(&runtime, self.scene.entities.len());
+        let is_start = scene_path == self.project.start_scene;
+        let entities = is_start
+            .then(|| match_runtime_entities(&runtime, self.scene.entities.len()))
+            .flatten();
         let input = PlayInput::new(&runtime)?;
+        let source = runtime.source();
+        let textures = viewport::read_textures(source.as_ref(), source.list("", "png"));
         let mut playing = Playing {
+            textures,
             runtime,
             entities,
             steps: 0,
@@ -738,9 +960,9 @@ impl EditorState {
         let options = ExportOptions {
             module: self.module_override.clone(),
         };
-        // The edited scene replaces the start scene's file, saved or not, as in Play.
+        // The edited scene replaces its own file, saved or not, as in Play.
         let scene = match self.scene.to_ron() {
-            Ok(text) => (self.project.start_scene.clone(), text.into_bytes()),
+            Ok(text) => (self.scene_path.clone(), text.into_bytes()),
             Err(err) => {
                 self.status = format!("Export failed: {err:#}");
                 return;
@@ -762,14 +984,12 @@ impl EditorState {
     /// Renders what the viewport shows: the running game while playing (through
     /// its camera when it has one), else the edited scene.
     pub fn render_viewport(&mut self, width: u32, height: u32) -> Result<RgbaImage> {
-        let prefix = self.project.textures_dir.clone();
         let bounds = self.view_bounds();
         match self.playing.as_mut() {
             Some(playing) => {
                 // As the runner's window: the game's clear colour, the world
                 // through its own camera, then its UI fitted to the viewport.
                 playing.input.set_view(width, height);
-                let source = Arc::clone(playing.runtime.source());
                 let manifest = playing.runtime.manifest();
                 let filter = match manifest.texture_filter {
                     TextureFilter::Linear => SoftFilter::Linear,
@@ -782,12 +1002,11 @@ impl EditorState {
                     clear,
                     filter: Some(filter),
                     ui: playing.input.ui_look(document.as_ref(), scale),
+                    pages: None,
+                    textures: viewport::Textures::Loaded(&playing.textures),
                 };
-                // Every texture in the game, as `GameRuntime::render_image` loads them.
                 viewport::render_frame(
                     playing.runtime.world_mut(),
-                    source.as_ref(),
-                    "",
                     viewport::ViewMode::GameCamera(bounds),
                     width,
                     height,
@@ -795,15 +1014,43 @@ impl EditorState {
                 )
             }
             None => {
-                let source = LooseFiles::new(self.project.root());
-                viewport::render_world(
-                    &mut self.edit_world,
-                    &source,
-                    &prefix,
-                    bounds,
-                    width,
-                    height,
-                )
+                let platform = files::platform_of(
+                    self.preview
+                        .as_ref()
+                        .map_or(self.scene_path.as_str(), Preview::path),
+                );
+                let source = GameFiles::for_platform(&self.project, platform);
+                let manifest = self.manifest();
+                let window = (manifest.window.width, manifest.window.height);
+                let scene_pages;
+                let mut no_world = World::new();
+                let (world, bounds, pages) = match &self.preview {
+                    Some(Preview::Image(image)) => {
+                        return Ok(preview::draw_image(&image.image, width, height));
+                    }
+                    Some(Preview::Ui(ui)) => (&mut no_world, None, &ui.pages),
+                    None => {
+                        scene_pages = self.scene_pages(source.as_ref(), window);
+                        (&mut self.edit_world, bounds, &scene_pages)
+                    }
+                };
+                let font = if pages.is_empty() {
+                    Vec::new()
+                } else {
+                    ui_font_bytes(&manifest, source.as_ref())
+                };
+                let look = viewport::GameLook {
+                    clear: viewport::CLEAR,
+                    filter: None,
+                    ui: None,
+                    pages: (!pages.is_empty()).then_some(viewport::PagesLook {
+                        pages,
+                        font: &font,
+                        backdrop: bounds.is_none().then_some(manifest.clear_color),
+                    }),
+                    textures: viewport::Textures::Used(source.as_ref()),
+                };
+                viewport::render_frame(world, viewport::ViewMode::Fit(bounds), width, height, &look)
             }
         }
     }
@@ -1530,12 +1777,12 @@ impl EditorState {
         self.saved_at != Some(self.undo.len())
     }
 
-    /// Writes the edited scene to the project's start scene file.
+    /// Writes the edited scene to its file.
     pub fn save(&mut self) -> Result<(), String> {
         if self.play == PlayState::Playing {
             return self.fail(PLAYING_MSG);
         }
-        let path = self.project.root().join(&self.project.start_scene);
+        let path = self.project.root().join(&self.scene_path);
         if let Err(err) = self.scene.save(&path) {
             return self.fail(format!("Save failed: {err:#}"));
         }
@@ -1552,10 +1799,11 @@ impl EditorState {
         let mut items = Vec::new();
         for (index, entity) in self.edit_entities.iter().enumerate() {
             let e = self.edit_world.entity(*entity);
-            if let (Some(sprite), Some(global)) = (e.get::<Sprite>(), e.get::<GlobalTransform>()) {
+            let size = viewport::flat_size(e.get::<Sprite>(), e.get::<TileLayer>());
+            if let (Some(size), Some(global)) = (size, e.get::<GlobalTransform>()) {
                 items.push(Pickable {
                     index,
-                    size: sprite.size,
+                    size,
                     world: global.0,
                 });
             }
@@ -1592,6 +1840,19 @@ impl EditorState {
         if self.play == PlayState::Playing {
             return self.live_outline(width, height);
         }
+        match &self.preview {
+            Some(Preview::Ui(ui)) => {
+                let r = ui.node_rect(ui.selected?, width, height)?;
+                return Some([
+                    (r.x, r.y),
+                    (r.right(), r.y),
+                    (r.right(), r.bottom()),
+                    (r.x, r.bottom()),
+                ]);
+            }
+            Some(Preview::Image(_)) => return None,
+            None => {}
+        }
         let selected = self.selected?;
         let item = self.pickables().into_iter().find(|p| p.index == selected)?;
         let bounds = self.view_bounds();
@@ -1612,7 +1873,10 @@ impl EditorState {
         let world = playing.runtime.world_mut();
         ymer_core::propagate_transforms(world);
         let e = world.get_entity(entity).ok()?;
-        let (size, global) = (e.get::<Sprite>()?.size, e.get::<GlobalTransform>()?.0);
+        let (size, global) = (
+            viewport::flat_size(e.get::<Sprite>(), e.get::<TileLayer>())?,
+            e.get::<GlobalTransform>()?.0,
+        );
         let view_proj = live::game_view_proj(world, bounds, width, height);
         let z = global.w_axis.z;
         Some(viewport::sprite_corners(size, global).map(|c| {
@@ -1631,8 +1895,9 @@ impl EditorState {
             None => "nothing selected".to_string(),
         };
         format!(
-            "{}  |  {} entities{}  |  {}  |  {}",
+            "{}  |  {}: {} entities{}  |  {}  |  {}",
             self.status,
+            self.scene_path,
             self.entities.len(),
             if self.is_dirty() { " *" } else { "" },
             selection,
@@ -1705,28 +1970,10 @@ fn check_names(schema: &Description, mod_module: bool) -> Result<()> {
 /// repeated mod id keeps the first, as the runner does.
 fn scan_mods(root: &Path) -> BTreeMap<String, Result<Description, String>> {
     let mut found = BTreeMap::new();
-    let Ok(read) = std::fs::read_dir(root.join("mods")) else {
-        return found;
-    };
-    let mut paths: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
-        let Some(file) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            continue;
-        };
-        let pack = if path.is_dir() {
-            if !path.join("mod.json").is_file() {
-                continue;
-            }
-            ModPack::from_dir(&path)
-        } else if path.extension().is_some_and(|e| e == "pak") {
-            ModPack::from_pak_file(&path)
-        } else {
-            continue;
-        };
-        match pack {
+    for (file, path) in files::mod_paths(root) {
+        match files::read_mod(&path) {
             Err(err) => {
-                found.entry(file).or_insert_with(|| Err(err.to_string()));
+                found.entry(file).or_insert(Err(err));
             }
             Ok(pack) => {
                 let Some(module) = pack.manifest.module.clone() else {
@@ -1885,7 +2132,15 @@ fn ron_fields(text: &str) -> Vec<(String, String)> {
     match ron::from_str::<ron::Value>(text) {
         Ok(ron::Value::Map(map)) => map
             .iter()
-            .map(|(k, v)| (ron_text(k).trim_matches('"').to_string(), ron_text(v)))
+            .map(|(k, v)| {
+                let name = ron_text(k).trim_matches('"').to_string();
+                // RON's untyped value drops the name of an enum value (`anchor: center`).
+                let value = match v {
+                    ron::Value::Unit => bare_word(text, &name),
+                    _ => None,
+                };
+                (name, value.unwrap_or_else(|| ron_text(v)))
+            })
             .collect(),
         // `("x")` is a newtype struct; RON's untyped value reads it as a one-element sequence.
         Ok(ron::Value::Seq(items)) if items.len() == 1 => {
@@ -1894,6 +2149,23 @@ fn ron_fields(text: &str) -> Vec<(String, String)> {
         Ok(other) => vec![("value".to_string(), ron_text(&other))],
         Err(_) => vec![("value".to_string(), text.trim().to_string())],
     }
+}
+
+/// The word written as the value of `field` in a struct's RON text.
+fn bare_word(text: &str, field: &str) -> Option<String> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(field).find_map(|(at, _)| {
+        if text[..at].ends_with(is_word) {
+            return None;
+        }
+        let value = text[at + field.len()..].trim_start().strip_prefix(':')?;
+        let word: String = value
+            .trim_start()
+            .chars()
+            .take_while(|c| is_word(*c))
+            .collect();
+        (!word.is_empty()).then_some(word)
+    })
 }
 
 fn ron_text(value: &ron::Value) -> String {

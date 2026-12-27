@@ -9,6 +9,8 @@
 //! `code_status`, `tag:<Component>` and `unused:<Component>`. While playing
 //! (E-26): `pause`, `step`, `live:<entity bits>` (live list rows), `live_search`,
 //! `live_component`, `live_count`, `live_prev`, `live_next` and `live_scroll`.
+//! The Project panel has `scene:<path>`, `ui:<path>`, `image:<path>`, `mod:<id>` and
+//! `refresh_files`; a UI file shown has `ui_node:<index>` and `preview_close`.
 
 use std::collections::HashMap;
 
@@ -20,6 +22,7 @@ use super::code::{SystemMatch, describe_system};
 use super::code_ui::{CodeGrid, GUTTER_W, TEXT_PAD, code_center};
 use super::edit::{EditKind, EditWidget, InspectorItem};
 use super::live::{LIVE_PAGE, LiveEntity};
+use super::preview::{Preview, UiPreview};
 use super::source::{CodeEditor, Move, Pos};
 use super::state::{EditorState, InspectorRow, PlayState};
 use crate::settings::clamp_scale;
@@ -71,8 +74,12 @@ const TOP_BAR: f32 = 40.0;
 const STATUS_BAR: f32 = 26.0;
 const LEFT_PANEL: f32 = 240.0;
 const RIGHT_PANEL: f32 = 320.0;
+/// The Project panel under the hierarchy.
+const FILES_PANEL: f32 = 270.0;
 const HEADER_HEIGHT: f32 = 30.0;
 const ROW_HEIGHT: f32 = 24.0;
+/// The most input fields on one inspector line.
+const WIDGETS_PER_ROW: usize = 4;
 /// What the Step button advances a paused game by (one frame at 60 Hz, the
 /// window's tick).
 const STEP_DT: f32 = 1.0 / 60.0;
@@ -106,6 +113,18 @@ pub(super) fn small_button(id: &str, label: &str, width: f32) -> Node {
 }
 
 fn hierarchy_header() -> Node {
+    bar_header(
+        "Hierarchy",
+        vec![
+            small_button("entity_add", "+", 24.0),
+            small_button("entity_duplicate", "Dup", 38.0),
+            small_button("entity_delete", "Del", 34.0),
+        ],
+    )
+}
+
+/// A panel's title with buttons at the right.
+fn bar_header(title: &str, buttons: Vec<Node>) -> Node {
     Node::panel()
         .with_style(
             Style::row()
@@ -115,13 +134,11 @@ fn hierarchy_header() -> Node {
                 .with_align(Align::Center)
                 .with_background(theme::HEADER),
         )
-        .with_child(Node::label("Hierarchy").with_style(text(13.0, theme::DIM)))
+        .with_child(Node::label(title).with_style(text(13.0, theme::DIM)))
         .with_child(
             Node::spacer().with_style(Style::default().with_size(Size::Fill, Size::Fixed(1.0))),
         )
-        .with_child(small_button("entity_add", "+", 24.0))
-        .with_child(small_button("entity_duplicate", "Dup", 38.0))
-        .with_child(small_button("entity_delete", "Del", 34.0))
+        .with_children(buttons)
 }
 
 fn hierarchy(state: &EditorState) -> Node {
@@ -151,7 +168,7 @@ fn hierarchy(state: &EditorState) -> Node {
         )
         .with_child(hierarchy_header())
         .with_child(
-            Node::panel()
+            Node::scroll("hierarchy_scroll")
                 .with_style(
                     Style::column()
                         .with_size(Size::Fill, Size::Fill)
@@ -160,6 +177,164 @@ fn hierarchy(state: &EditorState) -> Node {
                 )
                 .with_children(rows),
         )
+}
+
+/// A list row of the left panel that is a button.
+fn list_row(id: String, label: String, indent: f32, size: f32, active: bool) -> Node {
+    Node::button(id, label).with_style(
+        Style::default()
+            .with_size(Size::Fill, Size::Fixed(22.0))
+            .with_padding(Edges::new(indent, 8.0, 0.0, 0.0))
+            .with_text_align(TextAlign::Middle)
+            .with_font_size(size)
+            .with_clip(true)
+            .with_color(if active { Color::WHITE } else { theme::TEXT })
+            .with_background(if active {
+                theme::SELECTED
+            } else {
+                theme::PANEL
+            }),
+    )
+}
+
+/// The project's scenes, UI files, mods and images.
+fn project_panel(state: &EditorState) -> Node {
+    let files = state.files();
+    let shown = state.preview().map(Preview::path);
+    let heading = |title: &str, count: usize| {
+        Node::label(format!("{title} ({count})"))
+            .with_style(text(12.0, theme::DIM).with_padding(Edges::new(12.0, 8.0, 6.0, 3.0)))
+    };
+    let mut rows = Vec::new();
+    for (title, prefix, paths) in [("Scenes", "scene", &files.scenes), ("UI", "ui", &files.uis)] {
+        rows.push(heading(title, paths.len()));
+        for path in paths {
+            let active = match shown {
+                Some(shown) => shown == path,
+                None => state.scene_path() == path,
+            };
+            rows.push(list_row(
+                format!("{prefix}:{path}"),
+                short_path(path),
+                20.0,
+                12.0,
+                active,
+            ));
+        }
+    }
+    rows.push(heading("Mods in mods/", files.mods.len()));
+    for m in &files.mods {
+        rows.push(list_row(
+            format!("mod:{}", m.id),
+            m.id.clone(),
+            20.0,
+            12.0,
+            false,
+        ));
+    }
+    rows.push(heading("Images", files.images.len()));
+    for path in &files.images {
+        rows.push(list_row(
+            format!("image:{path}"),
+            short_path(path),
+            20.0,
+            12.0,
+            shown == Some(path),
+        ));
+    }
+    Node::panel()
+        .with_id("project_panel")
+        .with_style(
+            Style::column()
+                .with_size(Size::Fill, Size::Fixed(FILES_PANEL))
+                .with_background(theme::PANEL),
+        )
+        .with_child(bar_header(
+            "Project",
+            vec![small_button("refresh_files", "Refresh", 56.0)],
+        ))
+        .with_child(
+            Node::scroll("project_scroll")
+                .with_style(
+                    Style::column()
+                        .with_size(Size::Fill, Size::Fill)
+                        .with_clip(true),
+                )
+                .with_children(rows),
+        )
+}
+
+/// `assets/ui/main.ui` as `ui/main.ui`, `assets/platform/3ds/ui/main.ui` as
+/// `3ds: ui/main.ui` (the status bar has the whole path).
+fn short_path(path: &str) -> String {
+    let rest = path.split_once('/').map_or(path, |(_, rest)| rest);
+    match rest
+        .strip_prefix("platform/")
+        .and_then(|r| r.split_once('/'))
+    {
+        Some((platform, rest)) => format!("{platform}: {rest}"),
+        None => rest.to_string(),
+    }
+}
+
+/// The hierarchy's place while a UI file or an image is shown.
+fn preview_panel(preview: &Preview) -> Node {
+    let (title, rows) = match preview {
+        Preview::Ui(ui) => (
+            "UI nodes",
+            ui.nodes
+                .iter()
+                .enumerate()
+                .map(|(i, node)| {
+                    list_row(
+                        format!("ui_node:{i}"),
+                        node.label(),
+                        12.0 + 12.0 * node.depth.min(8) as f32,
+                        12.0,
+                        ui.selected == Some(i),
+                    )
+                })
+                .collect(),
+        ),
+        Preview::Image(_) => ("Image", Vec::new()),
+    };
+    Node::panel()
+        .with_id("hierarchy")
+        .with_style(
+            Style::column()
+                .with_size(Size::Fixed(LEFT_PANEL), Size::Fill)
+                .with_background(theme::PANEL),
+        )
+        .with_child(bar_header(
+            title,
+            vec![small_button("preview_close", "Back to scene", 90.0)],
+        ))
+        .with_child(
+            Node::scroll("ui_nodes_scroll")
+                .with_style(
+                    Style::column()
+                        .with_size(Size::Fill, Size::Fill)
+                        .with_padding(Edges::symmetric(0.0, 4.0))
+                        .with_clip(true),
+                )
+                .with_children(rows),
+        )
+}
+
+/// The left column: the scene's entities or a UI file's nodes, over the project's files.
+fn left_column(state: &EditorState) -> Node {
+    Node::panel()
+        .with_style(
+            Style::column()
+                .with_size(Size::Fixed(LEFT_PANEL), Size::Fill)
+                .with_gap(1.0)
+                .with_background(theme::BORDER),
+        )
+        .with_child(match state.preview() {
+            Some(preview) => preview_panel(preview),
+            None => hierarchy(state),
+        })
+        .with_child(project_panel(state))
 }
 
 /// The hierarchy while a game plays: the running world's entities, filtered and paged.
@@ -316,12 +491,19 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
     if state.play_state() == PlayState::Playing {
         return inspector_panel(live_inspector(body, state));
     }
+    if let Some(preview) = state.preview() {
+        return inspector_panel(match preview {
+            Preview::Ui(ui) => ui_inspector(body, ui),
+            Preview::Image(_) => body,
+        });
+    }
     match state.selected().and_then(|i| state.entities().get(i)) {
         None => {
             body = body.with_child(
                 Node::label("Select an entity in the hierarchy")
                     .with_style(text(13.0, theme::FAINT).with_padding(Edges::all(12.0))),
             );
+            body = module_overview(body, state);
         }
         Some(entity) => {
             body = body.with_child(
@@ -363,6 +545,70 @@ fn inspector(state: &EditorState, drafts: &Drafts) -> Node {
         }
     }
     inspector_panel(body)
+}
+
+/// The selected node of a UI file, field by field as the file has them.
+fn ui_inspector(body: Node, ui: &UiPreview) -> Node {
+    let Some(node) = ui.selected.and_then(|i| ui.nodes.get(i)) else {
+        return body.with_child(
+            Node::label("Select a node in the list, or click one in the view")
+                .with_style(text(13.0, theme::FAINT).with_padding(Edges::all(12.0))),
+        );
+    };
+    body.with_child(
+        Node::label(node.label())
+            .with_id("inspector:title")
+            .with_style(text(15.0, theme::TEXT).with_padding(Edges::new(12.0, 12.0, 10.0, 8.0))),
+    )
+    .with_child(section_header("ui_node_header", &node.kind, "read-only"))
+    .with_children(
+        node.fields
+            .iter()
+            .map(|(name, value)| field_row(&node.kind, name, value)),
+    )
+}
+
+/// What the game module declares: its components and its systems (a click on a
+/// system opens its source).
+fn module_overview(mut body: Node, state: &EditorState) -> Node {
+    let Some(schema) = state.module_schema() else {
+        return body;
+    };
+    let row = |id: String, content: String, color: Color| {
+        Node::button(id, content).with_style(
+            text(12.0, color)
+                .with_size(Size::Fill, Size::Fixed(20.0))
+                .with_padding(Edges::new(12.0, 12.0, 0.0, 0.0))
+                .with_text_align(TextAlign::Middle)
+                .with_clip(true),
+        )
+    };
+    body = body.with_child(section_header(
+        "module_systems",
+        "Game module: systems",
+        &schema.systems.len().to_string(),
+    ));
+    for system in &schema.systems {
+        body = body.with_child(row(
+            format!("code:{}", system.name),
+            system.name.clone(),
+            theme::TEXT,
+        ));
+    }
+    body = body.with_child(section_header(
+        "module_components",
+        "Game module: components",
+        &schema.components.len().to_string(),
+    ));
+    for component in &schema.components {
+        let fields: Vec<&str> = component.fields.iter().map(|f| f.name.as_str()).collect();
+        body = body.with_child(row(
+            format!("module_component:{}", component.name),
+            format!("{}  {}", component.name, fields.join(", ")),
+            theme::TEXT,
+        ));
+    }
+    body
 }
 
 fn inspector_panel(body: Node) -> Node {
@@ -568,8 +814,23 @@ fn input_style() -> Style {
 
 /// A field row with one input widget per element.
 fn edit_row(component: &str, name: &str, widgets: &[EditWidget], drafts: &Drafts) -> Node {
+    let id = format!("field:{component}.{name}");
+    if widgets.len() <= WIDGETS_PER_ROW {
+        return edit_line(component, name, widgets, drafts).with_id(id);
+    }
+    // A long list wraps; the name stands by its first line.
+    let lines = widgets.chunks(WIDGETS_PER_ROW).enumerate();
+    Node::panel()
+        .with_id(id)
+        .with_style(Style::column().with_size(Size::Fill, Size::Auto))
+        .with_children(lines.map(|(i, line)| {
+            let name = if i == 0 { name } else { "" };
+            edit_line(component, name, line, drafts)
+        }))
+}
+
+fn edit_line(component: &str, name: &str, widgets: &[EditWidget], drafts: &Drafts) -> Node {
     let mut row = Node::panel()
-        .with_id(format!("field:{component}.{name}"))
         .with_style(
             Style::row()
                 .with_size(Size::Fill, Size::Fixed(ROW_HEIGHT + 2.0))
@@ -584,10 +845,12 @@ fn edit_row(component: &str, name: &str, widgets: &[EditWidget], drafts: &Drafts
     for widget in widgets {
         let id = format!("edit:{component}.{}", widget.path);
         if !widget.label.is_empty() {
-            row = row.with_child(
-                Node::label(widget.label.clone())
-                    .with_style(text(11.0, theme::FAINT).with_size(Size::Fixed(8.0), Size::Auto)),
-            );
+            row = row.with_child(Node::label(widget.label.clone()).with_style(
+                text(11.0, theme::FAINT).with_size(
+                    Size::Fixed(if widget.label.len() > 1 { 15.0 } else { 8.0 }),
+                    Size::Auto,
+                ),
+            ));
         }
         row = row.with_child(match &widget.kind {
             EditKind::Number { value, integer } => {
@@ -655,7 +918,7 @@ fn field_row(component: &str, name: &str, value: &str) -> Node {
         )
         .with_child(
             Node::label(name)
-                .with_style(text(13.0, theme::DIM).with_size(Size::Fixed(96.0), Size::Auto)),
+                .with_style(text(13.0, theme::DIM).with_size(Size::Fixed(112.0), Size::Auto)),
         )
         .with_child(Node::label(value).with_style(text(13.0, theme::TEXT)))
 }
@@ -797,7 +1060,7 @@ fn build_document_with(
                         .with_child(if state.play_state() == PlayState::Playing {
                             live_hierarchy(state)
                         } else {
-                            hierarchy(state)
+                            left_column(state)
                         })
                         .with_child(viewport()),
                     // The hierarchy gives its room to the text; the inspector stays for its Code section.
@@ -1093,6 +1356,11 @@ impl EditorGui {
             position.x * s - (view.x * s).round(),
             position.y * s - (view.y * s).round(),
         );
+        if self.state.preview().is_some() {
+            let node = self.state.pick_ui_node(x, y, w, h);
+            self.state.select_ui_node(node);
+            return;
+        }
         if playing {
             match self.state.pick_live_at(x, y, w, h) {
                 Some(entity) => self.state.select_live(entity),
@@ -1618,6 +1886,25 @@ impl EditorGui {
             self.request = Some(GuiRequest::Close);
         } else if let Some(index) = id.strip_prefix("entity:").and_then(|n| n.parse().ok()) {
             self.state.select(index);
+        } else if let Some(path) = id.strip_prefix("scene:") {
+            // Errors reach the status bar from the state, here and below.
+            self.drafts.clear();
+            let _ = self.state.open_scene(path);
+        } else if let Some(path) = id.strip_prefix("ui:") {
+            let _ = self.state.open_ui(path);
+        } else if let Some(path) = id.strip_prefix("image:") {
+            let _ = self.state.open_image(path);
+        } else if let Some(index) = id.strip_prefix("ui_node:").and_then(|n| n.parse().ok()) {
+            self.state.select_ui_node(Some(index));
+        } else if id == "preview_close" {
+            self.state.close_preview();
+        } else if id == "refresh_files" {
+            self.state.refresh_files();
+        } else if let Some(name) = id.strip_prefix("mod:") {
+            let about = self.state.files().mods.iter().find(|m| m.id == name);
+            if let Some(text) = about.map(|m| format!("Mod {}: {}", m.id, m.about)) {
+                self.state.set_status(text);
+            }
         } else if id == "mode_scene" {
             self.set_mode(Mode::Scene);
         } else if id == "mode_code" {

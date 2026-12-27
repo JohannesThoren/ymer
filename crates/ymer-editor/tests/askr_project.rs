@@ -147,6 +147,15 @@ fn shots() -> Option<PathBuf> {
     Some(dir)
 }
 
+/// Askr starts in its menu; the launch argument `run` goes straight to a run.
+fn start_in_a_run(state: &mut EditorState, more: &[(&str, &str)]) {
+    let mut args = ymer_runtime::launch::LaunchArgs::default();
+    for (key, value) in [("run", "on")].iter().chain(more) {
+        args.set(key, *value).unwrap();
+    }
+    state.runtime_mut().expect("playing").set_launch_args(args);
+}
+
 fn player_x(state: &EditorState) -> f32 {
     let world = state.runtime().expect("playing").world();
     world
@@ -201,7 +210,8 @@ fn askr_builds_plays_and_walks_right_in_the_editor() {
     let state = gui.state_mut();
     state.play();
     assert_eq!(state.play_state(), PlayState::Playing, "{}", state.status());
-    for _ in 0..3 {
+    start_in_a_run(state, &[]);
+    for _ in 0..10 {
         state.step(1.0 / 60.0);
     }
     assert_eq!(state.play_state(), PlayState::Playing, "{}", state.status());
@@ -278,7 +288,7 @@ fn askr_in_play_shows_its_ui_in_the_viewport() {
     gui.state_mut().stop();
 }
 
-/// E-26: the live view on Askr, whose scene has only `Run` and the camera; the
+/// E-26: the live view on Askr, whose scenes have only a few entities; the
 /// rooms, tiles and monsters are spawned by its module. Launch arguments put a
 /// brute and a runner next to the player. Plays a built module as above and
 /// writes `05-live.png` (paused, a monster selected, the live list filtered
@@ -304,10 +314,11 @@ fn askr_paused_in_play_lists_the_running_world_and_inspects_a_monster() {
         "{}",
         gui.state().status()
     );
-    let mut args = ymer_runtime::launch::LaunchArgs::default();
-    args.set("spawn", "brute@2.5,0.5;runner@-2.5,-1").unwrap();
-    args.set("player-hp", "100").unwrap();
-    gui.state_mut().runtime_mut().unwrap().set_launch_args(args);
+    let args = [
+        ("spawn", "brute@2.5,0.5;runner@-2.5,-1"),
+        ("player-hp", "100"),
+    ];
+    start_in_a_run(gui.state_mut(), &args);
     for _ in 0..20 {
         gui.state_mut().step(1.0 / 60.0);
     }
@@ -391,4 +402,47 @@ fn askr_paused_in_play_lists_the_running_world_and_inspects_a_monster() {
     }
     let mut gui = back;
     gui.state_mut().stop();
+}
+
+/// What a user does in Play: click "Spela" in Askr's menu, then the solo button.
+#[test]
+#[ignore = "needs the Askr checkout with its module built"]
+fn a_run_is_started_by_clicking_through_askrs_menu() {
+    let project = Project::open(&askr_dir()).unwrap();
+    let wasm = project.module_file().expect("Askr has a game module");
+    let mut state = EditorState::open(project)
+        .unwrap()
+        .with_module_override(&wasm);
+    state.play();
+    let (w, h) = (960, 540);
+    state.set_play_view(w, h);
+    for _ in 0..3 {
+        state.step(1.0 / 60.0);
+    }
+    for id in ["menu:play", "play:solo"] {
+        let runtime = state.runtime().expect("playing");
+        let window = &runtime.manifest().window;
+        let scale = (w as f32 / window.width as f32).min(h as f32 / window.height as f32);
+        let document = runtime.ui_document().expect("the menu");
+        let points = ymer_ui::Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
+        let laid_out = ymer_ui::layout(&document, points, &ymer_ui::MonospaceMetrics::default());
+        let at = laid_out
+            .rect(id)
+            .unwrap_or_else(|| panic!("no {id}"))
+            .center()
+            * scale;
+        state.game_pointer(Some(ymer_core::Vec2::new(at.x, at.y)));
+        for pressed in [true, false] {
+            state.game_button(pressed);
+            state.step(1.0 / 60.0);
+        }
+        for _ in 0..3 {
+            state.step(1.0 / 60.0);
+        }
+    }
+    for _ in 0..20 {
+        state.step(1.0 / 60.0);
+    }
+    assert_eq!(state.play_state(), PlayState::Playing, "{}", state.status());
+    assert!(state.live_list().total > 100, "{}", state.live_list().total);
 }

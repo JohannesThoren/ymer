@@ -24,7 +24,7 @@ pub const BOTTOM: (u32, u32) = (320, 240);
 /// Pixlar per UI-punkt: spelets UI-bilder är exakt halverade (Askrs G4), så 1 bildpixel = 1 pixel.
 pub const UI_SCALE: f32 = 0.5;
 /// Under det här går DejaVu inte att läsa på skärmarna.
-const MIN_TEXT_PX: f32 = 8.0;
+pub const MIN_TEXT_PX: f32 = 8.0;
 /// Glyfatlasens sida i texlar (256 KiB i RGBA8). Räcker till ett dussin storlekar av 8 till 14
 /// pixlar; varje ny glyf laddar upp hela atlasen, så den hålls liten.
 const ATLAS: u32 = 256;

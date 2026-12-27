@@ -3,22 +3,29 @@
 //! The editor uses its own camera, never one from the scene, and the same
 //! code draws the edited scene and the playing runtime's world.
 
+use std::collections::HashSet;
+
 use anyhow::{Context, Result, ensure};
 use bevy_ecs::prelude::*;
 use image::RgbaImage;
 use ymer_core::{
     AssetSource, BUILTIN_CUBE, BUILTIN_PLANE, BUILTIN_QUAD, Camera, Color, GlobalTransform, Mat4,
-    Sprite, Vec2, Vec3, propagate_transforms,
+    MeshInstance, Sprite, TileLayer, Vec2, Vec3, propagate_transforms,
 };
 use ymer_gfx::{Backend, primitives};
 use ymer_render::Assets;
 use ymer_render_soft::{SoftRenderer, TextureFilter};
 use ymer_runtime::ui_backend::UiBackend;
 use ymer_runtime::{build_render_list_sized, build_render_list_with_view};
-use ymer_ui::{Document, FontAtlas, Rect, State, TextMeasure};
+use ymer_ui::{Command, Document, DrawList, FontAtlas, Rect, State, TextMeasure};
+
+use super::preview::{self, Page, PageText};
 
 /// What the viewport clears to where nothing is drawn.
 pub const CLEAR: Color = Color::rgb(0.006, 0.007, 0.011);
+
+/// The thin line around a UI page.
+const PAGE_EDGE: ymer_ui::Color = ymer_ui::Color::rgb(0.16, 0.17, 0.2);
 
 /// World-space rectangle the view must show (centre and size on the XY plane).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,17 +34,28 @@ pub struct Bounds {
     pub max: Vec2,
 }
 
-/// The XY extent of every sprite in the world, or `None` without sprites.
+/// The size, before its transform, of what an entity draws in the plane: a
+/// sprite's, or a tile layer's columns x rows (a cell is 1 x 1).
+pub fn flat_size(sprite: Option<&Sprite>, layer: Option<&TileLayer>) -> Option<Vec2> {
+    sprite
+        .map(|s| s.size)
+        .or_else(|| layer.map(|l| Vec2::new(l.columns as f32, l.rows as f32)))
+}
+
+/// The XY extent of every sprite and tile layer in the world, or `None` without any.
 /// Expects up to date `GlobalTransform`s.
 pub fn sprite_bounds(world: &mut World) -> Option<Bounds> {
     let mut bounds: Option<Bounds> = None;
-    let mut query = world.query::<(&Sprite, &GlobalTransform)>();
-    for (sprite, global) in query.iter(world) {
+    let mut query = world.query::<(Option<&Sprite>, Option<&TileLayer>, &GlobalTransform)>();
+    for (sprite, layer, global) in query.iter(world) {
+        let Some(size) = flat_size(sprite, layer) else {
+            continue;
+        };
         let centre = global.translation();
         // Sprite sizes are scaled by the transform's own scale in the render list.
         let half = Vec2::new(
-            sprite.size.x * global.0.x_axis.truncate().length(),
-            sprite.size.y * global.0.y_axis.truncate().length(),
+            size.x * global.0.x_axis.truncate().length(),
+            size.y * global.0.y_axis.truncate().length(),
         ) * 0.5;
         let lo = Vec2::new(centre.x, centre.y) - half;
         let hi = Vec2::new(centre.x, centre.y) + half;
@@ -148,44 +166,6 @@ pub enum ViewMode {
     GameCamera(Option<Bounds>),
 }
 
-/// Renders `world` at `width` x `height`. `source` supplies the textures
-/// (every `.png` under `texture_prefix`, named by path as in scene files).
-/// Updates `GlobalTransform` first, so the world may have changed since.
-pub fn render_world(
-    world: &mut World,
-    source: &dyn AssetSource,
-    texture_prefix: &str,
-    bounds: Option<Bounds>,
-    width: u32,
-    height: u32,
-) -> Result<RgbaImage> {
-    render_world_with(
-        world,
-        source,
-        texture_prefix,
-        ViewMode::Fit(bounds),
-        width,
-        height,
-    )
-}
-
-/// [`render_world`] with a choice of camera.
-pub fn render_world_with(
-    world: &mut World,
-    source: &dyn AssetSource,
-    texture_prefix: &str,
-    mode: ViewMode,
-    width: u32,
-    height: u32,
-) -> Result<RgbaImage> {
-    let look = GameLook {
-        clear: CLEAR,
-        filter: None,
-        ui: None,
-    };
-    render_frame(world, source, texture_prefix, mode, width, height, &look)
-}
-
 /// The running game's UI as the viewport draws it.
 pub struct GameUiLook<'a> {
     pub document: &'a Document,
@@ -198,20 +178,77 @@ pub struct GameUiLook<'a> {
     pub scale: f32,
 }
 
+/// Screens of UI drawn at their own shape on top of the world (see `preview`).
+pub struct PagesLook<'a> {
+    pub pages: &'a [Page],
+    pub font: &'a [u8],
+    /// Fills each page, for a view with nothing behind the UI.
+    pub backdrop: Option<Color>,
+}
+
+/// Which textures are loaded for a frame.
+pub enum Textures<'a> {
+    /// These, read beforehand (see [`read_textures`]).
+    Loaded(&'a [(String, RgbaImage)]),
+    /// Those the world and the pages name, read from the source now.
+    Used(&'a dyn AssetSource),
+}
+
+/// The pictures called `names`. One that cannot be read is left out and is drawn
+/// white, like an unknown name.
+pub fn read_textures(source: &dyn AssetSource, names: Vec<String>) -> Vec<(String, RgbaImage)> {
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let bytes = source.read(&name).ok()?;
+            let png = image::load_from_memory(&bytes).ok()?.to_rgba8();
+            Some((name, png))
+        })
+        .collect()
+}
+
 /// How a running game presents itself, as `GameRuntime::render_image` draws it:
 /// `game.ron`'s clear colour and texture filter, and the module's UI on top.
 pub struct GameLook<'a> {
     pub clear: Color,
     pub filter: Option<TextureFilter>,
     pub ui: Option<GameUiLook<'a>>,
+    pub pages: Option<PagesLook<'a>>,
+    pub textures: Textures<'a>,
 }
 
-/// Renders the world like [`render_world_with`], cleared and filtered as `look`
-/// says, with `look.ui` drawn last in screen space.
+/// The textures the world's components name, and the pages'.
+fn used_textures(world: &mut World, look: &GameLook) -> Vec<String> {
+    let mut names = HashSet::new();
+    names.extend(
+        world
+            .query::<&Sprite>()
+            .iter(world)
+            .map(|s| s.texture.clone()),
+    );
+    names.extend(
+        world
+            .query::<&MeshInstance>()
+            .iter(world)
+            .map(|m| m.texture.clone()),
+    );
+    for layer in world.query::<&TileLayer>().iter(world) {
+        names.extend(layer.textures.iter().cloned());
+    }
+    if let Some(look) = &look.pages {
+        preview::images_of(look.pages, &mut names);
+    }
+    names.remove("");
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort();
+    names
+}
+
+/// Renders `world` at `width` x `height`, cleared and filtered as `look` says, with
+/// `look.ui` and `look.pages` drawn last in screen space. Updates `GlobalTransform` first, so the world may
+/// have changed since.
 pub fn render_frame(
     world: &mut World,
-    source: &dyn AssetSource,
-    texture_prefix: &str,
     mode: ViewMode,
     width: u32,
     height: u32,
@@ -231,17 +268,17 @@ pub fn render_frame(
     assets.register_mesh(BUILTIN_CUBE, cube);
     assets.register_mesh(BUILTIN_PLANE, plane);
     assets.register_mesh(BUILTIN_QUAD, quad);
-    for name in source.list(texture_prefix, "png") {
-        // A texture that fails to load falls back to white, like an unknown name.
-        let Ok(bytes) = source.read(&name) else {
-            continue;
-        };
-        let Ok(png) = image::load_from_memory(&bytes) else {
-            continue;
-        };
-        let png = png.to_rgba8();
-        let id = renderer.add_texture(png.as_raw(), png.width(), png.height(), &name);
-        assets.register_texture(name, id);
+    let read;
+    let textures = match look.textures {
+        Textures::Loaded(textures) => textures,
+        Textures::Used(source) => {
+            read = read_textures(source, used_textures(world, look));
+            &read
+        }
+    };
+    for (name, png) in textures {
+        let id = renderer.add_texture(png.as_raw(), png.width(), png.height(), name);
+        assets.register_texture(name.clone(), id);
     }
 
     let aspect = width as f32 / height as f32;
@@ -277,6 +314,56 @@ pub fn render_frame(
             Err(err) => eprintln!("viewport: the game's UI font: {err}"),
         }
     }
+    if let Some(look) = &look.pages {
+        let (corners, scale) = preview::frames(look.pages, width, height);
+        let atlas = FontAtlas::from_font_bytes(look.font.to_vec(), 1024, 1024)
+            .map_err(|err| anyhow::anyhow!("the game's UI font: {err}"))?;
+        let mut backend = UiBackend::new(atlas, &mut renderer, &assets);
+        let min = look.pages.iter().map(|p| p.min_text).fold(0.0, f32::max);
+        if min > 0.0 {
+            backend.set_low_res(min * scale);
+        }
+        for (page, corner) in look.pages.iter().zip(corners) {
+            let at = corner * (1.0 / scale);
+            let frame = Rect::new(at.x, at.y, page.size.x, page.size.y);
+            let mut draw = DrawList::default();
+            if let Some(color) = look.backdrop {
+                let line = 1.0 / scale;
+                let mut fill = |rect: Rect, color: ymer_ui::Color| {
+                    let command = Command::Rect {
+                        rect,
+                        color,
+                        radius: 0.0,
+                    };
+                    draw.push(Rect::EVERYTHING, command);
+                };
+                fill(
+                    Rect::new(
+                        at.x - line,
+                        at.y - line,
+                        page.size.x + 2.0 * line,
+                        page.size.y + 2.0 * line,
+                    ),
+                    PAGE_EDGE,
+                );
+                fill(frame, ymer_ui::Color::rgb(color.r, color.g, color.b));
+            }
+            {
+                let laid_out = page.lay_out(at, backend.atlas());
+                let text = PageText {
+                    atlas: backend.atlas(),
+                    min: page.min_text,
+                };
+                let ui = ymer_ui::draw_with(&page.document, &laid_out, &State::default(), &text);
+                for item in ui.commands {
+                    // A node outside its screen is cut off, not drawn on the next one.
+                    draw.push(item.clip.intersect(frame), item.command);
+                }
+            }
+            list.ui_items.extend(backend.build(&draw, &assets, scale));
+        }
+        backend.upload(&mut renderer);
+    }
     renderer.render(&list)?;
     RgbaImage::from_raw(width, height, renderer.rgba8()).context("bad viewport image size")
 }
@@ -287,17 +374,6 @@ mod tests {
 
     use super::*;
     use ymer_core::Transform;
-
-    struct NoFiles;
-
-    impl AssetSource for NoFiles {
-        fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
-            Err(std::io::Error::new(std::io::ErrorKind::NotFound, path))
-        }
-        fn list(&self, _prefix: &str, _extension: &str) -> Vec<String> {
-            Vec::new()
-        }
-    }
 
     /// A pixel camera (16 px per unit, design view 33.75 units = 540 px, integer mode) at a
     /// subpixel position, and a white 1 x 1 sprite whose top left corner is at (2, 2).
@@ -327,8 +403,15 @@ mod tests {
     fn the_play_view_snaps_scales_and_letterboxes_a_pixel_camera() {
         let mut world = world();
         let (w, h) = (1000, 600);
-        let img =
-            render_world_with(&mut world, &NoFiles, "", ViewMode::GameCamera(None), w, h).unwrap();
+        let look = GameLook {
+            clear: CLEAR,
+            filter: None,
+            ui: None,
+            pages: None,
+            textures: Textures::Loaded(&[]),
+        };
+        let mode = ViewMode::GameCamera(None);
+        let img = render_frame(&mut world, mode, w, h, &look).unwrap();
         let white: Vec<(u32, u32)> = img
             .enumerate_pixels()
             .filter(|(_, _, p)| p.0 == [255, 255, 255, 255])

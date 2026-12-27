@@ -271,16 +271,20 @@ pub fn project(view_proj: Mat4, width: u32, height: u32, p: Vec3) -> Vec2 {
     )
 }
 
-/// Every sprite of the running world as the picker sees it, and the entity of
+/// Every sprite and tile layer of the running world as the picker sees it, and the entity of
 /// each (by `Pickable::index`). Expects up to date `GlobalTransform`s.
 pub fn pickables(world: &mut World) -> (Vec<Pickable>, Vec<Entity>) {
-    let mut query = world.query_filtered::<(Entity, &Sprite, &GlobalTransform), (
-        With<Transform>,
-        Without<IsResource>,
-    )>();
+    let mut query = world.query_filtered::<(
+        Entity,
+        Option<&Sprite>,
+        Option<&TileLayer>,
+        &GlobalTransform,
+    ), (With<Transform>, Without<IsResource>)>();
     let mut found: Vec<(Entity, Vec2, Mat4)> = query
         .iter(world)
-        .map(|(e, sprite, global)| (e, sprite.size, global.0))
+        .filter_map(|(e, sprite, layer, global)| {
+            Some((e, viewport::flat_size(sprite, layer)?, global.0))
+        })
         .collect();
     // Ties in z go to the later entity, as in the scene's picking.
     found.sort_by_key(|(e, _, _)| e.index_u32());

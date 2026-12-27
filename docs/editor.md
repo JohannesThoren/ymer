@@ -231,7 +231,7 @@ of a released game means replacing the runner.
 `ymer_editor::gui` is the headless GUI layer the window is built on:
 
 - `EditorState`: a pure state model for an open project (entity list read from the
-  start scene, selection, inspector rows, a play/stop flag, a status line).
+  open scene, selection, inspector rows, a play/stop flag, a status line).
 - `build_document`/`EditorGui`: the editor's `ymer-ui` document built from that state.
 - `render_png`/`render_image`: a software renderer that draws the document to an
   image. `cargo run -p ymer-editor --example editor_shot -- <out dir> [project]`
@@ -239,6 +239,32 @@ of a released game means replacing the runner.
 
 Beyond that first slice the state also edits the scene (undo/redo, entity
 operations, save, picking) and Play runs the game through `GameRuntime`.
+
+### Project panel: scenes, UI files, images and mods
+
+Under the hierarchy, **Project** lists what the game has (`gui/files.rs`): every
+`.scene`, `.ui` and `.png` under the scenes, textures and prefabs directories, and
+the mods in `mods/`. Files of a platform (`platform/3ds/`) are shown as `3ds: ...`.
+*Refresh* and *Reload code* read the directories again.
+
+- A scene opens for editing (`open_scene`); Save writes that file. It is refused
+  while the open scene has unsaved changes. Play and Export still start in
+  `start_scene`, with the open scene's edits in place of its file.
+- A `.ui` file is drawn as in the game (`gui/preview.rs`): in the `game.ron` window,
+  or on both 3DS screens for a file under `platform/3ds/`. The hierarchy lists its
+  nodes and the inspector the node's fields, read-only; a click in the picture picks
+  the topmost node. An image is shown enlarged, with its size.
+- A scene's visible `Ui` screens are drawn in the scene view; selecting an entity
+  with `Ui` shows that screen alone, also a hidden one. A screen without `source`
+  is drawn by the module and shows only in Play.
+- A scene under `platform/3ds/` uses the platform's own images.
+- With nothing selected the inspector lists the loaded module's systems and components.
+
+`cargo run -p ymer-editor --example project_tour -- <project> <out dir> [game.wasm]
+[mod dir]...` clicks through all of it without a window and writes PNG files (its
+Play arguments are Askr's).
+
+Not done: editing `.ui` files, Play as a 3DS, folding in the file list.
 
 ### Code: the game module in the editor
 

@@ -20,7 +20,7 @@ use ymer_render::{Assets, Renderer};
 // samma sökvägar som förut.
 #[cfg(not(target_arch = "wasm32"))]
 pub use ymer_game::{collision, game_runtime, game_ui, net};
-pub use ymer_game::{launch, manifest, mods, storage, ui_backend};
+pub use ymer_game::{handheld, launch, manifest, mods, platform, storage, ui_backend};
 pub mod console;
 /// Demoscen för exempel och tester. Inte en del av motorn – bakom en
 /// feature-flagga så att den inte följer med i bibliotek eller spel.

@@ -556,9 +556,7 @@ pub(crate) fn dynamic_items(raw: &RawValue) -> Vec<InspectorItem> {
 }
 
 fn dynamic_item(name: String, value: &Value) -> InspectorItem {
-    const AXES: [&str; 16] = [
-        "x", "y", "z", "w", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
-    ];
+    const AXES: [&str; 4] = ["x", "y", "z", "w"];
     let single = |kind| InspectorItem::Field {
         name: name.clone(),
         widgets: vec![EditWidget {
@@ -585,7 +583,12 @@ fn dynamic_item(name: String, value: &Value) -> InspectorItem {
                     .map(|(i, v)| {
                         number(
                             format!("{name}.{i}"),
-                            AXES[i],
+                            // A longer list is no vector: its elements are numbered.
+                            &if items.len() > AXES.len() {
+                                i.to_string()
+                            } else {
+                                AXES[i].to_string()
+                            },
                             v.as_f64().unwrap_or(0.0),
                             !v.is_f64(),
                         )
