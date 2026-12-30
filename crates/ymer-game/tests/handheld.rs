@@ -174,3 +174,74 @@ fn an_empty_lower_screen_shows_the_hosts_own_page() {
     host.input(&mut rt, 0, None);
     assert_eq!(rt.pending_ui_clicks(), ["bag:toggle"]);
 }
+
+#[test]
+fn the_ui_stamp_changes_only_when_a_screens_list_does() {
+    let mut rt = runtime(TREE);
+    let (mut host, mut sprites, assets) = host(&mut rt);
+    assert_eq!((host.ui_stamp(0), host.ui_stamp(1)), (0, 0));
+    host.step(&mut rt, 0.05).unwrap();
+    host.draw(&mut rt, &mut sprites, &assets, "fps 15");
+    let first = (host.ui_stamp(0), host.ui_stamp(1));
+    assert!(first.0 > 0 && first.1 > 0 && first.0 != first.1);
+    // Samma träd och samma rad: samma listor, samma stämplar.
+    host.draw(&mut rt, &mut sprites, &assets, "fps 15");
+    assert_eq!((host.ui_stamp(0), host.ui_stamp(1)), first);
+    // En ny rad byter bara den undre.
+    host.draw(&mut rt, &mut sprites, &assets, "fps 16");
+    assert_eq!(host.ui_stamp(0), first.0);
+    assert!(host.ui_stamp(1) > first.1);
+}
+
+#[test]
+fn drawing_between_steps_blends_and_does_not_recompute() {
+    use ymer_core::{Camera, GlobalTransform, Sprite, Transform};
+    let mut rt = runtime(TREE);
+    let (mut host, mut sprites, assets) = host(&mut rt);
+    let world = rt.world_mut();
+    world.spawn((
+        Transform::from_xyz(0.0, 0.0, 10.0),
+        GlobalTransform::default(),
+        Camera {
+            orthographic: true,
+            ortho_height: 12.0,
+            ..Default::default()
+        },
+    ));
+    let sprite = world
+        .spawn((
+            Transform::from_xyz(0.0, 0.0, 0.0),
+            GlobalTransform::default(),
+            Sprite::new("a.png", 1.0, 1.0),
+        ))
+        .id();
+    let x = |top: &ymer_gfx::RenderList| top.sprite_items[0].transform.w_axis.x;
+    host.step(&mut rt, 0.05).unwrap();
+    assert!((x(host.draw(&mut rt, &mut sprites, &assets, "").0) - 0.0).abs() < 1e-5);
+
+    rt.world_mut()
+        .get_mut::<Transform>(sprite)
+        .unwrap()
+        .translation
+        .x = 1.0;
+    host.step(&mut rt, 0.05).unwrap();
+    for (alpha, want) in [(0.25, 0.25), (0.75, 0.75), (1.0, 1.0)] {
+        let top = host.draw_at(&mut rt, &mut sprites, &assets, "", alpha).0;
+        assert!((x(top) - want).abs() < 1e-5, "alpha {alpha}");
+    }
+    // Två steg i rad utan ritning emellan: inget färdigräknat läge att blanda från, bara det senaste.
+    rt.world_mut()
+        .get_mut::<Transform>(sprite)
+        .unwrap()
+        .translation
+        .x = 2.0;
+    host.step(&mut rt, 0.05).unwrap();
+    rt.world_mut()
+        .get_mut::<Transform>(sprite)
+        .unwrap()
+        .translation
+        .x = 3.0;
+    host.step(&mut rt, 0.05).unwrap();
+    let top = host.draw_at(&mut rt, &mut sprites, &assets, "", 0.5).0;
+    assert!((x(top) - 3.0).abs() < 1e-5);
+}

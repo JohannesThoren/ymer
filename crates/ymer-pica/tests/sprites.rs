@@ -201,3 +201,141 @@ fn a_batch_never_outgrows_the_hardware() {
     assert!(batch.vertices.len() <= MAX_VERTICES);
     assert_eq!(batch.dropped, 12_000 - batch.vertices.len() / 6);
 }
+
+#[test]
+fn the_world_and_the_ui_batch_separately_and_append_to_the_whole_one() {
+    let mut sprites = Sprites::default();
+    let l = load(&mut sprites);
+    let list = list(&l);
+    let whole = sprites.batch(&list, W, H);
+    let mut parts = sprites.batch_world(&list, W, H);
+    let ui = sprites.batch_ui(&list.ui_items, W, H);
+    assert!(!parts.vertices.is_empty() && !ui.vertices.is_empty());
+    parts.append(&ui);
+    assert_eq!(parts.vertices, whole.vertices);
+    assert_eq!(parts.runs, whole.runs);
+    assert_eq!(parts.dropped, whole.dropped);
+}
+
+/// Utan perspektiv räknar `Sprites` hörnen med två rader och ingen division; svaret ska vara
+/// det matrisen ger.
+#[test]
+fn the_flat_fast_path_gives_the_corners_the_matrix_gives() {
+    let mut sprites = Sprites::default();
+    let l = load(&mut sprites);
+    // En kamera med flytt, skalning och w = 2 (som en ortogonal projektion kan få).
+    let view_proj = Mat4::from_cols_array_2d(&[
+        [0.05, 0.0, 0.0, 0.0],
+        [0.0, 0.08, 0.0, 0.0],
+        [0.0, 0.0, 0.5, 0.0],
+        [-0.1, 0.2, 0.0, 2.0],
+    ]);
+    let mut list = RenderList {
+        view_proj,
+        ..Default::default()
+    };
+    list.sprite_items = vec![
+        sprite(&l, l.wide, 3.0, -2.0, 4.0, 2.0),
+        sprite(&l, l.square, -5.0, 1.0, 1.5, 3.0),
+    ];
+    let batch = sprites.batch_world(&list, W, H);
+    assert_eq!(batch.dropped, 0);
+    assert_eq!(batch.vertices.len(), 12);
+    let to_pixels = Mat4::from_cols_array_2d(&[
+        [W as f32 / 2.0, 0.0, 0.0, 0.0],
+        [0.0, H as f32 / -2.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [W as f32 / 2.0, H as f32 / 2.0, 0.0, 1.0],
+    ]);
+    let m = to_pixels * view_proj;
+    for (i, item) in list.sprite_items.iter().enumerate() {
+        let t = item.transform;
+        let corner = |sx: f32, sy: f32| {
+            let c = m * (t.w_axis + t.x_axis * sx * 0.5 + t.y_axis * sy * 0.5);
+            [c.x / c.w, c.y / c.w]
+        };
+        // Hörnen i ritordning: (0,0) (1,0) (1,1) (0,0) (1,1) (0,1), med v = 0 uppåt.
+        let expected = [
+            corner(-1.0, 1.0),
+            corner(1.0, 1.0),
+            corner(1.0, -1.0),
+            corner(-1.0, 1.0),
+            corner(1.0, -1.0),
+            corner(-1.0, -1.0),
+        ];
+        for (got, want) in batch.vertices[i * 6..i * 6 + 6].iter().zip(expected) {
+            assert!(
+                (got.position[0] - want[0]).abs() < 1e-3
+                    && (got.position[1] - want[1]).abs() < 1e-3,
+                "{:?} mot {want:?}",
+                got.position
+            );
+        }
+    }
+}
+
+/// Den raka vägen (2D-kamera, ruta utan vridning) ska ge samma hörn och uv som den allmänna vägen,
+/// också för rutor som skärs av kanten eller `scissor`. Allmänna vägen tvingas fram av en
+/// försumbar vridning i kameran.
+#[test]
+fn the_aligned_fast_path_agrees_with_the_general_flat_path() {
+    let mut sprites = Sprites::default();
+    let l = load(&mut sprites);
+    let mut items = Vec::new();
+    // Rutor in, halvvägs ut, helt ut, spegelvända och med uv ur ett ark.
+    for (i, (x, y)) in [
+        (0.0, 0.0),
+        (1.9, 0.3),
+        (-2.1, -0.2),
+        (0.2, 1.4),
+        (0.1, -1.5),
+        (9.0, 9.0),
+        (-9.0, 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut it = sprite(
+            &l,
+            [l.square, l.wide][i % 2],
+            x,
+            y,
+            1.0 + i as f32 * 0.15,
+            0.9,
+        );
+        if i % 3 == 0 {
+            it.uv_transform = [1.0, 0.0, -1.0, 1.0];
+        }
+        if i == 4 {
+            it.transform.y_axis.y = -it.transform.y_axis.y;
+        }
+        items.push(it);
+    }
+    for scissor in [None, Some([10, 8, 50, 30])] {
+        let build = |tilt: f32| {
+            let mut list = RenderList {
+                view_proj: Mat4::from_cols_array_2d(&[
+                    [40.0 / W as f32, tilt, 0.0, 0.0],
+                    [0.0, 40.0 / H as f32, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.05, -0.02, 0.0, 1.0],
+                ]),
+                scissor,
+                ..Default::default()
+            };
+            list.sprite_items = items.clone();
+            sprites.batch_world(&list, W, H)
+        };
+        let (fast, general) = (build(0.0), build(1.0e-9));
+        assert_eq!(fast.vertices.len(), general.vertices.len());
+        assert!(fast.vertices.len() >= 2 * 6, "{}", fast.vertices.len());
+        for (a, b) in fast.vertices.iter().zip(&general.vertices) {
+            let close = |p: [f32; 2], q: [f32; 2]| {
+                (p[0] - q[0]).abs() < 1e-3 && (p[1] - q[1]).abs() < 1e-5 + 1e-3
+            };
+            assert!(close(a.position, b.position), "{a:?} mot {b:?}");
+            assert!(close(a.uv, b.uv), "{a:?} mot {b:?}");
+        }
+        assert_eq!(fast.runs, general.runs);
+    }
+}

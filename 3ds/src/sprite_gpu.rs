@@ -29,6 +29,12 @@ struct Resources {
     pages: Vec<Option<texture::Texture>>,
 }
 
+/// Gränssnittets hörn för en skärm, kvar i linjärminnet mellan bilderna så länge listan är densamma.
+struct UiGeometry {
+    stamp: u64,
+    geometry: Geometry,
+}
+
 /// GPU:n, de två rendermålen och texturerna. Fälten släpps i ordning: målen före `instance`.
 pub struct SpriteGpu<'gfx> {
     top: ScreenTarget<'gfx>,
@@ -36,6 +42,10 @@ pub struct SpriteGpu<'gfx> {
     resources: Resources,
     /// Förra bildens hörn: GPU:n kan läsa dem ända tills nästa bild börjar.
     previous: Option<[Geometry; 2]>,
+    /// Gränssnittet per skärm (övre, undre), byggt av `Handheld::ui_stamp`s lista.
+    ui: [Option<UiGeometry>; 2],
+    /// Utbytta gränssnittshörn som förra bilden kan läsa än: släpps när nästa bild börjat.
+    retired: Vec<Geometry>,
     instance: Instance,
 }
 
@@ -86,15 +96,32 @@ impl<'gfx> SpriteGpu<'gfx> {
                 pages: Vec::new(),
             },
             previous: None,
+            ui: [None, None],
+            retired: Vec::new(),
             instance,
         })
     }
 
-    /// Laddar upp de textursidor som ändrats.
-    pub fn upload(&mut self, sprites: &mut Sprites) -> Result<()> {
+    /// Är skärmens (0 övre, 1 undre) gränssnitt redan byggt för `stamp`?
+    pub fn ui_current(&self, screen: usize, stamp: u64) -> bool {
+        self.ui[screen].as_ref().is_some_and(|ui| ui.stamp == stamp)
+    }
+
+    /// Lägger skärmens gränssnitt i linjärminnet; det ritas sedan i varje bild tills det byts.
+    pub fn set_ui(&mut self, screen: usize, stamp: u64, batch: Batch) -> Result<()> {
+        let geometry = geometry(self.resources.attributes.permutation(), batch)?;
+        let old = self.ui[screen].replace(UiGeometry { stamp, geometry });
+        self.retired.extend(old.map(|ui| ui.geometry));
+        Ok(())
+    }
+
+    /// Laddar upp de textursidor som ändrats; ger hur många.
+    pub fn upload(&mut self, sprites: &mut Sprites) -> Result<usize> {
         let pages = &mut self.resources.pages;
         let mut result = Ok(());
+        let mut count = 0;
         sprites.upload(|page, width, height, tiled| {
+            count += 1;
             if pages.len() <= page {
                 pages.resize_with(page + 1, || None);
             }
@@ -102,54 +129,59 @@ impl<'gfx> SpriteGpu<'gfx> {
                 result = Err(err.context(format!("textursida {page} ({width}x{height})")));
             }
         });
-        result
+        result.map(|()| count)
     }
 
-    /// Ritar båda skärmarna och visar dem vid nästa bildväxling.
+    /// Ritar båda skärmarna (världen, sedan gränssnittet från `set_ui`) och visar dem vid nästa
+    /// bildväxling.
     pub fn draw(&mut self, [top, bottom]: [(Batch, Color); 2]) -> Result<()> {
         let permutation = self.resources.attributes.permutation();
-        let mut clear = [0; 2];
-        let mut geometry = |i: usize, (batch, color): (Batch, Color)| -> Result<Geometry> {
-            // Framebuffertarna är BGR8; fyllningen tar de låga 24 bitarna (se `main.rs`).
-            clear[i] = ymer_pica::color_word(color) >> 8;
-            let mut info = buffer::Info::new();
-            if !batch.vertices.is_empty() {
-                info.add(
-                    buffer::Buffer::new::<SpriteVertex>(&batch.vertices),
-                    permutation,
-                )
-                .map_err(c3d("hornen"))?;
-            }
-            Ok(Geometry {
-                info,
-                runs: batch.runs,
-            })
-        };
-        let now = [geometry(0, top)?, geometry(1, bottom)?];
+        // Framebuffertarna är BGR8; fyllningen tar de låga 24 bitarna (se `main.rs`).
+        let clear = [top.1, bottom.1].map(|color| ymer_pica::color_word(color) >> 8);
+        let now = [geometry(permutation, top.0)?, geometry(permutation, bottom.0)?];
 
         let SpriteGpu {
             top,
             bottom,
             resources,
             instance,
+            ui,
             ..
         } = self;
         instance.render_frame_with(|mut frame| {
-            for (target, geometry, screen, clear) in [
-                (top, &now[0], Screen::Top, clear[0]),
-                (bottom, &now[1], Screen::Bottom, clear[1]),
+            for (target, world, ui, screen, clear) in [
+                (top, &now[0], &ui[0], Screen::Top, clear[0]),
+                (bottom, &now[1], &ui[1], Screen::Bottom, clear[1]),
             ] {
                 target.clear(ClearFlags::COLOR, clear, 0);
                 if frame.select_render_target(&*target).is_ok() {
-                    resources.draw(&mut frame, geometry, screen);
+                    let ui = ui.as_ref().map(|ui| &ui.geometry);
+                    resources.draw(&mut frame, [Some(world), ui], screen);
                 }
             }
             frame
         });
         // Bilden innan är klar när den här började.
         self.previous = Some(now);
+        self.retired.clear();
         Ok(())
     }
+}
+
+/// Hörnen i linjärminnet.
+fn geometry(permutation: attrib::Permutation, batch: Batch) -> Result<Geometry> {
+    let mut info = buffer::Info::new();
+    if !batch.vertices.is_empty() {
+        info.add(
+            buffer::Buffer::new::<SpriteVertex>(&batch.vertices),
+            permutation,
+        )
+        .map_err(c3d("hornen"))?;
+    }
+    Ok(Geometry {
+        info,
+        runs: batch.runs,
+    })
 }
 
 fn load(slot: &mut Option<texture::Texture>, width: u32, height: u32, tiled: &[u8]) -> Result<()> {
@@ -173,7 +205,12 @@ fn load(slot: &mut Option<texture::Texture>, width: u32, height: u32, tiled: &[u
 }
 
 impl Resources {
-    fn draw<'a>(&'a self, frame: &mut Frame<'a>, geometry: &'a Geometry, screen: Screen) {
+    fn draw<'a>(
+        &'a self,
+        frame: &mut Frame<'a>,
+        geometries: [Option<&'a Geometry>; 2],
+        screen: Screen,
+    ) {
         frame.bind_program(&self.program);
         frame.set_attr_info(&self.attributes);
         // Textur gånger hörnfärg.
@@ -197,17 +234,19 @@ impl Resources {
         let mvp = Matrix4::from_rows(rows.map(|r| FVec4::new(r[0], r[1], r[2], r[3])));
         frame.bind_vertex_uniform(self.mvp, mvp);
 
-        for run in &geometry.runs {
-            let Some(Some(texture)) = self.pages.get(run.page) else {
-                continue;
-            };
-            frame.bind_texture(texture::Index::Texture0, texture);
-            // citro3d-rs räknar slutet inklusive det sista hörnet.
-            let range = run.first as u16..(run.first + run.count - 1) as u16;
-            if let Err(err) =
-                frame.draw_arrays(buffer::Primitive::Triangles, &geometry.info, Some(range))
-            {
-                log::error!("ritanrop: {err:?}");
+        for geometry in geometries.into_iter().flatten() {
+            for run in &geometry.runs {
+                let Some(Some(texture)) = self.pages.get(run.page) else {
+                    continue;
+                };
+                frame.bind_texture(texture::Index::Texture0, texture);
+                // citro3d-rs räknar slutet inklusive det sista hörnet.
+                let range = run.first as u16..(run.first + run.count - 1) as u16;
+                if let Err(err) =
+                    frame.draw_arrays(buffer::Primitive::Triangles, &geometry.info, Some(range))
+                {
+                    log::error!("ritanrop: {err:?}");
+                }
             }
         }
     }

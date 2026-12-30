@@ -8,7 +8,8 @@
 //! Registret är bara namn till id och bor här (inte i wgpu-backenden), så att runtimen utan
 //! fönster (`ymer-game`, 3DS) kan bygga en `RenderList`. `ymer-render` återexporterar det.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::BuildHasherDefault;
 use std::path::Path;
 
 use ymer_core::{AssetSource, BUILTIN_CUBE, BUILTIN_PLANE, BUILTIN_QUAD, MeshId, TextureId};
@@ -22,10 +23,35 @@ pub trait PngTextures: Backend {
     fn add_texture_from_png(&mut self, bytes: &[u8], label: &str) -> anyhow::Result<TextureId>;
 }
 
+/// FNV-1a: en enkel hash för korta namn. SipHash (standard) och trädsökning i `BTreeMap` med långa
+/// gemensamma prefix (`art/...`) var en märkbar post per sprite och bildruta på 3DS.
+#[derive(Default)]
+struct Fnv(u64);
+
+impl std::hash::Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        for &b in bytes {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+}
+
 #[derive(Default)]
 pub struct Assets {
     meshes: BTreeMap<String, MeshId>,
     textures: BTreeMap<String, TextureId>,
+    /// Samma som `textures`, för uppslag varje bildruta.
+    lookup: HashMap<String, TextureId, BuildHasherDefault<Fnv>>,
 }
 
 impl Assets {
@@ -46,7 +72,9 @@ impl Assets {
     }
 
     pub fn register_texture(&mut self, name: impl Into<String>, id: TextureId) {
-        self.textures.insert(name.into(), id);
+        let name = name.into();
+        self.lookup.insert(name.clone(), id);
+        self.textures.insert(name, id);
     }
 
     /// Okända namn faller tillbaka på kuben istället för att försvinna –
@@ -63,7 +91,7 @@ impl Assets {
         if name.is_empty() {
             return TextureId(0);
         }
-        self.textures.get(name).copied().unwrap_or(TextureId(0))
+        self.lookup.get(name).copied().unwrap_or(TextureId(0))
     }
 
     pub fn mesh_names(&self) -> impl Iterator<Item = &str> {
@@ -91,7 +119,7 @@ impl Assets {
                 .and_then(|bytes| renderer.add_texture_from_png(&bytes, &name))
             {
                 Ok(id) => {
-                    self.textures.insert(name, id);
+                    self.register_texture(name, id);
                     loaded += 1;
                 }
                 Err(err) => log::warn!("kunde inte ladda {name}: {err}"),
@@ -134,7 +162,7 @@ impl Assets {
                 .and_then(|bytes| renderer.add_texture_from_png(&bytes, &name))
             {
                 Ok(id) => {
-                    self.textures.insert(name, id);
+                    self.register_texture(name, id);
                     loaded += 1;
                 }
                 Err(err) => log::warn!("kunde inte ladda {}: {err}", path.display()),

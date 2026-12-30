@@ -16,7 +16,7 @@ use ymer_ui::{Anchor, Document, FontAtlas, LaidOut, Node, Pointer, Rect, Size, S
 use crate::doc::{DocumentFocus, DocumentView};
 use crate::font::ui_font_bytes;
 use crate::game_runtime::GameRuntime;
-use crate::render::{active_camera, build_render_list_sized};
+use crate::render::{Interpolation, active_camera, build_render_list_interpolated};
 use crate::ui_backend::UiBackend;
 
 pub const TOP: (u32, u32) = (400, 240);
@@ -104,6 +104,13 @@ pub struct Handheld {
     bottom: RenderList,
     /// Visas på den undre skärmen när spelet inte har något där. Klicken går till spelet.
     pub idle: Option<Document>,
+    /// Ändras varje gång en skärms `ui_items` byts (övre, undre): värden kan behålla bunten och
+    /// GPU-minnet för gränssnittet (`Sprites::batch_ui`) så länge stämpeln är densamma.
+    ui_stamp: [u64; 2],
+    /// Platserna före senaste steget (se [`Handheld::draw_at`]).
+    interpolation: Interpolation,
+    /// Ett steg har körts sedan världens transformer senast räknades om.
+    fresh: bool,
     /// Visas på den övre skärmen när scenen saknar kamera och spelet inte har något där (en meny).
     pub title: Option<Document>,
 }
@@ -135,6 +142,9 @@ impl Handheld {
             top: RenderList::default(),
             bottom: RenderList::default(),
             idle: None,
+            ui_stamp: [0; 2],
+            interpolation: Interpolation::default(),
+            fresh: true,
             title: None,
         })
     }
@@ -192,6 +202,17 @@ impl Handheld {
         });
     }
 
+    /// Senaste ritlistorna (övre, undre), som [`Handheld::draw_at`] gav dem.
+    pub fn lists(&self) -> (&RenderList, &RenderList) {
+        (&self.top, &self.bottom)
+    }
+
+    /// Stämpeln för skärmens (0 övre, 1 undre) `ui_items`: oförändrad stämpel betyder oförändrad lista.
+    /// Börjar på 0 (inget ritat än) och ökar sedan; två skärmar får aldrig samma stämpel.
+    pub fn ui_stamp(&self, screen: usize) -> u64 {
+        self.ui_stamp[screen]
+    }
+
     /// Mitten på noden `id` på den undre skärmen i pixlar, som den ligger nu (för tester).
     pub fn center_of(&self, id: &str) -> Option<[f32; 2]> {
         let c = self.page.as_ref()?.laid_out.rect(id)?.center();
@@ -200,6 +221,14 @@ impl Handheld {
 
     /// Ett steg av spelet; indata som bara gäller en bildruta är sedan förbrukad.
     pub fn step(&mut self, rt: &mut GameRuntime, dt: f32) -> Result<()> {
+        // Transformerna är som förra ritningen lämnade dem: läget före det här steget.
+        if !self.fresh {
+            self.interpolation.snapshot(rt.world_mut());
+        } else {
+            // Inget färdigräknat att blanda från (första steget, eller flera steg i rad).
+            self.interpolation.clear();
+        }
+        self.fresh = true;
         let result = rt.step(dt);
         rt.world_mut().resource_mut::<Input>().end_frame();
         result
@@ -214,13 +243,38 @@ impl Handheld {
         assets: &Assets,
         status: &str,
     ) -> (&RenderList, &RenderList) {
-        if let Err(err) = rt.world_mut().run_system_once(propagate_transforms) {
+        // Världen kan ha ändrats utanför `step` (tester): räkna om.
+        self.fresh = true;
+        self.draw_at(rt, backend, assets, status, 1.0)
+    }
+
+    /// Som [`Handheld::draw`], men sprites och kameran ritas `alpha` av vägen från läget före
+    /// senaste steget (0) till läget efter det (1). Ritning utan nytt steg (fri bildtakt) räknar inte
+    /// om transformerna igen. `alpha` 1 är exakt det senaste läget.
+    pub fn draw_at(
+        &mut self,
+        rt: &mut GameRuntime,
+        backend: &mut impl Backend,
+        assets: &Assets,
+        status: &str,
+        alpha: f32,
+    ) -> (&RenderList, &RenderList) {
+        if std::mem::take(&mut self.fresh)
+            && let Err(err) = rt.world_mut().run_system_once(propagate_transforms)
+        {
             log::error!("could not update transforms: {err}");
         }
+        self.interpolation.alpha = alpha.clamp(0.0, 1.0);
         let camera = active_camera(rt.world_mut()).is_some();
         let hud = std::mem::take(&mut self.top.ui_items);
         self.top = if camera {
-            build_render_list_sized(rt.world_mut(), TOP.0, TOP.1, assets)
+            build_render_list_interpolated(
+                rt.world_mut(),
+                TOP.0,
+                TOP.1,
+                assets,
+                &self.interpolation,
+            )
         } else {
             RenderList::default()
         };
@@ -229,7 +283,9 @@ impl Handheld {
 
         let revision = Some(rt.ui_revision());
         let changed = self.revision != revision;
+        let next = self.ui_stamp[0].max(self.ui_stamp[1]) + 1;
         if changed {
+            self.ui_stamp[0] = next;
             let title = || self.title.clone().filter(|_| !camera);
             self.top.ui_items = match rt.ui_document().or_else(title) {
                 Some(document) => {
@@ -245,6 +301,7 @@ impl Handheld {
             self.revision = revision;
         }
         if changed || self.stale || self.status != status {
+            self.ui_stamp[1] = next + 1;
             if changed || self.stale {
                 self.bottom.ui_items = match &self.page {
                     Some(page) => items(&mut self.ui, page, &self.state, assets),

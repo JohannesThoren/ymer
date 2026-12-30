@@ -43,6 +43,17 @@ use ymer_pak::PakArchive;
 use ymer_pica::sprites::Sprites;
 use ymer_script::WasmEngine;
 
+/// Spelets steg per sekund: simuleringen går på en fast takt, ritningen på en fri (se `play`). 20 Hz
+/// är målet; 15.0 är reserven om steget inte hinner. Ett steg är alltid exakt `STEP_DT` långt.
+const STEP_HZ: f32 = 20.0;
+const STEP_DT: f32 = 1.0 / STEP_HZ;
+/// Rita mellan två steg (annars visas alltid senaste steget). Kostar upp till ett steg i fördröjning
+/// när det går fler bilder än steg, och används därför inte när varje bild ändå har ett eget steg.
+const INTERPOLATE: bool = true;
+/// Så många av de senaste 16 varven måste ha haft ett steg för att bilden ska visa senaste steget
+/// rakt av: då finns inga bilder mellan stegen att interpolera, och blandningen skulle bara fördröja.
+const ONE_TO_ONE: u32 = 12;
+
 const SD_PAK: &str = "sdmc:/3ds/askr/game.pak";
 const SAVES: &str = "sdmc:/3ds/askr/saves";
 const LOG: &str = "sdmc:/askr-3ds.txt";
@@ -279,38 +290,56 @@ fn load() -> Result<Loaded> {
 /// Summor sedan senaste raden, i millisekunder.
 #[derive(Default)]
 struct Meter {
+    /// Varv i slingan (bilder) och steg; fler bilder än steg när ritningen har egen takt.
     frames: u32,
+    steps: u32,
     step: f64,
     module: f64,
     worst: f64,
     draw: f64,
+    draw_worst: f64,
     show: f64,
+    show_worst: f64,
+    /// Hela varvet, längsta.
+    frame_worst: f64,
+    /// Texturuppladdningar (sidor) och gränssnittsbyten (bunt + GPU-minne).
+    uploads: u32,
+    ui_sets: u32,
 }
 
 impl Meter {
-    fn add(&mut self, step: Duration, module: Duration, draw: Duration, show: Duration) {
+    fn add_frame(&mut self, draw: Duration, show: Duration, whole: Duration) {
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         self.frames += 1;
+        self.draw += ms(draw);
+        self.draw_worst = self.draw_worst.max(ms(draw));
+        self.show += ms(show);
+        self.show_worst = self.show_worst.max(ms(show));
+        self.frame_worst = self.frame_worst.max(ms(whole));
+    }
+
+    fn add_step(&mut self, step: Duration, module: Duration) {
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        self.steps += 1;
         self.step += ms(step);
         self.module += ms(module);
         self.worst = self.worst.max(ms(step));
-        self.draw += ms(draw);
-        self.show += ms(show);
     }
 
-    fn mean(&self, sum: f64) -> f64 {
-        sum / f64::from(self.frames.max(1))
+    fn mean(&self, sum: f64, n: u32) -> f64 {
+        sum / f64::from(n.max(1))
     }
 
     /// Raden på skärmen.
     fn short(&self, seconds: f64) -> String {
         format!(
-            "steg {:.0} ms ({:.0}+{:.0})  rit {:.0}  fps {:.0}  heap {:.1} MB",
-            self.mean(self.step),
-            self.mean(self.module),
-            self.mean(self.step - self.module),
-            self.mean(self.draw),
+            "steg {:.0} ms ({:.0}+{:.0})  rit {:.0}  fps {:.0}  sim {:.0}  heap {:.1} MB",
+            self.mean(self.step, self.steps),
+            self.mean(self.module, self.steps),
+            self.mean(self.step - self.module, self.steps),
+            self.mean(self.draw, self.frames),
             f64::from(self.frames) / seconds,
+            f64::from(self.steps) / seconds,
             HEAP_NOW.load(Ordering::Relaxed) as f64 / 1048576.0
         )
     }
@@ -320,15 +349,22 @@ impl Meter {
         // SAFETY: läser bara citro3d:s mätvärde för förra bilden.
         let gpu = unsafe { citro3d_sys::C3D_GetDrawingTime() };
         format!(
-            "{scene}: fps {:.1}  steg {:.1} ms (modul {:.1} motor {:.1} max {:.0})  \
-             ritlista {:.1}  visa+vanta {:.1}  gpu {gpu:.1}  anrop {}+{}  {}",
+            "{scene}: fps {:.1}  sim {:.1}  steg {:.1} ms (modul {:.1} motor {:.1} max {:.0})  \
+             ritlista {:.1} (max {:.0})  visa+vanta {:.1} (max {:.0})  gpu {gpu:.1}  \
+             varv max {:.0}  uppladdn {} ui-byten {}  anrop {}+{}  {}",
             f64::from(self.frames) / seconds,
-            self.mean(self.step),
-            self.mean(self.module),
-            self.mean(self.step - self.module),
+            f64::from(self.steps) / seconds,
+            self.mean(self.step, self.steps),
+            self.mean(self.module, self.steps),
+            self.mean(self.step - self.module, self.steps),
             self.worst,
-            self.mean(self.draw),
-            self.mean(self.show),
+            self.mean(self.draw, self.frames),
+            self.draw_worst,
+            self.mean(self.show, self.frames),
+            self.show_worst,
+            self.frame_worst,
+            self.uploads,
+            self.ui_sets,
             runs.0,
             runs.1,
             heap_line()
@@ -362,12 +398,23 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
     } = game;
     let mut gpu = SpriteGpu::new(gfx)?;
     append_log("GPU:n startad");
+    append_log(&format!(
+        "slinga: steg {STEP_HZ} Hz fast, ritning fri, interpolering {INTERPOLATE}"
+    ));
 
     let mut status = String::from("startar");
     let (mut short, mut long) = (Meter::default(), Meter::default());
     let (mut short_since, mut long_since) = (Instant::now(), Instant::now());
     let mut last = Instant::now();
+    let mut last_runs = (0, 0);
+    // Tid som hunnit gå utöver de steg som körts. Börjar på ett helt steg: första varvet stegar.
+    let mut owed = STEP_DT;
+    // Vad en bild (ritlista, uppladdning och visning) kostar, glidande medel i sekunder.
+    let mut frame_cost = 0.012f32;
+    // En bit per varv, senaste i bit 0: 1 om varvet hade ett steg.
+    let mut recent: u32 = 0xffff;
     while apt.main_loop() {
+        let lap = Instant::now();
         hid.scan_input();
         // Ett tryck som både började och slutade sedan förra avläsningen syns inte; det som
         // började räknas även om det redan släppts.
@@ -381,35 +428,60 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
         });
         host.input(rt, keys, touch);
 
-        // Ett steg per bild, så långt som bilden tog. Efter en lång väntan (nivåbygge, locket
-        // stängt) hoppar spelet inte: högst en tiondel åt gången.
-        let now = Instant::now();
-        let dt = (now - last).as_secs_f32().clamp(0.001, 0.1);
-        last = now;
-        let module = rt.module().module_time();
-        host.step(rt, dt).context("spelsteget")?;
-        let step = now.elapsed();
-        let module = rt.module().module_time() - module;
-        drain_console(rt);
+        // Simuleringen går på fast takt: ett steg på `STEP_DT` var 50:e ms (STEP_HZ), hur många
+        // bilder som än ritas däremellan. Hinner inte steget med går spelet i slowmotion i stället
+        // för att hoppa: högst ett steg per varv och högst ett steg på efterkälken.
+        owed += (lap - last).as_secs_f32().min(0.25);
+        last = lap;
+        let stepped = owed + 0.5 * frame_cost >= STEP_DT;
+        if stepped {
+            let before = rt.module().module_time();
+            let start = Instant::now();
+            host.step(rt, STEP_DT).context("spelsteget")?;
+            let step = start.elapsed();
+            let module = rt.module().module_time() - before;
+            drain_console(rt);
+            owed = (owed - STEP_DT).min(STEP_DT);
+            short.add_step(step, module);
+            long.add_step(step, module);
+        }
+        recent = (recent << 1 | u32::from(stepped)) & 0xffff;
+        let alpha = if !INTERPOLATE || recent.count_ones() >= ONE_TO_ONE {
+            1.0
+        } else {
+            // Där bilden visas: efter ritningen, som tar `frame_cost`.
+            ((owed + frame_cost) / STEP_DT).clamp(0.0, 1.0)
+        };
 
         let start = Instant::now();
-        let (top, bottom) = host.draw(rt, sprites, assets, &status);
-        let batches = [
-            (sprites.batch(top, TOP.0, TOP.1), top.clear_color),
-            (
-                sprites.batch(bottom, BOTTOM.0, BOTTOM.1),
-                bottom.clear_color,
-            ),
+        host.draw_at(rt, sprites, assets, &status, alpha);
+        let (top, bottom) = host.lists();
+        // Världen räknas om varje bild; gränssnittet bara när dess lista bytts.
+        let world = [
+            (sprites.batch_world(top, TOP.0, TOP.1), top.clear_color),
+            (sprites.batch_world(bottom, BOTTOM.0, BOTTOM.1), bottom.clear_color),
         ];
-        let runs = (batches[0].0.runs.len(), batches[1].0.runs.len());
-        gpu.upload(sprites)?;
+        last_runs = (world[0].0.runs.len(), world[1].0.runs.len());
+        for (i, (list, (w, h))) in [(top, TOP), (bottom, BOTTOM)].into_iter().enumerate() {
+            let stamp = host.ui_stamp(i);
+            if !gpu.ui_current(i, stamp) {
+                gpu.set_ui(i, stamp, sprites.batch_ui(&list.ui_items, w, h))?;
+                short.ui_sets += 1;
+                long.ui_sets += 1;
+            }
+        }
+        let uploaded = gpu.upload(sprites)? as u32;
+        short.uploads += uploaded;
+        long.uploads += uploaded;
         let draw = start.elapsed();
         let start = Instant::now();
-        gpu.draw(batches)?;
+        gpu.draw(world)?;
         let show = start.elapsed();
+        frame_cost += ((draw + show).as_secs_f32() - frame_cost) * 0.2;
 
-        short.add(step, module, draw, show);
-        long.add(step, module, draw, show);
+        let whole = lap.elapsed();
+        short.add_frame(draw, show, whole);
+        long.add_frame(draw, show, whole);
         let seconds = short_since.elapsed().as_secs_f64();
         if seconds >= 1.0 {
             status = short.short(seconds);
@@ -418,7 +490,7 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
         }
         let seconds = long_since.elapsed().as_secs_f64();
         if seconds >= 10.0 {
-            append_log(&long.long(seconds, &rt.current_scene(), runs));
+            append_log(&long.long(seconds, &rt.current_scene(), last_runs));
             long = Meter::default();
             long_since = Instant::now();
         }

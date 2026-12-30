@@ -39,7 +39,7 @@ pub fn build_render_list_with_view(
     assets: &Assets,
     view_override: Option<(Mat4, Vec3)>,
 ) -> RenderList {
-    build(world, ViewSize::Aspect(aspect), assets, view_override)
+    build(world, ViewSize::Aspect(aspect), assets, view_override, None)
 }
 
 /// E-34: som `build_render_list` för en bild på `width` x `height` pixlar. Med kamerans
@@ -52,7 +52,77 @@ pub fn build_render_list_sized(
     height: u32,
     assets: &Assets,
 ) -> RenderList {
-    build(world, ViewSize::Pixels(width, height), assets, None)
+    build(world, ViewSize::Pixels(width, height), assets, None, None)
+}
+
+/// Som [`build_render_list_sized`], men sprites och kameran ritas där de var `alpha` av vägen mellan
+/// förra och senaste steget (se [`Interpolation`]). Med `alpha` 1 blir listan densamma.
+pub fn build_render_list_interpolated(
+    world: &mut World,
+    width: u32,
+    height: u32,
+    assets: &Assets,
+    interpolation: &Interpolation,
+) -> RenderList {
+    build(
+        world,
+        ViewSize::Pixels(width, height),
+        assets,
+        None,
+        Some(interpolation),
+    )
+}
+
+/// Längre än så här (i världsenheter) mellan två steg är ett hopp (ny rum, teleport), inte en rörelse:
+/// då ritas den nya platsen direkt.
+const MAX_BLEND_DISTANCE: f32 = 3.0;
+
+/// Fast steg, fri ritning: platserna före steget, så att ritningen kan blanda mellan dem och
+/// platserna efter. Gäller sprites och kameran; rutlager och UI står stilla eller är egna.
+#[derive(Default)]
+pub struct Interpolation {
+    previous: bevy_ecs::entity::EntityHashMap<Vec3>,
+    /// 0 är läget före senaste steget, 1 läget efter det.
+    pub alpha: f32,
+}
+
+impl Interpolation {
+    /// Minns var sprites och kameran står just nu (`GlobalTransform` som den var efter förra
+    /// ritningen). Anropas före ett steg.
+    pub fn snapshot(&mut self, world: &mut World) {
+        self.previous.clear();
+        let mut query = world.query_filtered::<(Entity, &GlobalTransform), Or<(
+            With<ymer_core::Sprite>,
+            With<Camera>,
+        )>>();
+        for (entity, global) in query.iter(world) {
+            self.previous.insert(entity, global.translation());
+        }
+    }
+
+    /// Glöm det som minnes: nästa ritning visar bara senaste läget.
+    pub fn clear(&mut self) {
+        self.previous.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.previous.is_empty()
+    }
+
+    /// Platsen att rita `entity` på.
+    fn place(&self, entity: Entity, global: &GlobalTransform) -> Mat4 {
+        let Some(before) = self.previous.get(&entity) else {
+            return global.0;
+        };
+        let now = global.translation();
+        let delta = now - *before;
+        if self.alpha >= 1.0 || delta.length_squared() > MAX_BLEND_DISTANCE * MAX_BLEND_DISTANCE {
+            return global.0;
+        }
+        let mut matrix = global.0;
+        matrix.w_axis = (*before + delta * self.alpha.max(0.0)).extend(1.0);
+        matrix
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -66,10 +136,17 @@ fn build(
     size: ViewSize,
     assets: &Assets,
     view_override: Option<(Mat4, Vec3)>,
+    interpolation: Option<&Interpolation>,
 ) -> RenderList {
     let mut list = RenderList::default();
 
-    let camera = active_camera(world).map(|(_, camera, global)| (camera, global));
+    let camera = active_camera(world).map(|(entity, camera, global)| {
+        let global = match interpolation {
+            Some(i) => GlobalTransform(i.place(entity, &global)),
+            None => global,
+        };
+        (camera, global)
+    });
 
     match (view_override, camera) {
         (Some((view_proj, _)), _) => list.view_proj = view_proj,
@@ -111,12 +188,16 @@ fn build(
 
     let mut sprites: Vec<(f32, DrawItem)> = Vec::new();
     list.sprite_items = tile_items(world, list.view_proj, quad, assets);
-    let mut query = world.query::<(&ymer_core::Sprite, &GlobalTransform)>();
-    for (sprite, global) in query.iter(world) {
+    let mut query = world.query::<(Entity, &ymer_core::Sprite, &GlobalTransform)>();
+    for (entity, sprite, global) in query.iter(world) {
+        let placed = match interpolation {
+            Some(i) => i.place(entity, global),
+            None => global.0,
+        };
         let scale = Mat4::from_scale(Vec3::new(sprite.size.x, sprite.size.y, 1.0));
-        let transform = global.0 * scale;
+        let transform = placed * scale;
 
-        let distance = (global.translation() - camera_position).length_squared();
+        let distance = (placed.w_axis.truncate() - camera_position).length_squared();
         sprites.push((
             distance,
             DrawItem {
@@ -143,14 +224,22 @@ fn build(
 /// alla rutor med samma textur i följd (en backend kan rita dem i ett anrop).
 fn tile_items(world: &mut World, view_proj: Mat4, quad: MeshId, assets: &Assets) -> Vec<DrawItem> {
     let mut query = world.query::<(&TileLayer, &GlobalTransform)>();
-    let mut items: Vec<(f32, TextureId, DrawItem)> = Vec::new();
+    let mut items: Vec<DrawItem> = Vec::new();
+    // Sorteringsnycklarna är små (djup, textur, plats i `items`); en sortering av hela ritobjekten
+    // flyttade 130 byte per steg.
+    let mut keys: Vec<(f32, u32, u32)> = Vec::new();
     for (layer, global) in query.iter(world) {
         if layer.columns == 0 || layer.rows == 0 {
             continue;
         }
-        let textures: Vec<TextureId> = layer.textures.iter().map(|t| assets.texture(t)).collect();
         let depth = global.translation().z;
         let (cols, rows) = visible_cells(layer, view_proj * global.0);
+        if cols.is_empty() || rows.is_empty() {
+            continue;
+        }
+        let textures: Vec<TextureId> = layer.textures.iter().map(|t| assets.texture(t)).collect();
+        items.reserve(cols.len() * rows.len());
+        keys.reserve(cols.len() * rows.len());
         for row in rows {
             let start = (row * layer.columns) as usize;
             for col in cols.clone() {
@@ -164,16 +253,45 @@ fn tile_items(world: &mut World, view_proj: Mat4, quad: MeshId, assets: &Assets)
                 let center = layer.cell_center(col, row);
                 let mut transform = global.0;
                 transform.w_axis = global.0.transform_point3(center.extend(0.0)).extend(1.0);
-                items.push((
-                    depth,
-                    texture,
-                    DrawItem::new(quad, texture, transform, Color::WHITE),
-                ));
+                keys.push((depth, texture.0, items.len() as u32));
+                items.push(DrawItem::new(quad, texture, transform, Color::WHITE));
             }
         }
     }
-    items.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.0.cmp(&b.1.0)));
-    items.into_iter().map(|(_, _, item)| item).collect()
+    tile_order(&keys)
+        .into_iter()
+        .map(|i| items[i as usize])
+        .collect()
+}
+
+/// Rutornas ordning: djup (längst bort först), sedan textur, och i övrigt den ordning de kom i.
+/// Nycklarna packas i ett `u64` (djupets bitar, textur, plats) och sorteras utan jämförelsefunktion;
+/// stora listor och texturnummer över 16 bitar tar den långsammare vägen.
+fn tile_order(keys: &[(f32, u32, u32)]) -> Vec<u32> {
+    if keys.len() <= 0xffff && keys.iter().all(|k| k.1 <= 0xffff) {
+        // f32 i `total_cmp`-ordning som heltal: negativa tal vänds, positiva får teckenbiten.
+        let ordered = |d: f32| {
+            let bits = d.to_bits();
+            if bits >> 31 == 1 {
+                !bits
+            } else {
+                bits | 0x8000_0000
+            }
+        };
+        let mut packed: Vec<u64> = keys
+            .iter()
+            .map(|k| u64::from(ordered(k.0)) << 32 | u64::from(k.1) << 16 | u64::from(k.2))
+            .collect();
+        packed.sort_unstable();
+        return packed.into_iter().map(|p| (p & 0xffff) as u32).collect();
+    }
+    tile_order_by_compare(keys)
+}
+
+fn tile_order_by_compare(keys: &[(f32, u32, u32)]) -> Vec<u32> {
+    let mut sorted = keys.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    sorted.into_iter().map(|k| k.2).collect()
 }
 
 /// Kolumnerna och raderna som kan synas: vyvolymens hörn räknas om till lagrets rymd och
@@ -236,4 +354,26 @@ pub fn load_assets(backend: &mut impl Backend, source: &dyn AssetSource) -> Asse
         }
     }
     assets
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn packed_tile_order_equals_the_comparison_sort() {
+        // Djup med båda tecken, noll av båda slag, och många lika; texturer med upprepningar.
+        let depths = [-3.5, -0.0, 0.0, 0.25, 1.0, 7.0, -1.0e-3];
+        let mut state = 12345u32;
+        let mut next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state >> 8
+        };
+        for n in [0usize, 1, 5, 300, 4000] {
+            let keys: Vec<(f32, u32, u32)> = (0..n)
+                .map(|i| (depths[(next() % 7) as usize], next() % 40, i as u32))
+                .collect();
+            assert_eq!(tile_order(&keys), tile_order_by_compare(&keys), "n = {n}");
+        }
+    }
 }
