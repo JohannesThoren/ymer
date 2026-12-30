@@ -406,7 +406,6 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
     let (mut short, mut long) = (Meter::default(), Meter::default());
     let (mut short_since, mut long_since) = (Instant::now(), Instant::now());
     let mut last = Instant::now();
-    let mut last_runs = (0, 0);
     // Tid som hunnit gå utöver de steg som körts. Börjar på ett helt steg: första varvet stegar.
     let mut owed = STEP_DT;
     // Vad en bild (ritlista, uppladdning och visning) kostar, glidande medel i sekunder.
@@ -434,12 +433,14 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
         owed += (lap - last).as_secs_f32().min(0.25);
         last = lap;
         let stepped = owed + 0.5 * frame_cost >= STEP_DT;
+        let mut step_ms = 0.0;
         if stepped {
             let before = rt.module().module_time();
             let start = Instant::now();
             host.step(rt, STEP_DT).context("spelsteget")?;
             let step = start.elapsed();
             let module = rt.module().module_time() - before;
+            step_ms = step.as_secs_f64() * 1000.0;
             drain_console(rt);
             owed = (owed - STEP_DT).min(STEP_DT);
             short.add_step(step, module);
@@ -461,7 +462,7 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
             (sprites.batch_world(top, TOP.0, TOP.1), top.clear_color),
             (sprites.batch_world(bottom, BOTTOM.0, BOTTOM.1), bottom.clear_color),
         ];
-        last_runs = (world[0].0.runs.len(), world[1].0.runs.len());
+        let runs = (world[0].0.runs.len(), world[1].0.runs.len());
         for (i, (list, (w, h))) in [(top, TOP), (bottom, BOTTOM)].into_iter().enumerate() {
             let stamp = host.ui_stamp(i);
             if !gpu.ui_current(i, stamp) {
@@ -470,7 +471,9 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
                 long.ui_sets += 1;
             }
         }
+        let upload_start = Instant::now();
         let uploaded = gpu.upload(sprites)? as u32;
+        let upload_ms = upload_start.elapsed().as_secs_f64() * 1000.0;
         short.uploads += uploaded;
         long.uploads += uploaded;
         let draw = start.elapsed();
@@ -480,6 +483,16 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
         frame_cost += ((draw + show).as_secs_f32() - frame_cost) * 0.2;
 
         let whole = lap.elapsed();
+        // Hackar: ett varv som tog över 120 ms får en rad med vad tiden gick till.
+        if whole.as_millis() > 120 {
+            LOGGER.line(format!(
+                "varv {:.0} ms ({}): steg {step_ms:.0}  ritlista {:.0} (varav uppladdning {upload_ms:.0}, {uploaded} sidor)  visa {:.0}",
+                whole.as_secs_f64() * 1000.0,
+                rt.current_scene(),
+                draw.as_secs_f64() * 1000.0,
+                show.as_secs_f64() * 1000.0,
+            ));
+        }
         short.add_frame(draw, show, whole);
         long.add_frame(draw, show, whole);
         let seconds = short_since.elapsed().as_secs_f64();
@@ -490,7 +503,7 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
         }
         let seconds = long_since.elapsed().as_secs_f64();
         if seconds >= 10.0 {
-            append_log(&long.long(seconds, &rt.current_scene(), last_runs));
+            append_log(&long.long(seconds, &rt.current_scene(), runs));
             long = Meter::default();
             long_since = Instant::now();
         }

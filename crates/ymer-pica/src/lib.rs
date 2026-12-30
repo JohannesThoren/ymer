@@ -120,6 +120,53 @@ pub fn tile_rgba8(src: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Textur
     Ok(out)
 }
 
+/// Var i en bricka (rad för rad, `y * 8 + x`) en texel hamnar: [`morton`] som uppslagstabell.
+const MORTON: [u8; TILE * TILE] = {
+    let mut table = [0u8; TILE * TILE];
+    let mut i = 0;
+    while i < TILE * TILE {
+        table[i] = morton(i % TILE, i / TILE) as u8;
+        i += 1;
+    }
+    table
+};
+
+/// Som [`tile_rgba8`] men med raderna nerifrån och upp (PICA:s v = 0 är sidans sista rad), i ett
+/// svep och ett ord per texel. Samma resultat som att vända raderna först och sedan lägga i
+/// brickor, för en ändrad sida (glyfatlasen) som annars kostade 0,25 ms på PC och över 50 ms på
+/// 3DS.
+pub fn tile_rgba8_flipped(src: &[u8], width: u32, height: u32) -> Result<Vec<u8>, TextureError> {
+    check_size(width, height)?;
+    let expected = (width * height * 4) as usize;
+    if src.len() != expected {
+        return Err(TextureError::WrongLength {
+            expected,
+            got: src.len(),
+        });
+    }
+    let (width, height) = (width as usize, height as usize);
+    let tiles_across = width / TILE;
+    let mut out = vec![0u8; expected];
+    for ty in 0..height / TILE {
+        for tx in 0..tiles_across {
+            let tile = &mut out[(ty * tiles_across + tx) * TILE * TILE * 4..][..TILE * TILE * 4];
+            for y in 0..TILE {
+                // Rad `ty * 8 + y` i den färdiga bilden är rad `height - 1 - ..` i källan.
+                let row = height - 1 - (ty * TILE + y);
+                let line = &src[(row * width + tx * TILE) * 4..][..TILE * 4];
+                for (x, texel) in line.chunks_exact(4).enumerate() {
+                    // RGBA in, ABGR ut: samma fyra byte i omvänd ordning.
+                    let word =
+                        u32::from_ne_bytes([texel[0], texel[1], texel[2], texel[3]]).swap_bytes();
+                    let at = usize::from(MORTON[y * TILE + x]) * 4;
+                    tile[at..at + 4].copy_from_slice(&word.to_ne_bytes());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// En matris i den ordning citro3d vill ha den.
 ///
 /// glam lagrar kolumnvis, PICA:s uniformer läses radvis: varje `dp4` i
@@ -246,6 +293,19 @@ mod tests {
         src[index] = 123;
         let tiled = tile_rgba8(&src, 16, 8).unwrap();
         assert_eq!(tiled[64 * 4 + 3], 123);
+    }
+
+    #[test]
+    fn flipped_tiling_equals_flipping_then_tiling() {
+        let (w, h) = (32u32, 16u32);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 + i / 5) as u8).collect();
+        let row = (w * 4) as usize;
+        let flipped: Vec<u8> = src.chunks_exact(row).rev().flatten().copied().collect();
+        assert_eq!(
+            tile_rgba8_flipped(&src, w, h).unwrap(),
+            tile_rgba8(&flipped, w, h).unwrap()
+        );
+        assert!(tile_rgba8_flipped(&src[1..], w, h).is_err());
     }
 
     #[test]

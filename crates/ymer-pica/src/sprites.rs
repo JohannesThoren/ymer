@@ -13,7 +13,7 @@
 use ymer_core::{Color, Mat4, MeshId, TextureId, Vec3, Vec4};
 use ymer_gfx::{Backend, DrawItem, MeshData, RenderList};
 
-use crate::{MAX_TEXTURE, MIN_TEXTURE, check_size, tile_rgba8};
+use crate::{MAX_TEXTURE, MIN_TEXTURE, check_size, tile_rgba8_flipped};
 
 /// Ett ritanrop räknar hörn med 16 bitar.
 pub const MAX_VERTICES: usize = 65_532;
@@ -150,15 +150,7 @@ impl Sprites {
             if !std::mem::take(&mut page.dirty) {
                 continue;
             }
-            let row = (page.width * 4) as usize;
-            let flipped: Vec<u8> = page
-                .rgba
-                .chunks_exact(row)
-                .rev()
-                .flatten()
-                .copied()
-                .collect();
-            match tile_rgba8(&flipped, page.width, page.height) {
+            match tile_rgba8_flipped(&page.rgba, page.width, page.height) {
                 Ok(tiled) => to(i, page.width, page.height, &tiled),
                 Err(err) => log::error!("textursida {i}: {err}"),
             }

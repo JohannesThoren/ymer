@@ -93,8 +93,28 @@ fn draw_profile() {
     let (mut changes, mut changed_draw, mut still_draw) = (0u32, Duration::ZERO, Duration::ZERO);
     let mut revision = rt.ui_revision();
     let (mut n, mut quads, mut runs, mut ui_items) = (0u32, 0usize, 0usize, 0usize);
+    // `YMER_PROFILE_PLAY=1`: går fram och tillbaka och använder förmågorna, så att striden och
+    // gränssnittet rör sig; annars bara D hållen.
+    let play = std::env::var_os("YMER_PROFILE_PLAY").is_some();
     rt.world_mut().resource_mut::<Input>().press("KeyD");
     for frame in 0..160 {
+        if play {
+            let mut input = rt.world_mut().resource_mut::<Input>();
+            let (go, back) = if (frame / 40) % 2 == 0 {
+                ("KeyD", "KeyA")
+            } else {
+                ("KeyA", "KeyD")
+            };
+            input.release(back);
+            input.press(go);
+            for (i, key) in ["Digit1", "Digit2", "Digit3"].into_iter().enumerate() {
+                if frame % 7 == i * 2 {
+                    input.press(key);
+                } else {
+                    input.release(key);
+                }
+            }
+        }
         let t = Instant::now();
         host.input(&mut rt, 0, None);
         host.step(&mut rt, 0.05).unwrap();
@@ -180,4 +200,27 @@ fn draw_profile() {
         runs / n as usize,
         ui_items / n as usize
     );
+}
+
+/// Vad en uppladdning av en ändrad textursida kostar (glyfatlasen när en ny glyf kommit): vänd
+/// raderna och bricklägg hela sidan.
+#[test]
+#[ignore = "mätning"]
+fn page_upload_cost() {
+    for side in [256u32, 512] {
+        let mut sprites = Sprites::default();
+        let rgba = vec![200u8; (side * side * 4) as usize];
+        let id = sprites.add_texture(&rgba, side, side, "sida");
+        let mut n = 0;
+        sprites.upload(|_, _, _, _| n += 1);
+        let t = Instant::now();
+        for _ in 0..20 {
+            assert!(sprites.update_texture(id, &rgba, side, side));
+            sprites.upload(|_, _, _, _| n += 1);
+        }
+        println!(
+            "uppladdning {side}x{side}: {:.3} ms per sida (PC)",
+            t.elapsed().as_secs_f64() * 1000.0 / 20.0
+        );
+    }
 }

@@ -185,9 +185,10 @@ mod font {
         /// ha. Vit med alfa ur täckningen, så den går att tona med
         /// nodens färg.
         pub fn rgba(&self) -> Vec<u8> {
-            let mut out = Vec::with_capacity(self.pixels.len() * 4);
-            for &coverage in &self.pixels {
-                out.extend_from_slice(&[255, 255, 255, coverage]);
+            // Vit överallt, sedan alfa ur täckningen: ingen kapacitetskontroll per pixel.
+            let mut out = vec![255u8; self.pixels.len() * 4];
+            for (texel, &coverage) in out.chunks_exact_mut(4).zip(&self.pixels) {
+                texel[3] = coverage;
             }
             out
         }
