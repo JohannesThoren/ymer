@@ -57,6 +57,11 @@ const ONE_TO_ONE: u32 = 12;
 const SD_PAK: &str = "sdmc:/3ds/askr/game.pak";
 const SAVES: &str = "sdmc:/3ds/askr/saves";
 const LOG: &str = "sdmc:/askr-3ds.txt";
+/// Om `LOG` inte går att skriva (kortets rot): samma rader hit.
+const LOG_FALLBACK: &str = "sdmc:/3ds/askr/askr-3ds.txt";
+/// Vilken utgåva som körs (tidpunkten då binären byggdes, `build.rs`), så att en gammal logg inte kan
+/// tas för en ny: varje start skriver den på första raden.
+const BUILD: &str = env!("ASKR_BUILD_STAMP");
 /// En fil som bara finns i ett paket byggt för 3DS.
 const MARKER: &str = "scenes/platform/3ds/run.scene";
 
@@ -84,15 +89,41 @@ const _: () = {
 
 // ------------------------------------------------------------------- loggen
 
-/// Lägger till rader i loggfilen; ett kort som inte går att skriva stoppar inget.
-fn append_log(text: &str) {
-    if let Ok(mut file) = std::fs::OpenOptions::new()
+/// Det senaste felet när en loggrad inte gick att skriva (visas på skärmen), och hur många rader
+/// som skrevs. `Mutex` i stället för `thread_local`: loggaren anropas från flera ställen.
+static LOG_STATE: Mutex<(Option<String>, u32)> = Mutex::new((None, 0));
+
+fn try_append(path: &str, text: &str) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(LOG)
-    {
-        let _ = writeln!(file, "{text}");
+        .open(path)?;
+    writeln!(file, "{text}")?;
+    file.flush()
+}
+
+/// Lägger till rader i loggfilen (`LOG`, annars `LOG_FALLBACK`); ett kort som inte går att skriva
+/// stoppar inget, men felet sparas och visas i statusraden (`log_problem`).
+fn append_log(text: &str) {
+    let result = try_append(LOG, text).or_else(|first| {
+        try_append(LOG_FALLBACK, text).map_err(|second| {
+            std::io::Error::other(format!("{LOG}: {first}; {LOG_FALLBACK}: {second}"))
+        })
+    });
+    if let Ok(mut state) = LOG_STATE.lock() {
+        match result {
+            Ok(()) => {
+                state.0 = None;
+                state.1 += 1;
+            }
+            Err(err) => state.0 = Some(err.to_string()),
+        }
     }
+}
+
+/// Felet från senaste loggskrivningen, om den misslyckades.
+fn log_problem() -> Option<String> {
+    LOG_STATE.lock().ok().and_then(|s| s.0.clone())
 }
 
 /// Varningar och fel ur motorn till filen. Samma rad två gånger i följd skrivs en gång, och efter
@@ -100,6 +131,8 @@ fn append_log(text: &str) {
 struct FileLog(Mutex<(String, u32)>);
 
 const LIMIT: u32 = 300;
+/// Högst så många varv-rader (långa varv) per start.
+const LONG_LAPS: u32 = 200;
 
 static LOGGER: FileLog = FileLog(Mutex::new((String::new(), 0)));
 
@@ -412,6 +445,9 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
     let mut frame_cost = 0.012f32;
     // En bit per varv, senaste i bit 0: 1 om varvet hade ett steg.
     let mut recent: u32 = 0xffff;
+    // Rader om långa varv har egen gräns: varningar från motorn ska inte dränka dem.
+    let mut long_laps = 0u32;
+    let mut runs = (0, 0);
     while apt.main_loop() {
         let lap = Instant::now();
         hid.scan_input();
@@ -462,7 +498,7 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
             (sprites.batch_world(top, TOP.0, TOP.1), top.clear_color),
             (sprites.batch_world(bottom, BOTTOM.0, BOTTOM.1), bottom.clear_color),
         ];
-        let runs = (world[0].0.runs.len(), world[1].0.runs.len());
+        runs = (world[0].0.runs.len(), world[1].0.runs.len());
         for (i, (list, (w, h))) in [(top, TOP), (bottom, BOTTOM)].into_iter().enumerate() {
             let stamp = host.ui_stamp(i);
             if !gpu.ui_current(i, stamp) {
@@ -484,20 +520,27 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
 
         let whole = lap.elapsed();
         // Hackar: ett varv som tog över 120 ms får en rad med vad tiden gick till.
-        if whole.as_millis() > 120 {
-            LOGGER.line(format!(
+        if whole.as_millis() > 120 && long_laps < LONG_LAPS {
+            long_laps += 1;
+            append_log(&format!(
                 "varv {:.0} ms ({}): steg {step_ms:.0}  ritlista {:.0} (varav uppladdning {upload_ms:.0}, {uploaded} sidor)  visa {:.0}",
                 whole.as_secs_f64() * 1000.0,
                 rt.current_scene(),
                 draw.as_secs_f64() * 1000.0,
                 show.as_secs_f64() * 1000.0,
             ));
+            if long_laps == LONG_LAPS {
+                append_log("(fler varv-rader skrivs inte)");
+            }
         }
         short.add_frame(draw, show, whole);
         long.add_frame(draw, show, whole);
         let seconds = short_since.elapsed().as_secs_f64();
         if seconds >= 1.0 {
             status = short.short(seconds);
+            if let Some(err) = log_problem() {
+                status = format!("LOGG FEL {err}");
+            }
             short = Meter::default();
             short_since = Instant::now();
         }
@@ -507,6 +550,11 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
             long = Meter::default();
             long_since = Instant::now();
         }
+    }
+    // Det som mättes sedan sista raden (HOME eller START mitt i en period) skrivs också.
+    let seconds = long_since.elapsed().as_secs_f64();
+    if seconds >= 2.0 {
+        append_log(&long.long(seconds, &rt.current_scene(), runs));
     }
     Ok(())
 }
@@ -518,7 +566,11 @@ fn main() {
     std::alloc::set_alloc_error_hook(on_alloc_error);
     std::panic::set_hook(Box::new(on_panic));
     let _ = log::set_logger(&LOGGER).map(|()| log::set_max_level(log::LevelFilter::Warn));
-    append_log("\n=== askr-3ds start ===");
+    append_log(&format!("\n=== askr-3ds start (bygge {BUILD}) ==="));
+    match log_problem() {
+        None => println!("Logg: {LOG} (bygge {BUILD})"),
+        Some(err) => println!("\x1b[31mLOGGEN GAR INTE ATT SKRIVA\x1b[0m\n{err}"),
+    }
 
     let loaded = {
         let _console = Console::new(gfx.top_screen.borrow_mut());

@@ -26,6 +26,13 @@ fn embed(var: &str, default: &str, out: &str) {
 }
 
 fn main() {
+    // Utgåvans stämpel för loggens första rad (`askr-3ds.rs`): ändras när något bäddas om.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    println!("cargo:rustc-env=ASKR_BUILD_STAMP={now}");
+    // Källändringar kör skriptet igen, annars stod stämpeln kvar från förra bygget.
+    println!("cargo:rerun-if-changed=src");
     embed(
         "YMER_TESTBED_WASM",
         "../target/wasm32-unknown-unknown/release/askr_module.wasm",
