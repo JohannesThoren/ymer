@@ -96,6 +96,8 @@ fn draw_profile() {
     // `YMER_PROFILE_PLAY=1`: går fram och tillbaka och använder förmågorna, så att striden och
     // gränssnittet rör sig; annars bara D hållen.
     let play = std::env::var_os("YMER_PROFILE_PLAY").is_some();
+    // `YMER_PROFILE_BAG=1`: väskan öppnas (tangenten I) efter 20 bildrutor och förblir öppen.
+    let bag = std::env::var_os("YMER_PROFILE_BAG").is_some();
     rt.world_mut().resource_mut::<Input>().press("KeyD");
     for frame in 0..160 {
         if play {
@@ -113,6 +115,14 @@ fn draw_profile() {
                 } else {
                     input.release(key);
                 }
+            }
+        }
+        if bag {
+            let mut input = rt.world_mut().resource_mut::<Input>();
+            if frame == 20 {
+                input.press("KeyI");
+            } else {
+                input.release("KeyI");
             }
         }
         let t = Instant::now();
