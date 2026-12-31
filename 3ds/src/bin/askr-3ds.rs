@@ -24,6 +24,8 @@ use ctru::prelude::*;
 use ctru::services::gfx::{Screen as _, Swap as _};
 use ctru::services::gspgpu::FramebufferFormat;
 
+#[path = "../audio.rs"]
+mod audio;
 #[path = "../heap.rs"]
 mod heap;
 #[path = "../sprite_gpu.rs"]
@@ -422,7 +424,7 @@ fn drain_console(rt: &mut GameRuntime) {
 
 // -------------------------------------------------------------------- slingan
 
-fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
+fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, ndsp: Option<&ctru::services::ndsp::Ndsp>, game: &mut Loaded) -> Result<()> {
     let Loaded {
         rt,
         sprites,
@@ -431,6 +433,8 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
     } = game;
     let mut gpu = SpriteGpu::new(gfx)?;
     append_log("GPU:n startad");
+    let mut sound = ndsp.and_then(audio::Audio::new);
+    append_log(if sound.is_some() { "ljud: DSP igang" } else { "ljud: ingen DSP (dspfirm.cdc saknas?)" });
     append_log(&format!(
         "slinga: steg {STEP_HZ} Hz fast, ritning fri, interpolering {INTERPOLATE}"
     ));
@@ -462,6 +466,10 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, game: &mut Loaded) -> Result<()> {
             [f32::from(x), f32::from(y)]
         });
         host.input(rt, keys, touch);
+        match &mut sound {
+            Some(sound) => sound.pump(rt),
+            None => audio::drain(rt),
+        }
 
         // Simuleringen går på fast takt: ett steg på `STEP_DT` var 50:e ms (STEP_HZ), hur många
         // bilder som än ritas däremellan. Hinner inte steget med går spelet i slowmotion i stället
@@ -563,6 +571,11 @@ fn main() {
     let gfx = Gfx::new().expect("ingen GFX");
     let mut hid = Hid::new().expect("ingen HID");
     let apt = Apt::new().expect("ingen APT");
+    // DSP:n: saknas firmware (dspfirm.cdc) körs spelet utan ljud.
+    let ndsp = ctru::services::ndsp::Ndsp::new().ok().map(|mut n| {
+        n.set_output_mode(ctru::services::ndsp::OutputMode::Stereo);
+        n
+    });
     std::alloc::set_alloc_error_hook(on_alloc_error);
     std::panic::set_hook(Box::new(on_panic));
     let _ = log::set_logger(&LOGGER).map(|()| log::set_max_level(log::LevelFilter::Warn));
@@ -586,7 +599,7 @@ fn main() {
             top.swap_buffers();
         }
         gfx.wait_for_vblank();
-        play(&gfx, &mut hid, &apt, &mut game)
+        play(&gfx, &mut hid, &apt, ndsp.as_ref(), &mut game)
     });
     match result {
         Ok(()) => append_log("avslutat med START eller HOME"),
