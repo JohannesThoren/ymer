@@ -440,6 +440,12 @@ impl HostApi for RecordingHost {
         self.rec(H::UnixSeconds, |t| t.u64(v));
         v
     }
+    fn audio_play(&mut self, channel: u32, name: &str, volume_pct: u32, looping: bool) {
+        self.inner.audio_play(channel, name, volume_pct, looping);
+    }
+    fn audio_stop(&mut self, channel: u32) {
+        self.inner.audio_stop(channel);
+    }
     fn platform(&self) -> u32 {
         let v = self.inner.platform();
         self.rec(H::Platform, |t| t.u32(v));

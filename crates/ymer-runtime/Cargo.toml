@@ -9,6 +9,8 @@ license-file.workspace = true
 default = []
 # Demoscenen används av exempel och tester, inte av motorn.
 demo = []
+# E-20: ljud ur ljudkortet (cpal). Av som standard så att Linux-bygget inte kräver ALSA-bibliotek.
+audio = ["dep:cpal"]
 
 [dependencies]
 # Spelets kärna (GameRuntime m.m.) med skrivbordets funktioner: wasmtime, native nät, C-zstd.
@@ -32,6 +34,7 @@ image = { workspace = true }
 serde_json = { workspace = true }
 # E-17: `mods_digest` (SHA-256 över aktiva mods).
 sha2 = "0.10"
+cpal = { version = "0.17", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

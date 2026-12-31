@@ -24,6 +24,7 @@ pub use fast_alloc::FastAlloc;
 pub mod ui;
 pub use ui::{Anchor, Ui, UiCtx, UiMemo, UiNode};
 pub mod assets;
+pub mod audio;
 pub mod http;
 pub mod mods;
 pub mod net;
@@ -1358,6 +1359,16 @@ mod host {
         -> i32;
         #[link_name = "launch_arg"]
         pub fn ymer_launch_arg(key_ptr: u32, key_len: u32, out_ptr: u32, out_cap: u32) -> i32;
+        #[link_name = "audio_play"]
+        pub fn ymer_audio_play(
+            channel: u32,
+            path_ptr: u32,
+            path_len: u32,
+            volume: u32,
+            looping: u32,
+        );
+        #[link_name = "audio_stop"]
+        pub fn ymer_audio_stop(channel: u32);
         #[link_name = "unix_seconds"]
         pub fn ymer_unix_seconds() -> u64;
         #[link_name = "platform"]
@@ -1688,6 +1699,9 @@ pub mod test_host {
         pub assets: std::collections::BTreeMap<String, Vec<u8>>,
         /// Texturnamn i den ordning `texture_id` gav ut dem (handtag = position + 1).
         pub textures: Vec<String>,
+        /// E-20: `audio::play` och `audio::stop` i anropsordning, som `"play 0 audio/a.wav 70 true"`
+        /// och `"stop 0"`.
+        pub audio_calls: Vec<String>,
         /// E-10: `scene::load`/`save`/`spawn` i anropsordning, som `"load levels/2.scene"`
         /// (`spawn` med föräldern sist).
         pub scene_calls: Vec<String>,

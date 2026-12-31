@@ -569,6 +569,8 @@ pub(crate) struct SceneRequests {
     spawns: Vec<SceneSpawn>,
     /// Den laddade scenens namn (`scene_current`).
     current: String,
+    /// E-20: ljudönskemål i anropsordning, hämtas av plattformen med `take_audio`.
+    audio: Vec<crate::audio::AudioCommand>,
 }
 
 struct SceneSpawn {
@@ -815,6 +817,24 @@ impl HostApi for FrameHost {
                 0
             }
             Err(code) => code,
+        }
+    }
+    fn audio_play(&mut self, channel: u32, name: &str, volume_pct: u32, looping: bool) {
+        let mut r = scenes_lock(&self.scenes);
+        // Gränsen skyddar mot en modul som ropar varje bildruta utan att plattformen hämtar kön.
+        if r.audio.len() < 256 {
+            r.audio.push(crate::audio::AudioCommand::Play {
+                channel,
+                name: name.to_string(),
+                volume_pct,
+                looping,
+            });
+        }
+    }
+    fn audio_stop(&mut self, channel: u32) {
+        let mut r = scenes_lock(&self.scenes);
+        if r.audio.len() < 256 {
+            r.audio.push(crate::audio::AudioCommand::Stop { channel });
         }
     }
     fn scene_save(&mut self, path: &ScenePath) -> i32 {
@@ -1125,6 +1145,17 @@ struct ModInstance {
 }
 
 impl GameRuntime {
+    /// E-20: ljudkommandon sedan förra anropet, i ordning. Plattformen skickar dem till en
+    /// [`crate::audio::AudioPlayer`].
+    pub fn take_audio(&mut self) -> Vec<crate::audio::AudioCommand> {
+        std::mem::take(&mut scenes_lock(&self.scenes).audio)
+    }
+
+    /// E-20: en tillgångsfil ur spelets källa (för ljudfiler).
+    pub fn asset_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        self.source.read(path).ok()
+    }
+
     /// Läser `game.ron`, modulen och startscenen ur `source`, utan mods.
     pub fn load(source: Arc<dyn AssetSource>) -> Result<GameRuntime> {
         Self::load_with_mods(source, &[])

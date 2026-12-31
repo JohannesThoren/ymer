@@ -222,7 +222,16 @@ pub trait HostApi: Send {
     fn mods_set_enabled(&mut self, _id: &str, _on: bool) -> i32 {
         -6
     }
+    /// E-20: spela ljudfilen `name` (en tillgångssökväg, redan kontrollerad) på `channel`
+    /// (0 till `AUDIO_CHANNELS - 1`) och ersätt det som spelas där. `volume_pct` är 0 till 100.
+    /// Utan retur: anropet får inte påverka modulens körning, så omspelningar förblir lika.
+    fn audio_play(&mut self, _channel: u32, _name: &str, _volume_pct: u32, _looping: bool) {}
+    /// E-20: tysta `channel` (redan kontrollerad).
+    fn audio_stop(&mut self, _channel: u32) {}
 }
+
+/// E-20: antal ljudkanaler en modul kan välja bland.
+pub const AUDIO_CHANNELS: u32 = 16;
 
 /// E-15: en träff från `raycast`.
 #[derive(Clone, Copy, Debug, PartialEq)]

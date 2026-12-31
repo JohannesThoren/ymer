@@ -774,6 +774,25 @@ stores the choices in `saves/<game name>.mods.json` (`{"disabled": ["id", ...]}`
 named there is on, so a new mod in `mods/` loads without being turned on), skips turned-off mods
 at start and still lists them. `--no-mods` loads, lists and stores nothing.
 
+### Audio
+
+E-20, additive. Two imports start and stop sounds; they have no result, so they never change
+what a replay does (a replay is silent). A sound is a 16-bit PCM WAV file (mono, or stereo that is
+mixed down) in the game's files, for example `audio/theme.wav`. Guest side:
+`guest::audio::{play, stop, CHANNELS}`. Host side: `ymer_script::HostApi::{audio_play,
+audio_stop}`, `GameRuntime::take_audio` (the queued `ymer_game::audio::AudioCommand`s) and
+`ymer_game::audio::{AudioPlayer, Mixer}` (WAV decoding and a mono 16-bit mixer that a platform
+reads buffers from).
+
+`audio_play(channel, path_ptr, path_len, volume_pct, looping)`: plays the file on `channel`
+(0 to 15) and replaces what plays there. `volume_pct` is 0 to 100 (larger values are clipped to
+100); `looping` nonzero repeats until stopped. Playing the same looping file again on the same
+channel only changes its volume, so music can be asked for on every room load without
+restarting. `audio_stop(channel)` silences a channel. A path that breaks the file path rules, a
+channel of 16 or more, a missing file and a file that is not 16-bit PCM WAV are ignored (the
+host logs the last two). The host keeps at most 256 queued calls between two
+`take_audio` calls; later ones are dropped.
+
 ### Key codes
 
 Stable: a code is never reused or changed; new keys get new codes. 0 is never a key.

@@ -10,6 +10,7 @@
 //! utan den svarar nätet "stöds inte", se [`net::UnsupportedNet`]), `native-zstd` (C-zstd för
 //! `.pak`). Skrivbordet: alla (standard). 3DS: `default-features = false, features = ["wasmi"]`.
 
+pub mod audio;
 pub mod collision;
 pub mod doc;
 pub mod font;

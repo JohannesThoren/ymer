@@ -21,6 +21,8 @@ use ymer_render::{Assets, Renderer};
 #[cfg(not(target_arch = "wasm32"))]
 pub use ymer_game::{collision, game_runtime, game_ui, net};
 pub use ymer_game::{handheld, launch, manifest, mods, platform, storage, ui_backend};
+#[cfg(not(target_arch = "wasm32"))]
+pub mod audio_out;
 pub mod console;
 /// Demoscen för exempel och tester. Inte en del av motorn – bakom en
 /// feature-flagga så att den inte följer med i bibliotek eller spel.
@@ -108,6 +110,9 @@ pub struct App {
     /// Satt när modulens `step` har felat; spelet står då still i stället för att spamma loggen.
     #[cfg(not(target_arch = "wasm32"))]
     game_failed: bool,
+    /// E-20: ljudet ur spelmodulen (öppnas när ett spel laddas).
+    #[cfg(not(target_arch = "wasm32"))]
+    audio: Option<audio_out::AudioOutput>,
 }
 
 /// Världen som körs och ritas: spelets egen om ett spel är laddat, annars appens.
@@ -171,6 +176,8 @@ impl App {
             game: None,
             #[cfg(not(target_arch = "wasm32"))]
             game_failed: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            audio: None,
         }
     }
 
@@ -191,6 +198,7 @@ impl App {
             let font = presentation::ui_font_bytes(game.manifest(), game.source().as_ref());
             self.doc_host = Some(doc_host::DocHost::new(font, Box::new(game.ui_view())));
         }
+        self.audio = audio_out::AudioOutput::open();
         self.game = Some(game);
         self
     }
@@ -272,6 +280,9 @@ impl App {
         if let Err(err) = game.step_ticked() {
             log::error!("spelmodulen stoppades: {err:#}");
             self.game_failed = true;
+        }
+        if let Some(audio) = &mut self.audio {
+            audio.pump(game);
         }
     }
 

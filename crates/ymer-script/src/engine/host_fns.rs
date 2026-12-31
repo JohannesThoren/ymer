@@ -119,6 +119,7 @@ fn link_host_api(linker: &mut Linker<Host>) -> Result<()> {
         link_pointer(linker)?;
         link_storage(linker)?;
         link_assets(linker)?;
+        link_audio(linker)?;
         link_textures(linker)?;
         link_launch(linker)?;
         link_scenes(linker)?;
@@ -875,3 +876,28 @@ fn link_assets(linker: &mut Linker<Host>) -> WResult<()> {
     Ok(())
 }
 
+
+/// E-20: `audio_play(channel, path_ptr, path_len, volume_pct, looping)` och `audio_stop(channel)`.
+/// Felaktiga anrop (kanal utanför `AUDIO_CHANNELS`, ogiltig sökväg) ignoreras tyst; volymen
+/// klipps till 100.
+fn link_audio(linker: &mut Linker<Host>) -> WResult<()> {
+    linker.func_wrap(
+        "ymer",
+        "audio_play",
+        |mut c: Caller<'_, Host>, channel: u32, pp: u32, pl: u32, volume: u32, looping: u32| -> WResult<()> {
+            let Some(path) = guest_asset_path(&mut c, pp, pl, false, "audio_play")? else {
+                return Ok(());
+            };
+            if channel < crate::host::AUDIO_CHANNELS {
+                c.data_mut().api.audio_play(channel, &path, volume.min(100), looping != 0);
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap("ymer", "audio_stop", |mut c: Caller<'_, Host>, channel: u32| {
+        if channel < crate::host::AUDIO_CHANNELS {
+            c.data_mut().api.audio_stop(channel);
+        }
+    })?;
+    Ok(())
+}
