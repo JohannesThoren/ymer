@@ -148,6 +148,29 @@ impl<K: Clone + PartialEq> UiMemo<K> {
     }
 }
 
+impl<K> UiMemo<K> {
+    /// Som [`UiMemo::node`], men utan att bygga nyckeln när den inte ändrats: `same` jämför den
+    /// minnade nyckeln direkt mot indatat (inga kloner), och bara vid en ändring byggs den nya
+    /// nyckeln med `key` och noden med `build`.
+    pub fn node_with(
+        &mut self,
+        same: impl FnOnce(&K) -> bool,
+        key: impl FnOnce() -> K,
+        build: impl FnOnce(&K) -> UiNode,
+    ) -> UiNode {
+        if let Some((k, ready)) = &self.last
+            && same(k)
+        {
+            return UiNode::prebuilt(ready);
+        }
+        let key = key();
+        let ready = build(&key).to_fragment();
+        let node = UiNode::prebuilt(&ready);
+        self.last = Some((key, ready));
+        node
+    }
+}
+
 fn num(v: f32) -> String {
     let mut o = String::new();
     write_num(&mut o, v);
@@ -758,6 +781,26 @@ mod tests {
         assert_eq!(texts[0], texts[2]);
         assert_ne!(texts[2], texts[3]);
         assert_eq!(texts[5], texts[0]);
+    }
+
+    #[test]
+    fn node_with_builds_the_key_only_when_the_input_changed() {
+        let mut memo: UiMemo<String> = UiMemo::default();
+        let (mut keys, mut builds) = (0, 0);
+        for text in ["a", "a", "a", "b", "b", "a"] {
+            memo.node_with(
+                |k| k == text,
+                || {
+                    keys += 1;
+                    text.to_string()
+                },
+                |k| {
+                    builds += 1;
+                    UiNode::label(k)
+                },
+            );
+        }
+        assert_eq!((keys, builds), (3, 3));
     }
 
     #[test]
