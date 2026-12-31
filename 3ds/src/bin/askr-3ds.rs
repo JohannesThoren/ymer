@@ -58,9 +58,10 @@ const ONE_TO_ONE: u32 = 12;
 
 const SD_PAK: &str = "sdmc:/3ds/askr/game.pak";
 const SAVES: &str = "sdmc:/3ds/askr/saves";
-const LOG: &str = "sdmc:/askr-3ds.txt";
+/// Med bygge-numret i namnet: en logg från ett annat bygge kan aldrig tas för den här.
+const LOG: &str = concat!("sdmc:/askr-", env!("ASKR_BUILD_STAMP"), ".txt");
 /// Om `LOG` inte går att skriva (kortets rot): samma rader hit.
-const LOG_FALLBACK: &str = "sdmc:/3ds/askr/askr-3ds.txt";
+const LOG_FALLBACK: &str = concat!("sdmc:/3ds/askr/askr-", env!("ASKR_BUILD_STAMP"), ".txt");
 /// Vilken utgåva som körs (tidpunkten då binären byggdes, `build.rs`), så att en gammal logg inte kan
 /// tas för en ny: varje start skriver den på första raden.
 const BUILD: &str = env!("ASKR_BUILD_STAMP");
