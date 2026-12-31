@@ -2446,7 +2446,7 @@ fn due(
     if sys.every <= 1 {
         return Some(dt);
     }
-    let (frames, acc) = state.entry((owner, sys.id)).or_insert((0, 0.0));
+    let (frames, acc) = state.entry((owner, sys.id)).or_insert((sys.every - 1, 0.0));
     *frames += 1;
     *acc += dt;
     if *frames < sys.every {
@@ -2996,6 +2996,7 @@ mod every_tests {
     fn every_three_runs_on_the_third_frame_with_the_summed_dt() {
         let mut st = HashMap::new();
         let s = sys(1, 3);
+        assert_eq!(due(&mut st, 0, &s, 0.25), Some(0.25), "första bildrutan körs");
         assert_eq!(due(&mut st, 0, &s, 0.25), None);
         assert_eq!(due(&mut st, 0, &s, 0.25), None);
         assert_eq!(due(&mut st, 0, &s, 0.25), Some(0.75));
@@ -3006,9 +3007,10 @@ mod every_tests {
     fn systems_and_owners_count_separately() {
         let mut st = HashMap::new();
         let (a, b) = (sys(1, 2), sys(2, 2));
+        assert_eq!(due(&mut st, 0, &a, 1.0), Some(1.0));
+        assert_eq!(due(&mut st, 0, &b, 1.0), Some(1.0));
+        assert_eq!(due(&mut st, 1, &a, 1.0), Some(1.0), "modmodulens egen räknare");
         assert_eq!(due(&mut st, 0, &a, 1.0), None);
-        assert_eq!(due(&mut st, 0, &b, 1.0), None);
-        assert_eq!(due(&mut st, 1, &a, 1.0), None, "modmodulens egen räknare");
         assert_eq!(due(&mut st, 0, &a, 1.0), Some(2.0));
     }
 }
