@@ -138,3 +138,54 @@ fn player_decodes_once_ignores_missing_and_drives_the_mixer() {
     p.apply(vec![play(0)], &read);
     assert_eq!(reads.get(), 2, "avkodningen cachas, även saknade filer");
 }
+
+/// En mono IMA ADPCM-WAV (`adpcm_ima_wav`): ett block om 9 samplingar (huvud + 8 nibblar).
+fn adpcm(predictor: i16, index: u8, nibbles: [u8; 4]) -> Vec<u8> {
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&0x11u16.to_le_bytes()); // IMA ADPCM
+    fmt.extend_from_slice(&1u16.to_le_bytes());
+    fmt.extend_from_slice(&8000u32.to_le_bytes());
+    fmt.extend_from_slice(&4000u32.to_le_bytes());
+    fmt.extend_from_slice(&8u16.to_le_bytes()); // blockAlign
+    fmt.extend_from_slice(&4u16.to_le_bytes()); // bitar
+    fmt.extend_from_slice(&2u16.to_le_bytes()); // extra
+    fmt.extend_from_slice(&9u16.to_le_bytes()); // samplingar per block
+    let mut data = Vec::new();
+    data.extend_from_slice(&predictor.to_le_bytes());
+    data.extend_from_slice(&[index, 0]);
+    data.extend_from_slice(&nibbles);
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&((4 + 8 + fmt.len() + 8 + data.len()) as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+    out.extend_from_slice(&fmt);
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&data);
+    out
+}
+
+#[test]
+fn decode_reads_ima_adpcm() {
+    // Nibble 0 ändrar inget (steg 7: diff = 7 >> 3 = 0); huvudets sampling kommer först.
+    let flat = decode_wav(&adpcm(1000, 0, [0; 4])).unwrap();
+    assert_eq!(flat.rate, 8000);
+    assert_eq!(&flat.samples[..], &[1000; 9]);
+    // Nibble 4 (låg nibble först): diff = 0 + 7 = +7 vid steg 7; indexet går upp 2 till steg 9.
+    // Nibble 12 (4 + teckenbiten) vid steg 9: diff = 1 + 9 = 10, alltså -10.
+    let up = decode_wav(&adpcm(0, 0, [0x4 | (0xC << 4), 0, 0, 0])).unwrap();
+    assert_eq!(&up.samples[..3], &[0, 7, -3]);
+}
+
+#[test]
+fn adpcm_is_cut_to_the_fact_chunks_sample_count() {
+    // Det sista blocket fylls ut; `fact` säger hur många samplingar som är riktiga (annars blir
+    // det en tyst lucka i en loop).
+    let mut bytes = adpcm(1000, 0, [0; 4]);
+    let at = bytes.windows(4).position(|w| w == b"data").unwrap();
+    let mut fact = b"fact".to_vec();
+    fact.extend_from_slice(&4u32.to_le_bytes());
+    fact.extend_from_slice(&5u32.to_le_bytes());
+    bytes.splice(at..at, fact);
+    assert_eq!(decode_wav(&bytes).unwrap().samples.len(), 5);
+}

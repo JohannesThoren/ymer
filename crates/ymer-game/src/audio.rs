@@ -29,12 +29,54 @@ pub struct Wav {
     pub samples: Arc<[i16]>,
 }
 
-/// Läser en PCM-WAV (16 bitar, mono eller stereo; stereo blandas ner till mono).
+const IMA_STEPS: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+const IMA_INDEX: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
+
+/// Mono IMA ADPCM i block (`adpcm_ima_wav`): 4 byte huvud (sampling, stegindex) och sedan två
+/// 4-bitarskoder per byte, den låga först. Ett fyra gånger mindre alternativ till 16-bitars PCM.
+fn decode_ima(data: &[u8], block_align: usize) -> Vec<i16> {
+    let mut out = Vec::with_capacity(data.len() * 2);
+    for block in data.chunks(block_align.max(5)) {
+        if block.len() < 4 {
+            break;
+        }
+        let mut pred = i32::from(i16::from_le_bytes([block[0], block[1]]));
+        let mut index = i32::from(block[2]).clamp(0, 88);
+        out.push(pred as i16);
+        for byte in &block[4..] {
+            for code in [byte & 15, byte >> 4] {
+                let step = IMA_STEPS[index as usize];
+                // Samma avrundning som ffmpegs och Microsofts avkodare.
+                let diff = ((2 * i32::from(code & 7) + 1) * step) >> 3;
+                pred = (if code & 8 != 0 {
+                    pred - diff
+                } else {
+                    pred + diff
+                })
+                .clamp(-32768, 32767);
+                index = (index + IMA_INDEX[usize::from(code & 7)]).clamp(0, 88);
+                out.push(pred as i16);
+            }
+        }
+    }
+    out
+}
+
+/// Läser en WAV: 16-bitars PCM (mono eller stereo; stereo blandas ner till mono) eller mono
+/// IMA ADPCM.
 pub fn decode_wav(bytes: &[u8]) -> Result<Wav, String> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err("ingen WAV-fil".into());
     }
     let (mut rate, mut channels, mut ok_format) = (0u32, 0u16, false);
+    let (mut adpcm, mut block_align) = (false, 0usize);
+    let mut fact = None;
     let mut pos = 12;
     while pos + 8 <= bytes.len() {
         let id = &bytes[pos..pos + 4];
@@ -52,15 +94,34 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Wav, String> {
             channels = u16::from_le_bytes([f[2], f[3]]);
             rate = u32::from_le_bytes([f[4], f[5], f[6], f[7]]);
             let bits = u16::from_le_bytes([f[14], f[15]]);
-            ok_format = format == 1 && bits == 16 && (channels == 1 || channels == 2);
+            block_align = usize::from(u16::from_le_bytes([f[12], f[13]]));
+            adpcm = format == 0x11 && bits == 4 && channels == 1;
+            ok_format = adpcm || (format == 1 && bits == 16 && (channels == 1 || channels == 2));
+        } else if id == b"fact" && len >= 4 {
+            fact = Some(u32::from_le_bytes([
+                bytes[body],
+                bytes[body + 1],
+                bytes[body + 2],
+                bytes[body + 3],
+            ]) as usize);
         } else if id == b"data" {
             if !ok_format || rate == 0 {
-                return Err("bara 16-bitars PCM, mono eller stereo, stöds".into());
+                return Err(
+                    "bara 16-bitars PCM (mono eller stereo) och mono IMA ADPCM stöds".into(),
+                );
             }
-            let raw: Vec<i16> = bytes[body..end]
-                .chunks_exact(2)
-                .map(|c| i16::from_le_bytes([c[0], c[1]]))
-                .collect();
+            let raw: Vec<i16> = if adpcm {
+                let mut all = decode_ima(&bytes[body..end], block_align);
+                if let Some(n) = fact {
+                    all.truncate(n);
+                }
+                all
+            } else {
+                bytes[body..end]
+                    .chunks_exact(2)
+                    .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                    .collect()
+            };
             let samples: Vec<i16> = if channels == 2 {
                 raw.chunks_exact(2)
                     .map(|p| ((i32::from(p[0]) + i32::from(p[1])) / 2) as i16)
