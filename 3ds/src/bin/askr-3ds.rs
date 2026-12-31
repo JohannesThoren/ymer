@@ -568,13 +568,13 @@ fn play(gfx: &Gfx, hid: &mut Hid, apt: &Apt, ndsp: Option<&ctru::services::ndsp:
 }
 
 fn main() {
+    append_log(&format!("\n=== askr-3ds start (bygge {BUILD}) ==="));
     let gfx = Gfx::new().expect("ingen GFX");
     let mut hid = Hid::new().expect("ingen HID");
     let apt = Apt::new().expect("ingen APT");
     std::alloc::set_alloc_error_hook(on_alloc_error);
     std::panic::set_hook(Box::new(on_panic));
     let _ = log::set_logger(&LOGGER).map(|()| log::set_max_level(log::LevelFilter::Warn));
-    append_log(&format!("\n=== askr-3ds start (bygge {BUILD}) ==="));
     match log_problem() {
         None => println!("Logg: {LOG} (bygge {BUILD})"),
         Some(err) => println!("\x1b[31mLOGGEN GAR INTE ATT SKRIVA\x1b[0m\n{err}"),
