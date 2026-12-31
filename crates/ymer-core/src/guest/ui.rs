@@ -479,6 +479,16 @@ impl Ui {
         self.node(style(UiNode::panel()))
     }
 
+    /// Toppnodernas färdiga fragment, om *alla* är förbyggda (t.ex. av [`UiMemo`]); annars
+    /// `None`. Samma fragment (`Rc::ptr_eq`) i samma ordning är samma träd, så en oförändrad
+    /// bildruta känns igen utan att trädets JSON skrivs och jämförs byte för byte.
+    pub(crate) fn fragments(&self) -> Option<Vec<std::rc::Rc<str>>> {
+        self.nodes
+            .iter()
+            .map(|n| n.ready.as_ref().map(|r| r.0.clone()))
+            .collect()
+    }
+
     /// Trädet som JSON (schema 1, se `docs/abi.md`).
     pub fn finish_json(&self) -> String {
         let mut o = String::from("{\"version\":1,\"nodes\":[");

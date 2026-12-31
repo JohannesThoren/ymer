@@ -437,6 +437,8 @@ pub struct ModuleBuilder {
     ui: Option<UiFn>,
     /// P5: trädet som senast skickades i sin helhet, för svaret `=` (oförändrat).
     last_ui: String,
+    /// Fragmenten i förra trädet när alla toppnoder var förbyggda (se `Ui::fragments`).
+    last_fragments: Option<Vec<std::rc::Rc<str>>>,
 }
 
 type UiFn = Box<dyn FnMut(&mut UiCtx) -> Ui>;
@@ -448,6 +450,7 @@ impl Default for ModuleBuilder {
             engine: engine_defs(),
             systems: Vec::new(),
             last_ui: String::new(),
+            last_fragments: None,
             ui: None,
         }
     }
@@ -652,10 +655,22 @@ impl ModuleBuilder {
             return Ok(Vec::new());
         };
         let mut ctx = UiCtx::from_blob(dt, input)?;
-        let json = f(&mut ctx).finish_json();
-        if ctx.may_keep() && same_bytes(json.as_bytes(), self.last_ui.as_bytes()) {
+        let ui = f(&mut ctx);
+        // Samma förbyggda fragment som sist: trädet är detsamma, utan att skriva dess JSON.
+        let fragments = ui.fragments();
+        if ctx.may_keep()
+            && let (Some(new), Some(old)) = (&fragments, &self.last_fragments)
+            && new.len() == old.len()
+            && new.iter().zip(old).all(|(a, b)| std::rc::Rc::ptr_eq(a, b))
+        {
             return Ok(b"=".to_vec());
         }
+        let json = ui.finish_json();
+        if ctx.may_keep() && same_bytes(json.as_bytes(), self.last_ui.as_bytes()) {
+            self.last_fragments = fragments;
+            return Ok(b"=".to_vec());
+        }
+        self.last_fragments = fragments;
         self.last_ui.clone_from(&json);
         Ok(json.into_bytes())
     }
@@ -2293,6 +2308,51 @@ mod tests {
         let new = m.run_ui(0.0, &blob(Some(1))).unwrap();
         assert!(new.len() > 1 && new != full);
         assert_eq!(m.run_ui(0.0, &blob(Some(1))).unwrap(), b"=");
+    }
+
+    /// Samma förbyggda fragment som sist ger `=` utan att trädets JSON skrivs; ett nytt fragment
+    /// (ändrad nyckel) ger det nya trädet, och en bildruta med en vanlig nod faller tillbaka på
+    /// bytejämförelsen.
+    #[test]
+    fn prebuilt_fragments_answer_unchanged_and_new_fragments_answer_the_new_tree() {
+        let key = std::rc::Rc::new(std::cell::Cell::new(1u32));
+        let plain = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (k, p) = (key.clone(), plain.clone());
+        let mut memo = UiMemo::default();
+        let mut m = ModuleBuilder::default();
+        m.ui(move |_| {
+            let ui = Ui::new().node(memo.node(&k.get(), |n| UiNode::label(&n.to_string())));
+            if p.get() {
+                ui.node(UiNode::label("vanlig"))
+            } else {
+                ui
+            }
+        });
+        let blob = |keep: u32| {
+            let mut b = Vec::new();
+            for v in [800.0f32, 600.0, 1.0] {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend(0u32.to_le_bytes());
+            b.extend(0u32.to_le_bytes());
+            b.extend(keep.to_le_bytes());
+            b
+        };
+        let first = m.run_ui(0.0, &blob(0)).unwrap();
+        assert!(first.len() > 1);
+        assert_eq!(m.run_ui(0.0, &blob(1)).unwrap(), b"=");
+        key.set(2);
+        let changed = m.run_ui(0.0, &blob(1)).unwrap();
+        assert!(changed.len() > 1 && changed != first);
+        assert_eq!(m.run_ui(0.0, &blob(1)).unwrap(), b"=");
+        key.set(1);
+        assert_eq!(m.run_ui(0.0, &blob(1)).unwrap(), first, "tillbaka till det första");
+        plain.set(true);
+        let with_plain = m.run_ui(0.0, &blob(1)).unwrap();
+        assert!(with_plain.len() > first.len());
+        assert_eq!(m.run_ui(0.0, &blob(1)).unwrap(), b"=");
+        plain.set(false);
+        assert_eq!(m.run_ui(0.0, &blob(1)).unwrap(), first);
     }
 
     #[test]
