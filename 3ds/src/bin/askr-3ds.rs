@@ -571,11 +571,6 @@ fn main() {
     let gfx = Gfx::new().expect("ingen GFX");
     let mut hid = Hid::new().expect("ingen HID");
     let apt = Apt::new().expect("ingen APT");
-    // DSP:n: saknas firmware (dspfirm.cdc) körs spelet utan ljud.
-    let ndsp = ctru::services::ndsp::Ndsp::new().ok().map(|mut n| {
-        n.set_output_mode(ctru::services::ndsp::OutputMode::Stereo);
-        n
-    });
     std::alloc::set_alloc_error_hook(on_alloc_error);
     std::panic::set_hook(Box::new(on_panic));
     let _ = log::set_logger(&LOGGER).map(|()| log::set_max_level(log::LevelFilter::Warn));
@@ -584,6 +579,15 @@ fn main() {
         None => println!("Logg: {LOG} (bygge {BUILD})"),
         Some(err) => println!("\x1b[31mLOGGEN GAR INTE ATT SKRIVA\x1b[0m\n{err}"),
     }
+
+    // DSP:n öppnas efter loggstarten, så att en krasch här syns i loggen. Saknas firmware
+    // (dspfirm.cdc) körs spelet utan ljud.
+    append_log("ljud: oppnar DSP");
+    let ndsp = ctru::services::ndsp::Ndsp::new().ok().map(|mut n| {
+        n.set_output_mode(ctru::services::ndsp::OutputMode::Stereo);
+        n
+    });
+    append_log(if ndsp.is_some() { "ljud: DSP oppnad" } else { "ljud: DSP gick inte att oppna" });
 
     let loaded = {
         let _console = Console::new(gfx.top_screen.borrow_mut());
