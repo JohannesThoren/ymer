@@ -419,6 +419,8 @@ struct SystemDef {
     name: String,
     /// Deklarerat med `queries` (annars är fråga 0 den gamla formens `reads`/`writes`).
     multi: bool,
+    /// Körs bara var `every`:e bildruta (1 = varje). Se [`ModuleBuilder::run_every`].
+    every: u32,
     queries: Vec<QueryDef>,
     run: SystemRun,
 }
@@ -613,9 +615,23 @@ impl ModuleBuilder {
             id,
             name: name.into(),
             multi,
+            every: 1,
             queries,
             run,
         });
+    }
+
+    /// Ber motorn köra system `id` bara var `n`:e bildruta (`n` >= 1); de bildrutor som
+    /// hoppas över läggs deras `dt` ihop i nästa anrop. Sparar radkodningen och anropet för
+    /// system som inte behöver varje steg (viktigt på 3DS). Panikar om `id` saknas.
+    pub fn run_every(&mut self, id: u32, n: u32) -> &mut Self {
+        let sys = self
+            .systems
+            .iter_mut()
+            .find(|s| s.id == id)
+            .unwrap_or_else(|| panic!("run_every: system {id} finns inte"));
+        sys.every = n.max(1);
+        self
     }
 
     /// Registrerar modulens UI-funktion: anropas en gång per bildruta efter systemen med
@@ -678,6 +694,9 @@ impl ModuleBuilder {
             }
             o.push_str(&format!("{{\"id\":{},\"name\":", s.id));
             json_str(&mut o, &s.name);
+            if s.every > 1 {
+                o.push_str(&format!(",\"every\":{}", s.every));
+            }
             if s.multi {
                 o.push_str(",\"queries\":[");
                 for (j, q) in s.queries.iter().enumerate() {
@@ -2362,6 +2381,17 @@ mod tests {
             r#"{}"#,
         );
         m
+    }
+
+    #[test]
+    fn run_every_is_written_to_the_description_only_when_above_one() {
+        let mut m = module();
+        m.system(0, "a", &["Health"], &[], |_, _| {});
+        m.system(1, "b", &["Health"], &[], |_, _| {});
+        m.run_every(1, 3);
+        let json = m.description_json();
+        assert!(json.contains(r#"{"id":1,"name":"b","every":3,"#), "{json}");
+        assert!(!json.contains(r#""id":0,"name":"a","every""#), "{json}");
     }
 
     #[test]

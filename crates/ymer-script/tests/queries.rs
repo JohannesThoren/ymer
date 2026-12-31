@@ -185,3 +185,15 @@ fn at_most_32_optional_columns() {
     ));
     assert!(e.contains("many") && e.contains("32"), "{e}");
 }
+
+#[test]
+fn every_defaults_to_one_and_parses() {
+    let json = r#"{"components":[],"systems":[
+      {"id":0,"name":"a"},{"id":1,"name":"b","every":4}]}"#;
+    let d = Description::from_json(json.as_bytes()).unwrap();
+    assert_eq!(d.systems[0].every, 1);
+    assert_eq!(d.systems[1].every, 4);
+    let zero = r#"{"components":[],"systems":[{"id":0,"name":"a","every":0}]}"#;
+    let d = Description::from_json(zero.as_bytes()).unwrap();
+    assert_eq!(d.systems[0].every, 1, "0 behandlas som 1");
+}

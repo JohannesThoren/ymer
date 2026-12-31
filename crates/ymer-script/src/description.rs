@@ -183,6 +183,25 @@ pub struct SystemDesc {
     /// Flera frågor (E-6). Utan den är `reads`/`writes` systemets enda fråga.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queries: Option<Vec<QueryDesc>>,
+    /// Körs bara var `every`:e bildruta (1 = varje; 0 räknas som 1).
+    #[serde(
+        default = "one",
+        deserialize_with = "at_least_one",
+        skip_serializing_if = "is_one"
+    )]
+    pub every: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn is_one(n: &u32) -> bool {
+    *n == 1
+}
+
+fn at_least_one<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(<u32 as serde::Deserialize>::deserialize(d)?.max(1))
 }
 
 impl SystemDesc {

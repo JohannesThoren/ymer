@@ -1080,6 +1080,8 @@ pub struct GameRuntime {
     mod_catalog: SharedMods,
     /// E-33: frågornas bevy-frågor (arketypindex), per filter.
     queries: QueryCache,
+    /// System med `every` > 1: (ägare, system-id) -> (bildrutor sedan senaste körning, ihopsummerad dt).
+    every_state: HashMap<(usize, u32), (u32, f32)>,
     /// Tiden per del av senaste bildrutan (se [`GameRuntime::frame_profile`]).
     profile: Vec<PhaseTime>,
 }
@@ -1250,6 +1252,7 @@ impl GameRuntime {
                 choices: Box::new(crate::mods::MemoryModChoices::default()),
             })),
             queries: QueryCache::default(),
+            every_state: HashMap::new(),
             profile: Vec::new(),
         };
         runtime.load_mods(mods);
@@ -1653,13 +1656,16 @@ impl GameRuntime {
         let mut systems: Vec<&SystemDesc> = desc.systems.iter().collect();
         systems.sort_by_key(|s| s.id);
         for sys in systems {
+            let Some(sys_dt) = due(&mut self.every_state, 0, sys, dt) else {
+                continue;
+            };
             let clock = PhaseClock::start(&self.module);
             let result = run_one(
                 &mut self.world,
                 &mut self.module,
                 &self.names,
                 sys,
-                dt,
+                sys_dt,
                 &mut self.ids,
                 &mut self.queries,
             );
@@ -1678,12 +1684,15 @@ impl GameRuntime {
             let mut systems: Vec<&SystemDesc> = desc.systems.iter().collect();
             systems.sort_by_key(|s| s.id);
             for sys in systems {
+                let Some(sys_dt) = due(&mut self.every_state, index + 1, sys, dt) else {
+                    continue;
+                };
                 let result = run_one(
                     &mut self.world,
                     &mut instance.module,
                     &instance.names,
                     sys,
-                    dt,
+                    sys_dt,
                     &mut self.ids,
                     &mut self.queries,
                 );
@@ -2426,6 +2435,29 @@ fn prepare(
     ))
 }
 
+/// `every`: ger `dt` att köra systemet med den här bildrutan (summan av de som hoppades över),
+/// eller `None` när det ska vänta. System utan `every` körs alltid med bildrutans `dt`.
+fn due(
+    state: &mut HashMap<(usize, u32), (u32, f32)>,
+    owner: usize,
+    sys: &SystemDesc,
+    dt: f32,
+) -> Option<f32> {
+    if sys.every <= 1 {
+        return Some(dt);
+    }
+    let (frames, acc) = state.entry((owner, sys.id)).or_insert((0, 0.0));
+    *frames += 1;
+    *acc += dt;
+    if *frames < sys.every {
+        return None;
+    }
+    let total = *acc;
+    *frames = 0;
+    *acc = 0.0;
+    Some(total)
+}
+
 fn run_one(
     world: &mut World,
     module: &mut GameModule,
@@ -2940,5 +2972,43 @@ fn drain_logs(world: &mut World, module: &mut GameModule, source: &str) {
             _ => LogLevel::Log,
         };
         console.push(level, log.text, source);
+    }
+}
+
+#[cfg(test)]
+mod every_tests {
+    use super::*;
+
+    fn sys(id: u32, every: u32) -> SystemDesc {
+        let json = format!(r#"{{"id":{id},"name":"s","every":{every}}}"#);
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn a_system_without_every_runs_each_frame_with_its_own_dt() {
+        let mut st = HashMap::new();
+        let s = sys(1, 1);
+        assert_eq!(due(&mut st, 0, &s, 0.03), Some(0.03));
+        assert_eq!(due(&mut st, 0, &s, 0.05), Some(0.05));
+    }
+
+    #[test]
+    fn every_three_runs_on_the_third_frame_with_the_summed_dt() {
+        let mut st = HashMap::new();
+        let s = sys(1, 3);
+        assert_eq!(due(&mut st, 0, &s, 0.25), None);
+        assert_eq!(due(&mut st, 0, &s, 0.25), None);
+        assert_eq!(due(&mut st, 0, &s, 0.25), Some(0.75));
+        assert_eq!(due(&mut st, 0, &s, 0.5), None, "räknaren börjar om");
+    }
+
+    #[test]
+    fn systems_and_owners_count_separately() {
+        let mut st = HashMap::new();
+        let (a, b) = (sys(1, 2), sys(2, 2));
+        assert_eq!(due(&mut st, 0, &a, 1.0), None);
+        assert_eq!(due(&mut st, 0, &b, 1.0), None);
+        assert_eq!(due(&mut st, 1, &a, 1.0), None, "modmodulens egen räknare");
+        assert_eq!(due(&mut st, 0, &a, 1.0), Some(2.0));
     }
 }
