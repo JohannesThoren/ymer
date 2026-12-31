@@ -15,7 +15,7 @@ use ymer_game::audio::{AudioPlayer, Mixer};
 use ymer_game::game_runtime::GameRuntime;
 
 /// Utsamplingsfrekvens (Hz): samma som ljudfilerna, så mixern inte behöver omsampla.
-pub const RATE: u32 = 22_050;
+pub const RATE: u32 = 16_000;
 /// Antal buffertar i DSP-kön och samplingar i varje (ca 93 ms).
 const BUFFERS: usize = 8;
 const SAMPLES: usize = 2048;
