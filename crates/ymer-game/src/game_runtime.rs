@@ -2473,6 +2473,12 @@ fn run_one(
 
     // Bygg varje fråga: matchande entiteter i Entity-ordning (stabil mellan körningar).
     let prepared = queries.prepared(world, &desc, names, sys)?;
+    // En obligatorisk fråga utan rader: hoppa över hela systemet innan något kodas.
+    for prep in &prepared.queries {
+        if prep.query.required && queries.matching(world, prep.state).is_empty() {
+            return Ok(());
+        }
+    }
     let mut plans = Vec::with_capacity(prepared.queries.len());
     let mut input = Vec::with_capacity(1024);
     for prep in &prepared.queries {

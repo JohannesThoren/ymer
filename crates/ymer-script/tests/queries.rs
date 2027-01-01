@@ -197,3 +197,13 @@ fn every_defaults_to_one_and_parses() {
     let d = Description::from_json(zero.as_bytes()).unwrap();
     assert_eq!(d.systems[0].every, 1, "0 behandlas som 1");
 }
+
+#[test]
+fn a_query_is_not_required_unless_it_says_so() {
+    let json = r#"{"components":[{"name":"Health","fields":[{"name":"current","type":"i32"}]}],"systems":[
+      {"id":0,"name":"s","queries":[{"name":"a","reads":["Health"]},{"name":"b","reads":["Health"],"required":true}]}]}"#;
+    let d = Description::from_json(json.as_bytes()).unwrap();
+    let q = d.systems[0].queries.as_ref().unwrap();
+    assert!(!q[0].required);
+    assert!(q[1].required);
+}

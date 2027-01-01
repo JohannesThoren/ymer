@@ -100,6 +100,8 @@ A query (not the old form) may also have:
 - A query with no required component (no non-optional column and no `with`) gets every entity
   that has module components or an engine component. A system of the old form without columns
   keeps the old rule: entities with module components.
+- `"required": true` on a query: when it matches no entity the runtime skips the whole system for
+  that frame (nothing is encoded, no commands). Absent or `false` = always run.
 - A component with no fields (`"fields": []`) is a marker: 0 bytes in rows and spawn commands
   (a spawn names its index and no bytes), `{}` in scenes and `save_scene`.
 

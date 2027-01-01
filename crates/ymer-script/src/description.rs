@@ -160,6 +160,9 @@ pub struct QueryDesc {
     /// Kolumner som får saknas (E-7). Raden får en närvaromask; se `docs/abi.md`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub optional: Vec<String>,
+    /// Systemet hoppas över när den här frågan är tom.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
 }
 
 /// Högsta antal `optional` per fråga (en bit var i närvaromasken).

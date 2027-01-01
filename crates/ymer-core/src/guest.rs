@@ -310,6 +310,7 @@ pub struct Query {
     with: Vec<String>,
     without: Vec<String>,
     optional: Vec<String>,
+    required: bool,
 }
 
 impl Query {
@@ -349,6 +350,14 @@ impl Query {
     /// som nollor och skrivs inte tillbaka.
     pub fn optional(mut self, names: &[&str]) -> Self {
         self.optional = names.iter().map(|s| s.to_string()).collect();
+        self
+    }
+
+    /// Systemet körs bara när den här frågan har minst en rad. Motorn hoppar annars över hela
+    /// anropet utan att koda något av systemets frågor (billigt för system som väntar på en
+    /// markör, t.ex. nätspelets).
+    pub fn required(mut self) -> Self {
+        self.required = true;
         self
     }
 }
@@ -827,6 +836,9 @@ fn query_json(o: &mut String, q: &Query) {
             o.push_str(&format!(",\"{key}\":"));
             json_str_list(o, list);
         }
+    }
+    if q.required {
+        o.push_str(",\"required\":true");
     }
 }
 
@@ -2441,6 +2453,20 @@ mod tests {
             r#"{}"#,
         );
         m
+    }
+
+    #[test]
+    fn required_is_written_to_the_query_only_when_set() {
+        let mut m = module();
+        m.system_queries(
+            0,
+            "s",
+            &[Query::new("a").reads(&["Health"]), Query::new("b").with(&["Health"]).required()],
+            |_, _| {},
+        );
+        let json = m.description_json();
+        assert!(json.contains(r#""required":true"#), "{json}");
+        assert_eq!(json.matches("required").count(), 1, "{json}");
     }
 
     #[test]
